@@ -1,0 +1,14 @@
+# /etc/systemd/system/job-collector.service
+[Unit]
+Description=Job Collector web service
+After=network.target
+
+[Service]
+WorkingDirectory=/opt/job-collector
+EnvironmentFile=/opt/job-collector/.env
+ExecStart=/usr/bin/node src/server.js
+Restart=always
+User=www-data
+
+[Install]
+WantedBy=multi-user.target

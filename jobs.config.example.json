@@ -1,0 +1,12 @@
+{
+  "stack": "react,node,typescript",
+  "match": "any",
+  "work": "remote,hybrid",
+  "salaryMin": "90k",
+  "salaryMax": "",
+  "strictSalary": false,
+  "days": 14,
+  "exclude": "intern,principal",
+  "format": "json,csv,html",
+  "out": "output"
+}

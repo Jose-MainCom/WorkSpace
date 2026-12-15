@@ -1,0 +1,19 @@
+{
+  "name": "job-collector",
+  "version": "1.0.0",
+  "description": "Web service that collects job links for your tech stack, filtered by work type and salary.",
+  "type": "module",
+  "bin": {
+    "job-collector": "src/index.js"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "demo": "node dev/demo-server.js",
+    "cli": "node src/index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=18.17"
+  },
+  "license": "MIT"
+}
