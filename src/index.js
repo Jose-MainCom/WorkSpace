@@ -8,16 +8,23 @@ import { fetchAll, filterJobs } from './collect.js';
 import { writeOutputs, salaryLabel } from './output.js';
 import { ALL_SOURCES } from './sources/index.js';
 import { buildOptions, list } from './options.js';
+import { resumeText } from './resume-text.js';
+import { readResume } from './skills.js';
 
 const HELP = `
 job-collector — collect job links that match your tech stack
 
 Usage:
   node src/index.js --stack "react,node,typescript" [options]
+  node src/index.js --resume my-cv.pdf [options]   (skills and years from your resume, jobs ranked by fit)
   node src/index.js                      (asks you interactively)
 
 Options:
-  -s, --stack <list>        Comma-separated stack, e.g. "react,node,postgres"   (required)
+  -s, --stack <list>        Comma-separated stack, e.g. "react,node,postgres"   (required, unless --resume)
+  -r, --resume <file>       PDF, .docx or .txt resume: fills --stack (top 10 skills), --known and --years
+      --known <list>        Other skills you have; jobs are ranked by how many of their skills you have
+      --years <n>           Years of experience (jobs asking for much more rank lower)
+      --min-fit <0-100>     Drop jobs that fit less than this %
   -m, --match <any|all>     Job must mention ANY stack item (default) or ALL of them
   -w, --work <list>         remote,hybrid,onsite (default: all three)
       --salary-min <n>      Optional, e.g. 90000 or 90k (yearly)
@@ -28,14 +35,19 @@ Options:
       --sources <list>      Limit sources: ${Object.keys(ALL_SOURCES).join(',')}
       --country <cc>        Adzuna country code (default: us)
       --pages <n>           Max pages per paged source (default: 3)
+      --platforms <list>    Job sites whose links rank first (default: indeed,ziprecruiter)
+      --platforms-only      Keep only jobs with a link on those sites
   -f, --format <list>       json,csv,html (default: all)
   -o, --out <dir>           Output folder (default: ./output)
   -c, --config <file>       Load options from a JSON file (CLI flags override it)
       --input <file>        Re-filter a saved jobs JSON instead of fetching
   -h, --help
 
-Env (optional): ADZUNA_APP_ID, ADZUNA_APP_KEY  — free key at developer.adzuna.com,
-adds lots of onsite/hybrid jobs with salaries.
+Env (optional):
+  JSEARCH_API_KEY            RapidAPI key for JSearch (Google for Jobs) — Indeed/ZipRecruiter links
+  SERPAPI_KEY                SerpApi key (Google Jobs) — Indeed/ZipRecruiter links
+  ADZUNA_APP_ID, ADZUNA_APP_KEY  free key at developer.adzuna.com, onsite/hybrid jobs with salaries
+  PREFERRED_PLATFORMS        default for --platforms
 `;
 
 async function ask() {
@@ -52,9 +64,15 @@ async function ask() {
 }
 
 async function main() {
+  // The CLI runs once: wait for every company board instead of answering early.
+  process.env.BOARD_WAIT_SECONDS ||= '120';
   const { values: cli } = parseArgs({
     options: {
       stack: { type: 'string', short: 's' },
+      resume: { type: 'string', short: 'r' },
+      known: { type: 'string' },
+      years: { type: 'string' },
+      'min-fit': { type: 'string' },
       match: { type: 'string', short: 'm' },
       work: { type: 'string', short: 'w' },
       'salary-min': { type: 'string' },
@@ -65,6 +83,8 @@ async function main() {
       sources: { type: 'string' },
       country: { type: 'string' },
       pages: { type: 'string' },
+      platforms: { type: 'string' },
+      'platforms-only': { type: 'boolean' },
       format: { type: 'string', short: 'f' },
       out: { type: 'string', short: 'o' },
       config: { type: 'string', short: 'c' },
@@ -79,6 +99,14 @@ async function main() {
   if (cfgPath) cfg = JSON.parse(await readFile(cfgPath, 'utf8'));
 
   let v = { ...cfg, ...Object.fromEntries(Object.entries(cli).filter(([, x]) => x !== undefined)) };
+  if (v.resume) {
+    const r = readResume(resumeText(await readFile(v.resume), v.resume));
+    if (!r.skills.length) throw new Error(`No technical skills found in ${v.resume}.`);
+    const top = r.skills.slice(0, 10).map((x) => x.display);
+    console.error(`Resume: ${r.skills.length} skills (${top.join(', ')}${r.skills.length > 10 ? ', …' : ''})`
+      + (r.years != null ? ` · ${r.years} years · ${r.level}` : ''));
+    v = { stack: top.join(','), known: r.skills.map((x) => x.name).join(','), years: r.years ?? undefined, ...v, fit: true };
+  }
   if (!v.stack || !list(v.stack).length) {
     if (!stdin.isTTY) throw new Error('--stack is required (see --help)');
     v = { ...v, ...(await ask()) };
@@ -108,7 +136,8 @@ async function main() {
 
   console.error(`\n${jobs.length} matching jobs (from ${raw.length} fetched)`);
   for (const j of jobs.slice(0, 10)) {
-    console.log(`- [${j.workType}] ${j.title} @ ${j.company} · ${salaryLabel(j)}\n  ${j.url}`);
+    const fit = j.fit != null ? `${j.fit}% fit · ` : '';
+    console.log(`- ${fit}[${j.workType}] ${j.title} @ ${j.company} · ${salaryLabel(j)} · ${j.platform}\n  ${j.url}`);
   }
   if (jobs.length > 10) console.log(`  …and ${jobs.length - 10} more`);
   console.error(`\nSaved: ${files.join(', ')}`);

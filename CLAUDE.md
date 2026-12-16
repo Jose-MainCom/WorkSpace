@@ -5,7 +5,8 @@ work type (remote / hybrid / onsite) and an optional yearly salary range.
 Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless asked.
 
 ## Commands
-- `npm start` — web service on http://localhost:3000 (UI + API)
+- `npm start` — web service on http://localhost:3000 (UI + API); `npm start`/cli/users/sites load `.env` via `src/load-env.js`
+  (real env vars win; tests never load it)
 - `npm run demo` — same service with fake job data (no internet needed)
 - `npm test` — node:test suite (`test/*.test.js`)
 - `npm run cli -- --stack "react,node" --work remote` — CLI version
@@ -15,23 +16,56 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
 - `src/collect.js` — `fetchAllDetailed` (parallel fetch, per-source errors, cache) and `filterJobs` (pure)
 - `src/options.js` — validates input for both API and CLI (`UserError` → HTTP 400)
 - `src/normalize.js` — stack aliases/matching, work-type detection, salary parsing
-- `src/sources/index.js` — one adapter per job board: `{ name, byKeyword?, needsKey?, fetch(opts), map(raw) }`
-- `public/` — vanilla JS UI
+- `src/sources/index.js` — one adapter per job board: `{ name, byKeyword?, needsKey?, noCache?, cacheKey?, fetch(opts), map(raw) }`
+- `src/sites.js` — the job-site DB: company boards on Greenhouse/Lever/Ashby/Workable/SmartRecruiters/Recruitee.
+  `data/sites.seed.json` (committed starter list, ~200 boards) merged under `data/sites.json` (runtime, env `SITES_DB`, gitignored)
+- `src/sources/boards.js` — per-ATS adapters, per-board cache + background refresh, discovery (`discoverFromJobs`) and name guessing (`guessCompany`)
+- `src/sites-cli.js` — `npm run sites -- list|add|guess|check|remove`
+- `src/store.js` — JSON-file collections (users, profiles, matches) in `DATA_DIR`, 0600, atomic writes
+- `src/auth.js` — scrypt passwords, HMAC-signed session cookie (no session store), hashed API tokens, login throttling, `ensureAdmin` (ADMIN_EMAIL/ADMIN_PASSWORD)
+- `src/api.js` — auth, profile, queue (`matches`) and admin routes; `src/profiles.js` — validation, profile→search options, cover letter/packet
+- `src/autopilot.js` — scheduler: runs due profiles, queues new matches (deduped); NEVER submits applications
+- `src/resume-text.js` — PDF (objects, ObjStm, Flate/ASCII85, ToUnicode CMaps) / DOCX (mini zip) / txt → text; all inflates capped
+- `src/skills.js` + `src/skills-data.js` — skills catalog, `readResume`, `jobFit` (title 3 / tags 2 / description 1;
+  "strict" aliases like Go/Express/REST only count when written that way, never from descriptions). Search params
+  `known`/`years`/`minFit`/`fit` → `filterJobs` sorts by fit band (10 %) then platform. Profiles have `knownSkills`, `minFit`
+- `src/users-cli.js` — `npm run users -- list|approve|reject|suspend|make-admin|reset-password`
+- `public/` — vanilla JS UI: `login.html`, `app.html`+`dashboard.js` (profiles, queue, account, admin), `index.html` (search), `nav.js`
 - `dev/mock-fetch.js` — canned API responses used by tests and the demo
 
 ## Status / next steps
 - All tests pass against mocked responses. The live job-board APIs (Remotive, RemoteOK,
   Arbeitnow, Himalayas, Jobicy, The Muse, Adzuna) were written from their documented
   formats but NOT yet tested against the real endpoints.
+- Company boards (`boards` source) were built and tested against the REAL APIs on 2026-12-15
+  (all seed boards answered). This is the main free source; Indeed/ZipRecruiter need a JSearch/SerpApi key.
+- The Muse API answers HTTP 403 to this client since 2026-12 (blocked on their side; don't try to get around it).
+- Tests and `npm run demo` use `dev/sites.demo.json` + a temp `SITES_DB`; never let tests write `data/`.
 - First job: run `npm start`, do a search, check the source status chips / server logs.
   For any source that fails or returns 0 jobs, fetch its real response, fix the adapter's
   `fetch`/`map` in `src/sources/index.js`, and update the fixture in `dev/mock-fetch.js`.
-- Adzuna needs `ADZUNA_APP_ID` / `ADZUNA_APP_KEY` in `.env` (free key); it's the main
-  source of onsite/hybrid jobs.
-- Planned use: the user's auto-bid bot will call `GET /api/search` to get job links.
+- Main goal: links on **Indeed and ZipRecruiter**. They have no public API and forbid scraping,
+  so they come via Google for Jobs APIs: `jsearch` (env `JSEARCH_API_KEY`, RapidAPI) and
+  `serpapi` (env `SERPAPI_KEY`). Adapters put all apply links in `job.links`; `filterJobs` picks the
+  one on the most preferred platform (`platforms` option / `PREFERRED_PLATFORMS`, default
+  `indeed,ziprecruiter`), ranks those jobs first and dedupes keeping that copy. `platformsOnly=1`
+  drops other links. Both APIs are paid with small free tiers — mind request counts.
+- ZipRecruiter / Jobright (researched 2026-12-15): no open API, scraping forbidden/blocked. Routes:
+  Google for Jobs (JSearch/SerpApi apply links, `jobright.ai` → platform `jobright`), and the
+  `ziprecruiter` source = official publisher API (`ZIPRECRUITER_API_KEY`, partner-only, untested).
+  Default platforms: `ziprecruiter,indeed,jobright`. Region = `country` (UI select, default us).
+  NOT yet tested against the real endpoints either.
+- Adzuna needs `ADZUNA_APP_ID` / `ADZUNA_APP_KEY` in `.env` (free key); extra onsite/hybrid jobs.
+- Service model (2026-12-15): customers register → admin approves → they manage candidate profiles;
+  autopilot fills each profile's apply queue. Decision: no automated application submission (job
+  sites forbid it; career sites use CAPTCHAs) — people apply from the queue. Bots use API tokens.
+- All `/api/*` except health/regions/auth need an approved account. Cookie-auth writes must be JSON +
+  same Origin (CSRF guard in server.js `sameOriginWrite`). Tests log in (see `test/helpers.js`).
+- Resume upload (2026-12-16): `POST /api/resume/parse` reads the file and returns skills; the upload is never stored
+  (profiles keep `resumeText` only when saved from the editor). Fixtures: `test/fixtures/` (made-up resumes).
 - Deployment target: the user's own VPS (Docker or systemd + nginx; see `deploy/`).
 
 ## Conventions
-- Never scrape HTML job sites (LinkedIn, Indeed); only public JSON APIs.
+- Never scrape HTML job sites (LinkedIn, Indeed, ZipRecruiter); only public JSON APIs.
 - A failing source must never break the whole search.
 - Add/adjust tests in `test/` for any filter or adapter change.

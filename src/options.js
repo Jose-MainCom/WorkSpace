@@ -2,6 +2,15 @@
 import { ALL_SOURCES } from './sources/index.js';
 
 export const WORK_TYPES = ['remote', 'hybrid', 'onsite'];
+export const DEFAULT_PLATFORMS = 'ziprecruiter,indeed,jobright';
+
+// Regions offered in the UI (any 2-letter country code works through the API).
+export const REGIONS = {
+  us: 'United States', ca: 'Canada', gb: 'United Kingdom', ie: 'Ireland', de: 'Germany', fr: 'France',
+  nl: 'Netherlands', es: 'Spain', pt: 'Portugal', pl: 'Poland', se: 'Sweden', ch: 'Switzerland',
+  in: 'India', sg: 'Singapore', au: 'Australia', nz: 'New Zealand', br: 'Brazil', mx: 'Mexico',
+  any: 'Any region',
+};
 
 export const list = (v) => (Array.isArray(v) ? v : String(v ?? '').split(','))
   .map((s) => String(s).trim()).filter(Boolean);
@@ -46,9 +55,25 @@ export function buildOptions(v) {
   if (days != null && !(days > 0 && days <= 365)) throw new UserError('Days must be between 1 and 365.');
 
   const country = String(get('country') || 'us').toLowerCase();
-  if (!/^[a-z]{2}$/.test(country)) throw new UserError('Country must be a 2-letter code like us, gb, de.');
+  if (!/^([a-z]{2}|any)$/.test(country)) throw new UserError('Country must be a 2-letter code like us, gb, de (or "any").');
 
   const maxPages = Math.min(Math.max(Number(get('pages') || 3), 1), 5);
+
+  // Job sites whose links are preferred (ranked first), e.g. ziprecruiter,indeed,jobright. "none" = no preference.
+  const platforms = list(get('platforms') || process.env.PREFERRED_PLATFORMS || DEFAULT_PLATFORMS)
+    .map((p) => p.toLowerCase().replace(/\.(com|co\.uk)$/, '').replace(/[^a-z0-9-]/g, ''))
+    .filter(Boolean).slice(0, 10);
+
+  // Resume fit: score each job by how many of the skills it asks for you have (stack + known skills)
+  // and whether its seniority suits your years of experience.
+  const known = list(get('known', 'knownSkills')).slice(0, 60).map((k) => k.slice(0, 40));
+  const yearsRaw = get('years');
+  const years = yearsRaw != null ? Number(yearsRaw) : null;
+  if (years != null && !(Number.isFinite(years) && years >= 0 && years <= 50)) throw new UserError('Years of experience must be between 0 and 50.');
+  const minFitRaw = get('min-fit', 'minFit');
+  const minFit = minFitRaw != null ? Number(minFitRaw) : 0;
+  if (!(Number.isFinite(minFit) && minFit >= 0 && minFit <= 100)) throw new UserError('Minimum fit must be between 0 and 100.');
+  const fit = bool(get('fit')) || known.length > 0 || years != null || minFit > 0;
 
   return {
     stack,
@@ -60,7 +85,13 @@ export function buildOptions(v) {
     days,
     exclude: list(get('exclude')).slice(0, 20),
     sources,
-    country,
+    country: country === 'any' ? undefined : country, // undefined = no country filter; APIs default to us
     maxPages,
+    platforms,
+    platformsOnly: bool(get('platforms-only', 'platformsOnly')),
+    fit,
+    knownSkills: known,
+    years,
+    minFit,
   };
 }

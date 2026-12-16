@@ -4,7 +4,12 @@
 //   GET /api/search?stack=react,node&work=remote,hybrid&salaryMin=90k&salaryMax=&strict=0&days=14&exclude=senior&match=any
 //   GET /api/search.csv?...same params...     -> CSV download
 //   GET /api/sources                          -> which sources are available
+//   GET /api/sites                            -> the job-site DB (company boards) with stats
+//   POST /api/sites {"url": "..."}            -> add a board by link, or {"company": "Acme"} to look it up
+//   DELETE /api/sites?id=greenhouse:acme      -> remove a board
 //   GET /api/health
+// Accounts, profiles, apply queue and admin: see src/api.js. Everything except health, regions and
+// login/register needs an approved account (session cookie, or "Authorization: Bearer <API token>").
 
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -13,8 +18,13 @@ import { fileURLToPath } from 'node:url';
 import { timingSafeEqual } from 'node:crypto';
 import { fetchAllDetailed, filterJobs } from './collect.js';
 import { jobsToCsv } from './output.js';
-import { buildOptions, UserError } from './options.js';
+import { buildOptions, UserError, REGIONS } from './options.js';
 import { ALL_SOURCES, REMOTE_ONLY } from './sources/index.js';
+import { getStore, parseSiteRef, siteId } from './sites.js';
+import { checkBoard, guessCompany, warmBoards } from './sources/boards.js';
+import { handleApi } from './api.js';
+import { parseCookies, readSession, userFromToken, ensureAdmin, COOKIE } from './auth.js';
+import { startAutopilot } from './autopilot.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -22,6 +32,13 @@ const CACHE_MINUTES = Number(process.env.CACHE_MINUTES || 30);
 const RATE_LIMIT_PER_MIN = Number(process.env.RATE_LIMIT_PER_MIN || 20);
 const AUTH_USER = process.env.AUTH_USER || '';
 const AUTH_PASS = process.env.AUTH_PASS || '';
+// Which big job sites' links each source can return (used by the UI to explain missing keys).
+const LINKS_TO = {
+  jsearch: ['ziprecruiter', 'indeed', 'jobright', 'linkedin', 'glassdoor'],
+  serpapi: ['ziprecruiter', 'indeed', 'jobright', 'linkedin', 'glassdoor'],
+  ziprecruiter: ['ziprecruiter'],
+};
+const SEARCH_WAIT_SECONDS = Number(process.env.SEARCH_WAIT_SECONDS || 12);
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
@@ -46,13 +63,41 @@ const inflight = new Map();
 
 // ------------------------------------------------------------ rate limit (per IP, searches only)
 const hits = new Map();
-function rateLimited(ip) {
+function rateLimited(key, limit = RATE_LIMIT_PER_MIN) {
   const now = Date.now();
-  const arr = (hits.get(ip) || []).filter((t) => now - t < 60_000);
+  const arr = (hits.get(key) || []).filter((t) => now - t < 60_000);
   arr.push(now);
-  hits.set(ip, arr);
+  hits.set(key, arr);
   if (hits.size > 5000) hits.clear();
-  return arr.length > RATE_LIMIT_PER_MIN;
+  return arr.length > limit;
+}
+
+/** The logged-in user (approved accounts only), from the session cookie or a Bearer API token. */
+function currentUser(req) {
+  const auth = req.headers.authorization || '';
+  let user = null;
+  if (auth.startsWith('Bearer ')) user = userFromToken(auth.slice(7).trim());
+  else user = readSession(parseCookies(req.headers.cookie)[COOKIE]);
+  return user && user.status === 'approved' ? user : null;
+}
+
+/**
+ * Cross-site request protection for cookie-authenticated writes: the body must be JSON (a
+ * cross-site form can't send that without CORS) and a present Origin must be this host.
+ */
+function sameOriginWrite(req) {
+  if (req.method === 'GET' || req.method === 'HEAD') return true;
+  if ((req.headers.authorization || '').startsWith('Bearer ')) return true;
+  const type = String(req.headers['content-type'] || '');
+  if (req.method !== 'DELETE' && !type.startsWith('application/json')) return false;
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try {
+    const host = req.headers['x-forwarded-host'] || req.headers.host;
+    return new URL(origin).host === host;
+  } catch {
+    return false;
+  }
 }
 
 // ------------------------------------------------------------ helpers
@@ -89,12 +134,76 @@ async function serveStatic(res, urlPath) {
   }
 }
 
+function readBody(req, max = 10_000) {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    req.on('data', (c) => {
+      body += c;
+      if (body.length > max) { reject(new UserError('Request body too large.')); req.destroy(); }
+    });
+    req.on('end', () => resolve(body));
+    req.on('error', reject);
+  });
+}
+
+function siteView(s) {
+  const { id, ats, token, company, url, addedBy, addedAt, enabled, jobs, total, lastChecked, lastOk, lastError, failures } = s;
+  return { id, ats, token, company, url, addedBy, addedAt, enabled, jobs, total, lastChecked, lastOk, lastError, failures };
+}
+
+async function sitesRoute(req, res, url) {
+  const store = getStore();
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    const sites = store.list().map(siteView).sort((a, b) => (b.jobs || 0) - (a.jobs || 0));
+    const on = sites.filter((s) => s.enabled);
+    return send(res, 200, {
+      total: sites.length,
+      enabled: on.length,
+      techJobs: on.reduce((a, s) => a + (s.jobs || 0), 0),
+      byAts: sites.reduce((m, s) => ({ ...m, [s.ats]: (m[s.ats] || 0) + 1 }), {}),
+      sites,
+    });
+  }
+  if (req.method === 'POST') {
+    let input;
+    try { input = JSON.parse((await readBody(req)) || '{}'); } catch (e) {
+      if (e instanceof UserError) throw e;
+      throw new UserError('Send JSON like {"url": "https://jobs.lever.co/acme"}.');
+    }
+    if (input.url) {
+      const ref = parseSiteRef(input.url);
+      if (!ref) throw new UserError('Not a Greenhouse, Lever, Ashby, Workable, SmartRecruiters or Recruitee link.');
+      let r;
+      try { r = await checkBoard({ id: siteId(ref.ats, ref.token), ...ref }); } catch (e) {
+        throw new UserError(`That board did not answer (${e.message}).`);
+      }
+      if (!r.total) throw new UserError('That board has no open jobs right now.');
+      const { site, added } = store.add({ ...ref, company: r.company, addedBy: 'user' });
+      store.record(site.id, { count: r.jobs.length, total: r.total, company: r.company });
+      return send(res, added ? 201 : 200, { added: added ? [siteView(site)] : [], existing: added ? [] : [siteView(site)] });
+    }
+    if (input.company) {
+      const name = String(input.company).trim().slice(0, 80);
+      const added = await guessCompany(name, { force: true });
+      if (!added.length) throw new UserError(`No Greenhouse, Lever, Ashby or Workable board found for "${name}". Paste its careers link instead.`);
+      return send(res, 201, { added: added.map(siteView), existing: [] });
+    }
+    throw new UserError('Send {"url": "..."} or {"company": "..."}.');
+  }
+  if (req.method === 'DELETE') {
+    const ref = parseSiteRef(url.searchParams.get('id') || '');
+    if (!ref || !store.remove(siteId(ref.ats, ref.token))) return send(res, 404, { error: 'No such site.' });
+    return send(res, 200, { removed: siteId(ref.ats, ref.token) });
+  }
+  return send(res, 405, 'Method not allowed');
+}
+
 async function search(opts) {
   const key = JSON.stringify(opts);
   if (!inflight.has(key)) {
     inflight.set(key, (async () => {
       try {
-        const { jobs: raw, status } = await fetchAllDetailed(opts, cache);
+        const { jobs: raw, status } = await fetchAllDetailed(opts, cache, { waitMs: SEARCH_WAIT_SECONDS * 1000 });
         const jobs = filterJobs(raw, opts).map(({ description, ...j }) => j); // keep responses small
         return { count: jobs.length, fetched: raw.length, status, jobs };
       } finally {
@@ -115,6 +224,29 @@ async function handle(req, res) {
   if (!authorized(req)) {
     return send(res, 401, 'Authentication required', { 'WWW-Authenticate': 'Basic realm="job-collector"' });
   }
+  if (!url.pathname.startsWith('/api/')) return serveStatic(res, url.pathname);
+  if (url.pathname === '/api/regions') return send(res, 200, REGIONS);
+
+  if (!sameOriginWrite(req)) return send(res, 403, { error: 'Cross-site request refused.' });
+  const user = currentUser(req);
+  const secure = req.headers['x-forwarded-proto'] === 'https' || process.env.COOKIE_SECURE === '1';
+  const ctx = { user, ip, secure, cache, rateLimited };
+  if (await handleApi(req, res, url, ctx)) return;
+
+  // Job search and the site DB: approved accounts only.
+  if (!user) return send(res, 401, { error: 'Please log in.' });
+  const who = `user:${user.id}`;
+
+  if (url.pathname === '/api/sites') {
+    if (req.method !== 'GET' && user.role !== 'admin') return send(res, 403, { error: 'Only the administrator can change the site list.' });
+    if (req.method !== 'GET' && rateLimited(who)) return send(res, 429, { error: 'Too many requests — wait a minute.' });
+    try {
+      return await sitesRoute(req, res, url);
+    } catch (e) {
+      if (e instanceof UserError) return send(res, 400, { error: e.message });
+      throw e;
+    }
+  }
   if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'Method not allowed');
 
   if (url.pathname === '/api/sources') {
@@ -122,11 +254,14 @@ async function handle(req, res) {
       name: s.name,
       remoteOnly: REMOTE_ONLY.has(s.name),
       enabled: s.needsKey ? s.enabled() : true,
+      ...(s.keyHint && { keyHint: s.keyHint }),
+      ...(LINKS_TO[s.name] && { linksTo: LINKS_TO[s.name] }),
+      ...(s.name === 'boards' && { sites: getStore().enabled().length }),
     })));
   }
 
   if (url.pathname === '/api/search' || url.pathname === '/api/search.csv') {
-    if (rateLimited(ip)) return send(res, 429, { error: 'Too many searches — wait a minute.' });
+    if (rateLimited(who)) return send(res, 429, { error: 'Too many searches — wait a minute.' });
     let opts;
     try {
       opts = buildOptions(Object.fromEntries(url.searchParams));
@@ -145,11 +280,12 @@ async function handle(req, res) {
     return send(res, 200, { filters: opts, ...result });
   }
 
-  if (url.pathname.startsWith('/api/')) return send(res, 404, { error: 'Unknown endpoint' });
-  return serveStatic(res, url.pathname);
+  return send(res, 404, { error: 'Unknown endpoint' });
 }
 
 export function createServer() {
+  const admin = ensureAdmin(); // from ADMIN_EMAIL / ADMIN_PASSWORD
+  if (admin) console.log(`Admin account: ${admin.email}`);
   return http.createServer((req, res) => {
     handle(req, res).catch((e) => {
       console.error(e);
@@ -162,5 +298,20 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   createServer().listen(PORT, HOST, () => {
     console.log(`job-collector running at http://localhost:${PORT}`);
     if (AUTH_USER) console.log('Basic auth is ON');
+    const store = getStore();
+    console.log(`Job-site DB: ${store.enabled().length} company boards (${store.file})`);
+    if (process.env.WARM_BOARDS !== '0') {
+      // First searches then find company boards and the stack-independent boards ready.
+      warmBoards();
+      const opts = buildOptions({ stack: 'warmup' });
+      opts.sources = Object.values(ALL_SOURCES)
+        .filter((s) => !s.byKeyword && !s.noCache && (!s.needsKey || s.enabled()))
+        .map((s) => s.name);
+      fetchAllDetailed(opts, cache).catch(() => {});
+    }
+    if (process.env.AUTOPILOT !== '0') {
+      startAutopilot({ cache });
+      console.log('Autopilot is on: profiles with autopilot enabled are searched on their schedule.');
+    }
   });
 }

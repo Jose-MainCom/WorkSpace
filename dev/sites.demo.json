@@ -1,0 +1,11 @@
+{
+ "note": "Small site list used by the tests and `npm run demo` (boards answered by dev/mock-fetch.js).",
+ "sites": [
+  { "ats": "greenhouse", "token": "acmecloud", "company": "Acme Cloud", "addedBy": "seed" },
+  { "ats": "lever", "token": "brightpath", "company": "BrightPath", "addedBy": "seed" },
+  { "ats": "ashby", "token": "orbitly", "company": "Orbitly", "addedBy": "seed" },
+  { "ats": "workable", "token": "nimbusdata", "company": "Nimbus Data", "addedBy": "seed" },
+  { "ats": "smartrecruiters", "token": "HelioTech", "company": "Helio Tech", "addedBy": "seed" },
+  { "ats": "recruitee", "token": "quantafin", "company": "QuantaFin", "addedBy": "seed" }
+ ]
+}

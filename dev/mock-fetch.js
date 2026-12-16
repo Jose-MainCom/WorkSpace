@@ -6,6 +6,21 @@ const ago = (d) => new Date(Date.now() - d * day).toISOString();
 const unix = (d) => Math.floor((Date.now() - d * day) / 1000);
 
 const FIXTURES = {
+  // Google for Jobs aggregators: listings whose apply links point at Indeed / ZipRecruiter.
+  'jsearch.p.rapidapi.com': () => ({ status: 'OK', data: [
+    { job_id: 'js1', job_title: 'React Developer', employer_name: 'Lumen Retail', job_publisher: 'LinkedIn', job_apply_link: 'https://www.linkedin.com/jobs/view/4001', apply_options: [{ publisher: 'LinkedIn', apply_link: 'https://www.linkedin.com/jobs/view/4001', is_direct: false }, { publisher: 'Indeed', apply_link: 'https://www.indeed.com/viewjob?jk=a1b2c3', is_direct: false }, { publisher: 'Jobright.ai', apply_link: 'https://jobright.ai/jobs/info/66f0a1b2c3d4e5f6a7b8c9d0', is_direct: false }], job_is_remote: false, job_city: 'Chicago', job_state: 'IL', job_country: 'US', job_min_salary: 115000, job_max_salary: 140000, job_salary_period: 'YEAR', job_posted_at_datetime_utc: ago(1), job_employment_type: 'FULLTIME', job_description: 'Hybrid schedule, 3 days in the office. React, TypeScript.' },
+    { job_id: 'js2', job_title: 'Node.js Engineer', employer_name: 'Harbor Logistics', job_publisher: 'ZipRecruiter', job_apply_link: 'https://www.ziprecruiter.com/c/Harbor-Logistics/Job/Node.js-Engineer/-in-Dallas,TX?jid=z9', apply_options: [{ publisher: 'ZipRecruiter', apply_link: 'https://www.ziprecruiter.com/c/Harbor-Logistics/Job/Node.js-Engineer/-in-Dallas,TX?jid=z9', is_direct: false }], job_is_remote: false, job_city: 'Dallas', job_state: 'TX', job_country: 'US', job_min_salary: 55, job_max_salary: 65, job_salary_period: 'HOUR', job_posted_at_datetime_utc: ago(2), job_employment_type: 'FULLTIME', job_description: 'On-site role. Node.js and AWS.' },
+    { job_id: 'js3', job_title: 'Full Stack Engineer (React / Node)', employer_name: 'Quill Analytics', job_publisher: 'Greenhouse', job_apply_link: 'https://boards.greenhouse.io/quill/jobs/77', apply_options: [{ publisher: 'Greenhouse', apply_link: 'https://boards.greenhouse.io/quill/jobs/77', is_direct: true }, { publisher: 'ZipRecruiter', apply_link: 'https://www.ziprecruiter.com/c/Quill/Job/Full-Stack?jid=q7', is_direct: false }], job_is_remote: true, job_country: 'US', job_posted_at_datetime_utc: ago(3), job_employment_type: 'FULLTIME', job_description: 'Fully remote. React, Node.js, Postgres.' },
+  ] }),
+  // ZipRecruiter publisher API (partner key)
+  'api.ziprecruiter.com': () => ({ success: true, total_jobs: 2, jobs: [
+    { id: 'zr-1', name: 'React Frontend Developer', hiring_company: { name: 'Pinecrest Media' }, url: 'https://www.ziprecruiter.com/ojob/pinecrest-media/react-frontend-developer?lvk=zr1', location: 'Remote, US', city: '', state: '', posted_time: ago(1), salary_min_annual: 105000, salary_max_annual: 130000, snippet: 'Fully remote. React, TypeScript, Node.js.', industry_name: 'Media' },
+    { id: 'zr-2', name: 'TypeScript Engineer (Hybrid)', hiring_company: { name: 'Granite Health' }, url: 'https://www.ziprecruiter.com/ojob/granite-health/typescript-engineer?lvk=zr2', location: 'Denver, CO', city: 'Denver', state: 'CO', posted_time: ago(2), salary_min_annual: null, salary_max_annual: null, snippet: 'TypeScript and React. Hybrid, 2 days in office.', industry_name: 'Healthcare' },
+  ] }),
+  'serpapi.com': () => ({ jobs_results: [
+    { job_id: 'sp1', title: 'React Developer', company_name: 'Lumen Retail', location: 'Chicago, IL', via: 'Indeed', apply_options: [{ title: 'Indeed', link: 'https://www.indeed.com/viewjob?jk=a1b2c3&utm_campaign=google_jobs_apply' }], detected_extensions: { posted_at: '1 day ago', schedule_type: 'Full-time', salary: '115K–140K a year' }, description: 'Hybrid schedule, 3 days in the office. React, TypeScript.' },
+    { job_id: 'sp2', title: 'Frontend Engineer, React', company_name: 'Coral Bank', location: 'Anywhere', via: 'Indeed', apply_options: [{ title: 'Indeed', link: 'https://www.indeed.com/viewjob?jk=d4e5f6' }, { title: 'Glassdoor', link: 'https://www.glassdoor.com/job-listing/123' }], extensions: ['2 days ago', 'Work from home', 'Full-time'], detected_extensions: { posted_at: '2 days ago', work_from_home: true, schedule_type: 'Full-time', salary: '120K–150K a year' }, description: 'React and TypeScript.' },
+  ] }),
   'remotive.com': () => ({ jobs: [
     { id: 1, url: 'https://remotive.com/remote-jobs/software-dev/senior-react-node-1', title: 'Senior Full-Stack Engineer (React / Node.js)', company_name: 'Northwind Labs', tags: ['react', 'node.js', 'typescript'], candidate_required_location: 'USA', salary: '$140k - $175k', publication_date: ago(1), description: 'Build with React and Node.' },
     { id: 2, url: 'https://remotive.com/remote-jobs/software-dev/frontend-2', title: 'Frontend Developer', company_name: 'Pixelcraft', tags: ['react', 'css'], candidate_required_location: 'Worldwide', salary: '', publication_date: ago(4), description: 'React, Next.js' },
@@ -30,11 +45,73 @@ const FIXTURES = {
   ] }),
 };
 
+// ---------------------------------------------------------------- company boards (see dev/sites.demo.json)
+// Keyed by board token; unknown tokens answer 404 like the real APIs.
+const BOARDS = {
+  greenhouse: {
+    acmecloud: () => ({ jobs: [
+      { id: 9001, title: 'Senior Frontend Engineer (React)', company_name: 'Acme Cloud', absolute_url: 'https://job-boards.greenhouse.io/acmecloud/jobs/9001', location: { name: 'Remote - US' }, first_published: ago(1), departments: [{ name: 'Engineering' }], content: '&lt;p&gt;React, TypeScript and Node.js.&lt;/p&gt;&lt;p&gt;The base pay range is $150,000 - $185,000 per year.&lt;/p&gt;' },
+      { id: 9002, title: 'Backend Engineer, Node.js', company_name: 'Acme Cloud', absolute_url: 'https://job-boards.greenhouse.io/acmecloud/jobs/9002', location: { name: 'Dublin, Ireland' }, first_published: ago(2), content: '&lt;p&gt;Node.js services.&lt;/p&gt;' },
+      { id: 9003, title: 'Account Executive', company_name: 'Acme Cloud', absolute_url: 'https://job-boards.greenhouse.io/acmecloud/jobs/9003', location: { name: 'New York, NY' }, first_published: ago(1), content: '&lt;p&gt;Sell our React-based product.&lt;/p&gt;' },
+    ] }),
+    // Only reachable by guessing from the company name "Northwind Labs" (remotive fixture).
+    northwind: () => ({ jobs: [
+      { id: 9101, title: 'Node.js Platform Engineer', company_name: 'Northwind Labs', absolute_url: 'https://job-boards.greenhouse.io/northwind/jobs/9101', location: { name: 'Austin, TX' }, first_published: ago(1), content: '&lt;p&gt;Node.js, AWS.&lt;/p&gt;' },
+    ] }),
+  },
+  lever: {
+    brightpath: () => ([
+      { id: 'lv-1', text: 'Full Stack Developer', hostedUrl: 'https://jobs.lever.co/brightpath/lv-1', categories: { location: 'Chicago, IL', team: 'Engineering', commitment: 'Full-time', allLocations: ['Chicago, IL'] }, workplaceType: 'hybrid', country: 'US', createdAt: Date.now() - 2 * day, descriptionPlain: 'We use React and Node.js.', lists: [{ text: 'Requirements', content: '<li>3+ years TypeScript</li>' }], salaryRange: { min: 120000, max: 150000, currency: 'USD', interval: 'per-year-salary' } },
+    ]),
+  },
+  ashby: {
+    orbitly: () => ({ jobs: [
+      { id: 'ab-1', title: 'Software Engineer, React Native', isListed: true, jobUrl: 'https://jobs.ashbyhq.com/orbitly/ab-1', location: 'Remote (US)', workplaceType: 'Remote', isRemote: true, address: { postalAddress: { addressCountry: 'United States' } }, publishedAt: ago(3), descriptionPlain: 'React Native and TypeScript.', department: 'Engineering', compensation: { summaryComponents: [{ compensationType: 'Salary', interval: '1 YEAR', currencyCode: 'USD', minValue: 140000, maxValue: 170000 }] } },
+    ] }),
+  },
+  workable: {
+    nimbusdata: () => ({ name: 'Nimbus Data', jobs: [
+      { shortcode: 'NB1', title: 'Python Data Engineer', url: 'https://apply.workable.com/j/NB1', telecommuting: false, published_on: ago(4).slice(0, 10), locations: [{ city: 'Berlin', country: 'Germany', countryCode: 'DE' }], description: '<p>Python, Spark.</p>' },
+    ] }),
+  },
+  smartrecruiters: {
+    heliotech: () => ({ totalFound: 1, content: [
+      { id: '7440001', name: 'React Developer', company: { name: 'Helio Tech', identifier: 'HelioTech' }, releasedDate: ago(2), location: { city: 'Denver', region: 'CO', country: 'us', remote: false, hybrid: false, fullLocation: 'Denver, CO, United States' }, department: { label: 'Engineering' } },
+    ] }),
+  },
+  recruitee: {
+    quantafin: () => ({ offers: [
+      { id: 55, title: 'Senior Node.js Engineer', company_name: 'QuantaFin', careers_url: 'https://quantafin.recruitee.com/o/senior-node', location: 'Remote', country_code: 'US', remote: true, published_at: '2026-12-14 10:00:00 UTC', description: '<p>Node.js and Postgres.</p>', salary: { min: 70, max: 80, period: 'hour', currency: 'USD' } },
+    ] }),
+  },
+};
+
+function boardFixture(url) {
+  const u = new URL(url);
+  const seg = u.pathname.split('/').filter(Boolean);
+  let ats; let token;
+  if (u.host === 'boards-api.greenhouse.io') [ats, token] = ['greenhouse', seg[2]];
+  else if (u.host === 'api.lever.co') [ats, token] = ['lever', seg[2]];
+  else if (u.host === 'api.ashbyhq.com') [ats, token] = ['ashby', seg[2]];
+  else if (u.host === 'apply.workable.com') [ats, token] = ['workable', seg[4]];
+  else if (u.host === 'api.smartrecruiters.com') [ats, token] = ['smartrecruiters', seg[2]];
+  else if (u.host.endsWith('.recruitee.com')) [ats, token] = ['recruitee', u.host.split('.')[0]];
+  else return undefined;
+  const fx = BOARDS[ats]?.[String(token).toLowerCase()];
+  return fx ? fx() : null;
+}
+
+const json = (body, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
 export function installMockFetch() {
   globalThis.fetch = async (url) => {
     const host = new URL(url).host;
+    const board = boardFixture(url);
+    if (board === null) return json({ error: 'not found' }, 404);
+    if (board !== undefined) return json(board);
     const fx = FIXTURES[host];
     if (!fx) return new Response('not mocked', { status: 503 });
-    return new Response(JSON.stringify(fx()), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    return json(fx());
   };
 }

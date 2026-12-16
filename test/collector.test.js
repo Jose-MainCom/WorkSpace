@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseSalary, detectWorkType, expandStack, matchStack, salaryMatches } from '../src/normalize.js';
+import { parseSalary, detectWorkType, expandStack, matchStack, salaryMatches, platformOf, pickLink, relativeDate } from '../src/normalize.js';
 import { filterJobs } from '../src/collect.js';
 import { ALL_SOURCES } from '../src/sources/index.js';
 
@@ -9,6 +9,8 @@ test('parseSalary handles common formats', () => {
   assert.deepEqual(parseSalary('USD 100,000–130,000 / year'), { min: 100000, max: 130000 });
   assert.deepEqual(parseSalary('$50/hr'), { min: 104000, max: 104000 });
   assert.deepEqual(parseSalary('Competitive'), { min: null, max: null });
+  assert.deepEqual(parseSalary('120K–150K a year'), { min: 120000, max: 150000 });
+  assert.deepEqual(parseSalary('25–30 an hour'), { min: 52000, max: 62400 });
 });
 
 test('detectWorkType', () => {
@@ -86,4 +88,97 @@ test('source mappers handle documented API shapes', () => {
   assert.equal(ALL_SOURCES.remotive.map(m.remotive).salaryMin, 100000);
   assert.equal(ALL_SOURCES.remoteok.map(m.remoteok).salaryMax, null);
   assert.equal(ALL_SOURCES.jobicy.map(m.jobicy).salaryMax, 100000);
+});
+
+test('platformOf / pickLink / relativeDate', () => {
+  assert.equal(platformOf('https://www.indeed.com/viewjob?jk=1'), 'indeed');
+  assert.equal(platformOf('https://uk.indeed.co.uk/viewjob?jk=1'), 'indeed');
+  assert.equal(platformOf('https://www.ziprecruiter.com/c/X/Job/Y'), 'ziprecruiter');
+  assert.equal(platformOf('https://boards.greenhouse.io/x/jobs/1'), 'greenhouse');
+  assert.equal(platformOf('not a url'), '');
+  assert.equal(platformOf('https://jobs.ashbyhq.com/acme/1'), 'ashby');
+
+  const job = { url: 'https://www.linkedin.com/jobs/view/1', links: [
+    { url: 'https://www.ziprecruiter.com/j/1' }, { url: 'https://www.indeed.com/viewjob?jk=1' }, { url: 'javascript:alert(1)' },
+  ] };
+  assert.deepEqual(pickLink(job, ['indeed', 'ziprecruiter']), { url: 'https://www.indeed.com/viewjob?jk=1', platform: 'indeed' });
+  assert.deepEqual(pickLink(job, ['ziprecruiter', 'indeed']), { url: 'https://www.ziprecruiter.com/j/1', platform: 'ziprecruiter' });
+  assert.deepEqual(pickLink(job, []), { url: 'https://www.linkedin.com/jobs/view/1', platform: 'linkedin' });
+
+  const t = Date.parse('2026-12-15T12:00:00Z');
+  assert.equal(relativeDate('3 days ago', t), '2026-12-12T12:00:00.000Z');
+  assert.equal(relativeDate('17 hours ago', t), '2026-12-14T19:00:00.000Z');
+  assert.equal(relativeDate('30+ days ago', t), '2026-11-15T12:00:00.000Z');
+  assert.equal(relativeDate('', t), null);
+});
+
+test('filterJobs: preferred platforms ranked first, platformsOnly filter', () => {
+  const list = [
+    { ...base, title: 'React Developer', company: 'P', url: 'https://remotive.com/1', workType: 'remote', tags: ['react', 'node'] },
+    { ...base, title: 'React Dev', company: 'Q', url: 'https://boards.greenhouse.io/q/1', workType: 'remote',
+      links: [{ url: 'https://www.ziprecruiter.com/j/q1' }] },
+    { ...base, title: 'React Engineer', company: 'R', url: 'https://www.indeed.com/viewjob?jk=r1', workType: 'remote' },
+  ];
+  const opts = { stack: ['react', 'node'], platforms: ['indeed', 'ziprecruiter'], now };
+  let r = filterJobs(list, opts);
+  assert.deepEqual(r.map((j) => j.company), ['R', 'Q', 'P']);
+  assert.equal(r[1].url, 'https://www.ziprecruiter.com/j/q1');
+  assert.ok(!('links' in r[1]));
+
+  r = filterJobs(list, { ...opts, platformsOnly: true });
+  assert.deepEqual(r.map((j) => j.company), ['R', 'Q']);
+
+  // Without preferences the old order applies: most stack matches first.
+  assert.equal(filterJobs(list, { stack: ['react', 'node'], now })[0].company, 'P');
+});
+
+test('Google for Jobs mappers (jsearch, serpapi)', () => {
+  const js = ALL_SOURCES.jsearch.map({
+    job_id: 'x', job_title: 'Remote React Dev', employer_name: 'E', job_apply_link: 'https://a.com/x',
+    apply_options: [{ publisher: 'Indeed', apply_link: 'https://www.indeed.com/viewjob?jk=x' }],
+    job_is_remote: true, job_min_salary: 8000, job_max_salary: 10000, job_salary_period: 'MONTH',
+    job_posted_at_datetime_utc: '2026-12-01T00:00:00.000Z',
+  });
+  assert.equal(js.workType, 'remote');
+  assert.deepEqual([js.salaryMin, js.salaryMax], [96000, 120000]);
+  assert.equal(js.links[0].url, 'https://www.indeed.com/viewjob?jk=x');
+
+  const sp = ALL_SOURCES.serpapi.map({
+    job_id: 'y', title: 'Node Dev', company_name: 'F', location: 'Austin, TX', via: 'ZipRecruiter',
+    apply_options: [{ title: 'ZipRecruiter', link: 'https://www.ziprecruiter.com/j/y' }],
+    detected_extensions: { posted_at: '2 days ago', salary: '$50–$60 an hour' },
+  });
+  assert.equal(sp.workType, 'onsite');
+  assert.equal(sp.url, 'https://www.ziprecruiter.com/j/y');
+  assert.deepEqual([sp.salaryMin, sp.salaryMax], [104000, 124800]);
+  assert.ok(Date.parse(sp.postedAt) > 0);
+});
+
+test('fetchAllDetailed: slow sources answer later from the cache (waitMs)', async () => {
+  const { fetchAllDetailed } = await import('../src/collect.js');
+  let calls = 0;
+  ALL_SOURCES.slowtest = {
+    name: 'slowtest',
+    async fetch() { calls++; await new Promise((r) => setTimeout(r, 200)); return [{ title: 'React Dev', url: 'https://x.com/1' }]; },
+    map: (x) => x,
+  };
+  const prev = process.env.DISCOVER;
+  process.env.DISCOVER = '0';
+  try {
+    const store = new Map();
+    const cache = { get: (k) => store.get(k), set: (k, v) => store.set(k, v) };
+    const opts = { stack: ['react'], workTypes: ['remote'], sources: ['slowtest'] };
+    const first = await fetchAllDetailed(opts, cache, { waitMs: 20 });
+    assert.equal(first.status[0].pending, true);
+    assert.equal(first.jobs.length, 0);
+    const second = await fetchAllDetailed(opts, cache, { waitMs: 20 }); // joins the running fetch
+    assert.equal(second.status[0].pending, true);
+    await new Promise((r) => setTimeout(r, 300));
+    const third = await fetchAllDetailed(opts, cache, { waitMs: 20 });
+    assert.deepEqual([third.status[0].ok, third.status[0].cached, third.jobs.length], [true, true, 1]);
+    assert.equal(calls, 1);
+  } finally {
+    delete ALL_SOURCES.slowtest;
+    if (prev === undefined) delete process.env.DISCOVER; else process.env.DISCOVER = prev;
+  }
 });

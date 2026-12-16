@@ -1,0 +1,134 @@
+// Autopilot: runs each enabled profile's search on its schedule and puts new matching jobs
+// in that profile's apply queue, each with a ready application packet.
+//
+// It does NOT submit applications. Job sites (ZipRecruiter, Indeed, LinkedIn, Jobright) forbid
+// automated applications, and company career sites protect their forms with CAPTCHAs. The
+// queue makes applying a quick copy-and-paste job for a person instead.
+
+import { fetchAllDetailed, filterJobs } from './collect.js';
+import { normalizeUrl } from './normalize.js';
+import { getDb } from './store.js';
+import { searchOptions, applicationPacket } from './profiles.js';
+
+export const MATCH_STATUSES = ['new', 'saved', 'applied', 'interview', 'offer', 'rejected', 'skipped'];
+const KEEP_PER_PROFILE = 1000;
+const titleKey = (j) => `${j.title}|${j.company}`.toLowerCase().replace(/\s+/g, ' ');
+
+const running = new Set(); // profile ids being run right now
+
+/**
+ * Search for one profile now and queue the new matches.
+ * Returns { found, added, skippedKnown, sources }.
+ */
+export async function runProfile(profileId, { cache = null, waitMs = 60_000, reason = 'schedule' } = {}) {
+  const { profiles, matches } = getDb();
+  const profile = profiles.get(profileId);
+  if (!profile) throw new Error('No such profile.');
+  if (running.has(profileId)) return { busy: true };
+  running.add(profileId);
+  const startedAt = new Date().toISOString();
+  try {
+    const opts = searchOptions(profile);
+    const { jobs: raw, status } = await fetchAllDetailed(opts, cache, { waitMs });
+    const found = filterJobs(raw, opts);
+
+    const known = new Set();
+    for (const m of matches.filter((x) => x.profileId === profileId)) {
+      known.add(m.urlKey);
+      known.add(m.titleKey);
+    }
+    const fresh = found.filter((j) => !known.has(normalizeUrl(j.url)) && !known.has(titleKey(j)));
+    const limit = profile.auto?.maxPerRun || 25;
+    const added = [];
+    for (const [rank, job] of fresh.slice(0, limit).entries()) {
+      const { description, ...slim } = job;
+      added.push(matches.insert({
+        profileId,
+        runAt: startedAt, // jobs of one run share it; `rank` keeps the search's best-first order
+        rank,
+        userId: profile.userId,
+        status: 'new',
+        urlKey: normalizeUrl(job.url),
+        titleKey: titleKey(job),
+        job: { ...slim, snippet: String(description || '').slice(0, 400) },
+        packet: applicationPacket(profile, job),
+        foundBy: reason,
+      }));
+    }
+    trim(profileId);
+
+    const summary = {
+      at: startedAt,
+      reason,
+      found: found.length,
+      added: added.length,
+      skippedKnown: found.length - fresh.length,
+      sources: status.map((s) => ({ source: s.source, ok: s.ok, count: s.count, skipped: s.skipped, pending: s.pending, error: s.error })),
+    };
+    const everyMs = (profile.auto?.everyHours || 6) * 3600_000;
+    profiles.update(profileId, {
+      lastRun: summary,
+      lastRunAt: startedAt,
+      nextRunAt: new Date(Date.now() + everyMs).toISOString(),
+    });
+    return summary;
+  } catch (e) {
+    profiles.update(profileId, {
+      lastRun: { at: startedAt, reason, error: e.message },
+      lastRunAt: startedAt,
+      nextRunAt: new Date(Date.now() + 3600_000).toISOString(), // retry in an hour
+    });
+    throw e;
+  } finally {
+    running.delete(profileId);
+  }
+}
+
+/** Keep the queue bounded: drop the oldest new/skipped matches past KEEP_PER_PROFILE. */
+function trim(profileId) {
+  const { matches } = getDb();
+  const mine = matches.filter((m) => m.profileId === profileId);
+  if (mine.length <= KEEP_PER_PROFILE) return;
+  const droppable = mine.filter((m) => m.status === 'new' || m.status === 'skipped')
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const extra = new Set(droppable.slice(0, mine.length - KEEP_PER_PROFILE).map((m) => m.id));
+  matches.removeWhere((m) => extra.has(m.id));
+}
+
+/** Profiles whose autopilot is on, whose owner is approved, and whose next run is due. */
+export function dueProfiles(now = Date.now()) {
+  const { profiles, users } = getDb();
+  return profiles.filter((p) => p.auto?.enabled
+    && users.get(p.userId)?.status === 'approved'
+    && (!p.nextRunAt || Date.parse(p.nextRunAt) <= now));
+}
+
+let ticking = false;
+/** One scheduler pass: run every due profile, one after another. */
+export async function tick(opts = {}) {
+  if (ticking) return 0;
+  ticking = true;
+  let n = 0;
+  try {
+    for (const p of dueProfiles()) {
+      try {
+        const r = await runProfile(p.id, { ...opts, reason: 'schedule' });
+        if (!r.busy) n++;
+        console.log(`[autopilot] ${p.label} (${p.id.slice(0, 8)}): ${r.found} matches, ${r.added} new`);
+      } catch (e) {
+        console.error(`[autopilot] ${p.label} (${p.id.slice(0, 8)}) failed: ${e.message}`);
+      }
+    }
+  } finally {
+    ticking = false;
+  }
+  return n;
+}
+
+/** Start the scheduler (checks every minute). Returns a stop function. */
+export function startAutopilot({ cache = null, everyMs = 60_000 } = {}) {
+  const timer = setInterval(() => { tick({ cache }).catch(() => {}); }, everyMs);
+  timer.unref?.();
+  setTimeout(() => tick({ cache }).catch(() => {}), 30_000).unref?.(); // first pass after start-up warm-up
+  return () => clearInterval(timer);
+}

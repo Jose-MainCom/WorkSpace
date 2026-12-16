@@ -9,6 +9,10 @@ EnvironmentFile=/opt/job-collector/.env
 ExecStart=/usr/bin/node src/server.js
 Restart=always
 User=www-data
+# Writable place for the job-site DB (/var/lib/job-collector, owned by www-data)
+StateDirectory=job-collector
+Environment=SITES_DB=/var/lib/job-collector/sites.json
+Environment=DATA_DIR=/var/lib/job-collector
 
 [Install]
 WantedBy=multi-user.target

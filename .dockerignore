@@ -1,4 +1,6 @@
 node_modules
+data/*
+!data/sites.seed.json
 output
 test
 dev

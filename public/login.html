@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Log in · Job Collector</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <h1>Job Collector</h1>
+    <p class="sub">Job matches for your skills from company career sites and job boards, with an apply queue.</p>
+  </div>
+</header>
+
+<main class="wrap narrow">
+  <div class="panel">
+    <div class="toggles single tabs" role="tablist">
+      <button type="button" class="toggle on" data-tab="login" role="tab">Log in</button>
+      <button type="button" class="toggle" data-tab="register" role="tab">Request access</button>
+    </div>
+
+    <form id="loginForm" class="stack-form" autocomplete="on">
+      <label for="lEmail">Email</label>
+      <input id="lEmail" type="email" autocomplete="username" required>
+      <label for="lPass">Password</label>
+      <input id="lPass" type="password" autocomplete="current-password" required>
+      <button class="primary" type="submit">Log in</button>
+    </form>
+
+    <form id="registerForm" class="stack-form" hidden autocomplete="on">
+      <p class="hint">New accounts are reviewed before they can be used. You'll be able to log in once yours is approved.</p>
+      <label for="rName">Your name</label>
+      <input id="rName" autocomplete="name" required maxlength="100">
+      <label for="rEmail">Email</label>
+      <input id="rEmail" type="email" autocomplete="email" required>
+      <label for="rCompany">Company <span class="opt">optional</span></label>
+      <input id="rCompany" autocomplete="organization" maxlength="100">
+      <label for="rNote">What will you use it for? <span class="opt">helps us approve you</span></label>
+      <textarea id="rNote" rows="3" maxlength="1000"></textarea>
+      <label for="rPass">Password <span class="opt">at least 10 characters</span></label>
+      <input id="rPass" type="password" autocomplete="new-password" required minlength="10">
+      <label class="check"><input type="checkbox" id="rAgree" required>
+        I will only add profiles for myself or for people who agreed to it, keep their information accurate,
+        and send each application myself, following each job site's rules.</label>
+      <button class="primary" type="submit">Request access</button>
+    </form>
+
+    <div id="msg" class="site-msg" role="status"></div>
+  </div>
+</main>
+<script src="/login.js"></script>
+</body>
+</html>

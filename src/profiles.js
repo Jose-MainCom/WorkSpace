@@ -1,0 +1,170 @@
+// Candidate profiles: validation, turning a profile into search options, and building the
+// application packet (cover letter + standard answers) for each matched job.
+
+import { buildOptions, UserError, list, parseMoney, REGIONS, WORK_TYPES } from './options.js';
+import { getDb } from './store.js';
+
+export const MAX_PROFILES = () => Number(process.env.MAX_PROFILES_PER_USER || 5);
+
+export const DEFAULT_COVER_LETTER = `Dear {company} hiring team,
+
+I'm excited to apply for the {title} position. {headline}
+
+I have {years} years of experience, including hands-on work with {matched}. {summary}
+
+I'd welcome the chance to talk about how I can help your team. You can reach me at {email}{phoneSuffix}.
+
+Best regards,
+{fullName}
+{links}`;
+
+const str = (v, max = 200) => String(v ?? '').trim().slice(0, max);
+const httpUrl = (v) => {
+  const s = str(v, 500);
+  if (!s) return '';
+  if (!/^https?:\/\/[^\s]+$/i.test(s)) throw new UserError(`Not a web link: ${s.slice(0, 60)}`);
+  return s;
+};
+
+/**
+ * Validate and normalize profile input. `old` is the stored profile when editing.
+ * Search fields are checked with the same rules as a normal search.
+ */
+export function validateProfile(input = {}, old = {}) {
+  const v = { ...old, ...input };
+  const label = str(v.label, 60);
+  if (!label) throw new UserError('Give the profile a name, e.g. "Frontend roles".');
+  const fullName = str(v.fullName, 100);
+  if (!fullName) throw new UserError('Enter the candidate\'s full name.');
+  const email = str(v.email, 200).toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) throw new UserError('Enter a valid contact email for the candidate.');
+
+  const skills = list(v.skills).slice(0, 10);
+  const workTypes = list(v.workTypes).map((w) => w.toLowerCase());
+  const country = str(v.country || 'us', 3).toLowerCase();
+  if (!REGIONS[country]) throw new UserError(`Unknown region "${country}".`);
+
+  // Re-use the search validation (stack size, work types, salary, days, platforms…).
+  buildOptions({
+    stack: skills, work: workTypes, salaryMin: v.salaryMin, salaryMax: v.salaryMax,
+    days: v.days || undefined, exclude: v.exclude, country, platforms: v.platforms,
+  });
+
+  const everyHours = Math.min(Math.max(Number(v.auto?.everyHours ?? 6) || 6, 1), 24);
+  const maxPerRun = Math.min(Math.max(Number(v.auto?.maxPerRun ?? 25) || 25, 1), 100);
+  const years = v.yearsExperience === '' || v.yearsExperience == null ? null : Number(v.yearsExperience);
+  if (years != null && !(years >= 0 && years <= 60)) throw new UserError('Years of experience must be 0–60.');
+
+  const minFit = v.minFit === '' || v.minFit == null ? 0 : Number(v.minFit);
+  if (!(minFit >= 0 && minFit <= 100)) throw new UserError('Minimum fit must be 0–100 %.');
+
+  return {
+    label,
+    fullName,
+    email,
+    phone: str(v.phone, 40),
+    location: str(v.location, 100),
+    headline: str(v.headline, 200),
+    summary: str(v.summary, 2000),
+    yearsExperience: years,
+    links: {
+      linkedin: httpUrl(v.links?.linkedin),
+      github: httpUrl(v.links?.github),
+      portfolio: httpUrl(v.links?.portfolio),
+      resume: httpUrl(v.links?.resume),
+    },
+    resumeText: str(v.resumeText, 20000),
+    // what to search for
+    skills,
+    match: v.match === 'all' ? 'all' : 'any',
+    workTypes: workTypes.length ? workTypes : [...WORK_TYPES],
+    country,
+    salaryMin: v.salaryMin === '' || v.salaryMin == null ? null : parseMoney(v.salaryMin),
+    salaryMax: v.salaryMax === '' || v.salaryMax == null ? null : parseMoney(v.salaryMax),
+    days: v.days ? Number(v.days) : 7,
+    exclude: list(v.exclude).slice(0, 20),
+    platforms: list(v.platforms).slice(0, 10),
+    // resume fit: every skill the person has (the search uses `skills`; jobs are ranked by how many
+    // of the skills they ask for are here) and the lowest fit % worth queueing
+    knownSkills: list(v.knownSkills).map((k) => k.slice(0, 40)).slice(0, 60),
+    minFit,
+    // standard answers for application forms
+    answers: {
+      workAuthorization: str(v.answers?.workAuthorization, 200),
+      needsSponsorship: str(v.answers?.needsSponsorship, 20),
+      willingToRelocate: str(v.answers?.willingToRelocate, 20),
+      noticePeriod: str(v.answers?.noticePeriod, 100),
+      salaryExpectation: str(v.answers?.salaryExpectation, 100),
+      extra: str(v.answers?.extra, 3000),
+    },
+    coverLetter: str(v.coverLetter, 5000) || DEFAULT_COVER_LETTER,
+    auto: { enabled: Boolean(v.auto?.enabled), everyHours, maxPerRun },
+  };
+}
+
+/** Search options for a profile (same shape the search API uses). */
+export function searchOptions(p) {
+  return buildOptions({
+    stack: p.skills, match: p.match, work: p.workTypes, country: p.country,
+    salaryMin: p.salaryMin ?? undefined, salaryMax: p.salaryMax ?? undefined,
+    days: p.days || undefined, exclude: p.exclude, platforms: p.platforms?.length ? p.platforms : undefined,
+    // a profile describes a person, so its matches are always ranked by fit
+    fit: true, known: p.knownSkills || [], years: p.yearsExperience ?? undefined, minFit: p.minFit || 0,
+  });
+}
+
+/** Fill {placeholders} in the cover-letter template for one job. */
+export function renderCoverLetter(p, job) {
+  const links = [p.links?.linkedin, p.links?.github, p.links?.portfolio].filter(Boolean).join('\n');
+  const vars = {
+    company: job.company || 'the',
+    title: job.title || 'open',
+    headline: p.headline || '',
+    summary: p.summary || '',
+    years: p.yearsExperience ?? 'several',
+    matched: (job.matchedSkills?.length ? job.matchedSkills.slice(0, 6) : job.matched?.length ? job.matched : p.skills).join(', '),
+    skills: p.skills.join(', '),
+    email: p.email,
+    phone: p.phone || '',
+    phoneSuffix: p.phone ? ` or ${p.phone}` : '',
+    fullName: p.fullName,
+    location: p.location || '',
+    links,
+  };
+  return (p.coverLetter || DEFAULT_COVER_LETTER)
+    .replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m))
+    .replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/** Everything a person needs to fill an application form for this job. */
+export function applicationPacket(p, job) {
+  return {
+    coverLetter: renderCoverLetter(p, job),
+    fields: {
+      'Full name': p.fullName,
+      Email: p.email,
+      Phone: p.phone,
+      Location: p.location,
+      LinkedIn: p.links?.linkedin,
+      GitHub: p.links?.github,
+      Portfolio: p.links?.portfolio,
+      Resume: p.links?.resume,
+      'Work authorization': p.answers?.workAuthorization,
+      'Needs visa sponsorship': p.answers?.needsSponsorship,
+      'Willing to relocate': p.answers?.willingToRelocate,
+      'Notice period': p.answers?.noticePeriod,
+      'Salary expectation': p.answers?.salaryExpectation,
+    },
+    extra: p.answers?.extra || '',
+  };
+}
+
+/** Profiles a user may see: their own (admins see all). */
+export function profilesFor(user) {
+  const { profiles } = getDb();
+  return user.role === 'admin' ? profiles.all() : profiles.filter((p) => p.userId === user.id);
+}
+
+export function canAccess(user, profile) {
+  return Boolean(profile) && (user.role === 'admin' || profile.userId === user.id);
+}

@@ -1,4 +1,5 @@
 // Shared helpers: stack matching, work-type detection, salary parsing.
+import { SKILL_INDEX } from './skills-data.js';
 
 const ALIASES = {
   javascript: ['javascript', 'js', 'ecmascript'],
@@ -36,10 +37,22 @@ function termRegex(term) {
   return new RegExp(`(^|[^a-z0-9+#.])${escapeRe(term.toLowerCase())}(?=$|[^a-z0-9+#])`, 'i');
 }
 
+// Stack items the short list above doesn't know ("REST APIs", "github actions", "tailwind") use the
+// skills catalog's aliases. Its "strict" aliases are plain English words ("Express", "REST"), so they
+// are left out here (this matching ignores case); a one-letter display name ("R") is left out too.
+function catalogVariants(key) {
+  const skill = SKILL_INDEX.get(key);
+  if (!skill) return null;
+  const v = new Set(skill.aliases);
+  if (skill.display.length >= 3) v.add(skill.display.toLowerCase());
+  if (skill.aliases.includes(key) || (!skill.strict.length && key === skill.name)) v.add(key);
+  return v.size ? [...v] : null;
+}
+
 export function expandStack(stack) {
   return stack.map((raw) => {
     const key = raw.trim().toLowerCase();
-    const variants = ALIASES[key] ?? [key];
+    const variants = ALIASES[key] ?? catalogVariants(key) ?? [key];
     return { name: raw.trim(), regexes: variants.map((v) => ({ v, re: termRegex(v) })) };
   });
 }
@@ -49,15 +62,30 @@ export function expandStack(stack) {
  * Ambiguous short terms (e.g. "go") are only checked in title + tags.
  */
 export function matchStack(job, expanded) {
-  const head = `${job.title} ${(job.tags || []).join(' ')}`;
-  const body = stripHtml(job.description || '');
+  return matchDetails(job, expanded).hits;
+}
+
+/**
+ * Like matchStack, plus a relevance score: 3 per stack item in the title, 2 in the tags,
+ * 1 when it's only mentioned in the description.
+ */
+export function matchDetails(job, expanded) {
+  const title = job.title || '';
+  const tags = (job.tags || []).join(' ');
+  let body = null; // stripped lazily: most jobs are decided by title/tags or not at all
   const hits = [];
+  let score = 0;
   for (const item of expanded) {
-    const found = item.regexes.some(({ v, re }) =>
-      re.test(head) || (!AMBIGUOUS.has(v) && re.test(body)));
-    if (found) hits.push(item.name);
+    let s = 0;
+    if (item.regexes.some(({ re }) => re.test(title))) s = 3;
+    else if (item.regexes.some(({ re }) => re.test(tags))) s = 2;
+    else {
+      body ??= stripHtml(job.description || '');
+      if (item.regexes.some(({ v, re }) => !AMBIGUOUS.has(v) && re.test(body))) s = 1;
+    }
+    if (s) { hits.push(item.name); score += s; }
   }
-  return hits;
+  return { hits, score };
 }
 
 export function stripHtml(s) {
@@ -88,8 +116,8 @@ export function parseSalary(text) {
     .filter((n) => n > 0);
   if (!nums.length) return { min: null, max: null };
   let mult = 1;
-  if (/(\/\s*h(ou)?r|per hour|hourly)/.test(s)) mult = 2080;
-  else if (/(\/\s*mo(nth)?|per month|monthly)/.test(s)) mult = 12;
+  if (/(\/\s*h(ou)?r|per hour|an hour|hourly)/.test(s)) mult = 2080;
+  else if (/(\/\s*mo(nth)?|per month|a month|monthly)/.test(s)) mult = 12;
   const vals = nums.map((n) => n * mult).filter((n) => n >= 1000);
   if (!vals.length) return { min: null, max: null };
   return { min: Math.min(...vals), max: Math.max(...vals) };
@@ -123,4 +151,152 @@ export function normalizeUrl(u) {
   } catch {
     return String(u).toLowerCase();
   }
+}
+
+/**
+ * Short platform name from a link: www.indeed.com -> "indeed", uk.indeed.co.uk -> "indeed",
+ * www.ziprecruiter.com -> "ziprecruiter", boards.greenhouse.io -> "greenhouse".
+ */
+export function platformOf(u) {
+  let host;
+  try { host = new URL(u).hostname.toLowerCase(); } catch { return ''; }
+  const parts = host.split('.').filter(Boolean);
+  if (parts.length > 1) parts.pop(); // TLD
+  if (parts.length > 1 && ['co', 'com', 'org', 'net', 'ac', 'gov'].includes(parts.at(-1))) parts.pop(); // co.uk, com.au
+  const name = parts.at(-1) || '';
+  return { ashbyhq: 'ashby' }[name] || name;
+}
+
+/**
+ * Pick the job's link on the most preferred platform.
+ * `job.links` (optional) lists every apply link an aggregator found for the same job.
+ * Returns { url, platform }.
+ */
+export function pickLink(job, platforms = []) {
+  const candidates = [job.url, ...(job.links || []).map((l) => l.url)]
+    .filter((u) => /^https?:\/\//i.test(u || ''));
+  let best = { url: candidates[0] || job.url, platform: platformOf(candidates[0] || job.url) };
+  let bestRank = platformRank(best.platform, platforms);
+  for (const url of candidates) {
+    const platform = platformOf(url);
+    const rank = platformRank(platform, platforms);
+    if (rank < bestRank) { best = { url, platform }; bestRank = rank; }
+  }
+  return best;
+}
+
+/** Index of the platform in the preference list, or the list length when it isn't preferred. */
+export function platformRank(platform, platforms = []) {
+  const i = platforms.indexOf(platform);
+  return i === -1 ? platforms.length : i;
+}
+
+/** "3 days ago", "17 hours ago", "30+ days ago", "1 month ago" -> ISO date (or null). */
+export function relativeDate(text, now = Date.now()) {
+  const m = String(text || '').toLowerCase().match(/(\d+)\+?\s*(minute|hour|day|week|month)s?\s+ago/);
+  if (!m) return /just posted|today/.test(String(text).toLowerCase()) ? new Date(now).toISOString() : null;
+  const unit = { minute: 60e3, hour: 3600e3, day: 86400e3, week: 7 * 86400e3, month: 30 * 86400e3 }[m[2]];
+  return new Date(now - Number(m[1]) * unit).toISOString();
+}
+
+export function decodeEntities(s) {
+  return String(s ?? '')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
+    .replace(/&nbsp;/g, ' ').replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    .replace(/&amp;/g, '&');
+}
+
+/** HTML (possibly entity-encoded, as Greenhouse sends it) -> plain text, capped. */
+export function plainText(html, max = 6000) {
+  return stripHtml(decodeEntities(decodeEntities(html))).trim().slice(0, max);
+}
+
+/** Find a pay range like "$150,000 - $190,000" or "$60–$75 per hour" in a description. */
+export function payRange(text) {
+  const m = String(text || '').match(
+    /\$\s?\d[\d,]*(?:\.\d+)?\s?[kK]?\s*(?:-|–|—|to)\s*\$?\s?\d[\d,]*(?:\.\d+)?\s?[kK]?(?:\s*(?:USD|CAD))?(?:\s*(?:per hour|an hour|\/\s?(?:hr|hour)|hourly|per year|a year|\/\s?(?:yr|year)|annually))?/);
+  if (!m) return { min: null, max: null };
+  const r = parseSalary(m[0]);
+  return r.max != null && r.max <= 2_000_000 && r.min >= 15_000 ? r : { min: null, max: null };
+}
+
+// Country detection for location strings ("San Francisco, CA", "Remote - EMEA", "London, UK").
+const US_STATES = 'AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC';
+const COUNTRY_PATTERNS = [
+  ['us', new RegExp(`\\b(US|USA|U\\.S\\.A?\\.?)\\b|,\\s*(${US_STATES})\\b`)],
+  ['us', /\b(united states|america|americas|north america|alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|georgia|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new hampshire|new jersey|new mexico|new york|north carolina|north dakota|ohio|oklahoma|oregon|pennsylvania|rhode island|south carolina|south dakota|tennessee|texas|utah|vermont|virginia|washington|west virginia|wisconsin|wyoming|nyc|san francisco|bay area|seattle|austin|boston|chicago|los angeles|denver|atlanta|miami|dallas|houston|san diego|san jose|palo alto|mountain view|menlo park|sunnyvale|portland|philadelphia|pittsburgh|phoenix|salt lake city|minneapolis|detroit|nashville|raleigh|charlotte|brooklyn)\b/i],
+  ['ca', /\b(canada|americas|north america|toronto|vancouver|montreal|montréal|ottawa|calgary|waterloo|ontario|quebec|british columbia|alberta)\b/i],
+  ['gb', /\b(united kingdom|UK|england|scotland|wales|london|manchester|edinburgh|bristol|cambridge, uk)\b/i],
+  ['ie', /\b(ireland|dublin)\b/i],
+  ['de', /\b(germany|deutschland|berlin|munich|münchen|hamburg|frankfurt|cologne|köln|düsseldorf|stuttgart|dortmund|essen|leipzig|dresden|hannover|nürnberg|nuremberg|bremen|bonn|karlsruhe|mannheim|heidelberg)\b/i],
+  ['fr', /\b(france|paris|lyon)\b/i],
+  ['nl', /\b(netherlands|amsterdam|rotterdam|utrecht)\b/i],
+  ['es', /\b(spain|madrid|barcelona)\b/i],
+  ['pt', /\b(portugal|lisbon|porto)\b/i],
+  ['pl', /\b(poland|warsaw|krakow|kraków|wroclaw|wrocław)\b/i],
+  ['in', /\b(india|bangalore|bengaluru|hyderabad|pune|mumbai|delhi|chennai|gurgaon|gurugram|noida)\b/i],
+  ['sg', /\bsingapore\b/i],
+  ['jp', /\b(japan|tokyo)\b/i],
+  ['au', /\b(australia|sydney|melbourne|brisbane)\b/i],
+  ['nz', /\b(new zealand|auckland)\b/i],
+  ['br', /\b(brazil|brasil|são paulo|sao paulo)\b/i],
+  ['mx', /(?<!new )\b(mexico|méxico|guadalajara|monterrey)\b/i],
+  ['ar', /\b(argentina|buenos aires)\b/i],
+  ['co', /\b(colombia|bogota|bogotá|medellin|medellín)\b/i],
+  ['il', /\b(israel|tel aviv)\b/i],
+  ['se', /\b(sweden|stockholm)\b/i],
+  ['ch', /\b(switzerland|schweiz|zurich|zürich|geneva|bern|basel|lausanne|zug)\b/i],
+  ['dk', /\b(denmark|copenhagen)\b/i],
+  ['it', /\b(italy|milan|rome)\b/i],
+  ['be', /\b(belgium|brussels)\b/i],
+  ['at', /\b(austria|österreich|vienna|wien|graz|linz)\b/i],
+  ['cz', /\b(czechia|czech republic|prague)\b/i],
+  ['ro', /\b(romania|bucharest)\b/i],
+  ['ae', /\b(uae|united arab emirates|dubai|abu dhabi)\b/i],
+  ['kr', /\b(korea|seoul)\b/i],
+  ['cn', /\b(china|shanghai|beijing|shenzhen)\b/i],
+  ['ph', /\b(philippines|manila)\b/i],
+  ['za', /\b(south africa|cape town|johannesburg)\b/i],
+  ['fi', /\b(finland|helsinki|uusimaa|espoo)\b/i],
+  ['no', /\b(norway|oslo)\b/i],
+  ['ee', /\b(estonia|tallinn)\b/i],
+  ['lt', /\b(lithuania|vilnius)\b/i],
+  ['lv', /\b(latvia|riga)\b/i],
+  ['ua', /\b(ukraine|kyiv|kiev|lviv)\b/i],
+  ['rs', /\b(serbia|belgrade)\b/i],
+  ['bg', /\b(bulgaria|sofia)\b/i],
+  ['hu', /\b(hungary|budapest)\b/i],
+  ['gr', /\b(greece|athens)\b/i],
+  ['tr', /\b(turkey|türkiye|istanbul|ankara)\b/i],
+  ['lu', /\bluxembourg\b/i],
+  ['hk', /\bhong kong\b/i],
+  ['tw', /\b(taiwan|taipei)\b/i],
+  ['vn', /\b(vietnam|viet nam|hanoi|ho chi minh)\b/i],
+  ['id', /\b(indonesia|jakarta)\b/i],
+  ['my', /\b(malaysia|kuala lumpur)\b/i],
+  ['th', /\b(thailand|bangkok)\b/i],
+  ['pk', /\b(pakistan|karachi|lahore|islamabad)\b/i],
+  ['eg', /\b(egypt|cairo)\b/i],
+  ['ng', /\b(nigeria|lagos)\b/i],
+  ['ke', /\b(kenya|nairobi)\b/i],
+  ['cl', /\b(chile|santiago)\b/i],
+  ['pe', /\b(peru|lima)\b/i],
+  ['uy', /\b(uruguay|montevideo)\b/i],
+  ['cr', /\b(costa rica|san jose, costa rica)\b/i],
+  ['emea', /\b(emea|europe|european union|apac|asia|latam|latin america|africa)\b/i],
+];
+
+/** Country codes mentioned in a location string; empty when unknown (e.g. plain "Remote"). */
+export function countriesIn(text) {
+  const s = String(text || '');
+  const out = new Set();
+  for (const [cc, re] of COUNTRY_PATTERNS) if (re.test(s)) out.add(cc);
+  return [...out];
+}
+
+/** "US", "usa", "United States", "Canada" -> "us", "ca"… (null when unknown). */
+export function countryCode(v) {
+  const s = String(v || '').trim();
+  if (/^[a-z]{2}$/i.test(s)) return s.toLowerCase() === 'uk' ? 'gb' : s.toLowerCase();
+  return countriesIn(s).find((c) => c !== 'emea') || null;
 }

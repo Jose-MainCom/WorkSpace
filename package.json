@@ -7,13 +7,15 @@
     "job-collector": "src/index.js"
   },
   "scripts": {
-    "start": "node src/server.js",
+    "start": "node --import ./src/load-env.js src/server.js",
     "demo": "node dev/demo-server.js",
-    "cli": "node src/index.js",
-    "test": "node --test test/*.test.js"
+    "cli": "node --import ./src/load-env.js src/index.js",
+    "test": "node --test test/*.test.js",
+    "sites": "node --import ./src/load-env.js src/sites-cli.js",
+    "users": "node --import ./src/load-env.js src/users-cli.js"
   },
   "engines": {
-    "node": ">=18.17"
+    "node": ">=18.19"
   },
   "license": "MIT"
 }

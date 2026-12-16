@@ -1,12 +1,16 @@
-// Each source exports: { name, needsKey?, fetch(opts) -> raw[], map(raw) -> Job }
-// A Job is: { source, id, title, company, url, location, workType, tags[],
+// Each source exports: { name, byKeyword?, needsKey?, enabled?(), keyHint?, cacheKey?(opts),
+//                        fetch(opts) -> raw[], map(raw) -> Job }
+// A Job is: { source, id, title, company, url, links?[{ url, via }], location, workType, tags[],
 //             salaryMin, salaryMax, salaryText, currency, postedAt, description }
+// `links` holds every apply link an aggregator knows for the same job (Indeed, ZipRecruiter,
+// LinkedIn, company site…); filterJobs picks the one on the most preferred platform.
 //
 // All sources are public JSON APIs (no HTML scraping). Each one fails on its own
 // without stopping the others.
 
 import { getJson, sleep } from './http.js';
-import { detectWorkType, parseSalary, toNum } from '../normalize.js';
+import { detectWorkType, parseSalary, relativeDate, toNum } from '../normalize.js';
+import { boards } from './boards.js';
 
 const iso = (d) => {
   if (d == null || d === '') return null;
@@ -210,12 +214,16 @@ export const themuse = {
 };
 
 // ---------------------------------------------------------------- Adzuna (needs free API key; best for onsite/hybrid)
+const ADZUNA_COUNTRIES = new Set('at au be br ca ch de es fr gb in it mx nl nz pl sg us za'.split(' '));
 export const adzuna = {
   name: 'adzuna',
   byKeyword: true,
   needsKey: true,
   enabled: () => Boolean(process.env.ADZUNA_APP_ID && process.env.ADZUNA_APP_KEY),
+  keyHint: 'ADZUNA_APP_ID / ADZUNA_APP_KEY',
+  cacheKey: (o) => String(o.salaryMin || ''),
   async fetch({ stack, country = 'us', salaryMin, maxPages = 2 }) {
+    if (!ADZUNA_COUNTRIES.has(country)) return { items: [], note: `Adzuna doesn't cover "${country}"` };
     const { ADZUNA_APP_ID: id, ADZUNA_APP_KEY: key } = process.env;
     const out = [];
     for (const term of stack) {
@@ -252,7 +260,175 @@ export const adzuna = {
   },
 };
 
-export const ALL_SOURCES = { remotive, remoteok, arbeitnow, himalayas, jobicy, themuse, adzuna };
+// ---------------------------------------------------------------- Google for Jobs aggregators
+// Indeed and ZipRecruiter have no public search API and forbid scraping. Google for Jobs
+// indexes their listings, and these two paid-with-free-tier APIs return Google's results
+// as JSON, with the job's apply links on Indeed, ZipRecruiter, LinkedIn, etc.
+
+// Shared helpers for the two Google for Jobs adapters.
+const searchQuery = (term) => `${term} developer`;
+const remoteOnly = (o) => o.workTypes?.length === 1 && o.workTypes[0] === 'remote';
+const PERIOD_MULT = { HOUR: 2080, DAY: 260, WEEK: 52, MONTH: 12, YEAR: 1 };
+
+// JSearch (RapidAPI). Free tier ~200 requests/month; one request per stack item per search.
+export const jsearch = {
+  name: 'jsearch',
+  byKeyword: true,
+  needsKey: true,
+  enabled: () => Boolean(process.env.JSEARCH_API_KEY),
+  keyHint: 'JSEARCH_API_KEY',
+  cacheKey: (o) => `${o.days || ''}|${remoteOnly(o) ? 'remote' : ''}`,
+  async fetch(opts) {
+    const { stack, country = 'us', maxPages = 3, days } = opts;
+    const host = process.env.JSEARCH_HOST || 'jsearch.p.rapidapi.com';
+    const datePosted = !days ? 'all' : days <= 1 ? 'today' : days <= 3 ? '3days' : days <= 7 ? 'week' : days <= 30 ? 'month' : 'all';
+    const out = [];
+    for (const term of stack) {
+      const qs = new URLSearchParams({
+        query: searchQuery(term), page: '1', num_pages: String(maxPages), country, date_posted: datePosted,
+      });
+      if (remoteOnly(opts)) qs.set('work_from_home', 'true');
+      const data = await getJson(`https://${host}/search?${qs}`, {
+        headers: { 'x-rapidapi-key': process.env.JSEARCH_API_KEY, 'x-rapidapi-host': host },
+        timeoutMs: 30000,
+      });
+      out.push(...(data.data || []));
+      await sleep(300);
+    }
+    return out;
+  },
+  map(j) {
+    const location = j.job_location || [j.job_city, j.job_state, j.job_country].filter(Boolean).join(', ');
+    const mult = PERIOD_MULT[String(j.job_salary_period || 'YEAR').toUpperCase()] ?? 1;
+    const scale = (v) => (toNum(v) == null ? null : toNum(v) * mult);
+    return {
+      source: 'jsearch',
+      id: `jsearch:${j.job_id}`,
+      title: j.job_title,
+      company: j.employer_name,
+      url: j.job_apply_link || j.job_google_link,
+      links: (j.apply_options || []).map((o) => ({ url: o.apply_link, via: o.publisher })),
+      location: location || (j.job_is_remote ? 'Remote' : ''),
+      workType: detectWorkType({
+        title: j.job_title, location, description: j.job_description,
+        hint: j.job_is_remote ? 'remote' : undefined,
+      }),
+      tags: [j.job_employment_type].filter(Boolean),
+      salaryMin: scale(j.job_min_salary),
+      salaryMax: scale(j.job_max_salary),
+      salaryText: '',
+      postedAt: iso(j.job_posted_at_datetime_utc || j.job_posted_at_timestamp),
+      description: j.job_description || '',
+    };
+  },
+};
+
+// SerpApi Google Jobs. Free tier ~100–250 searches/month; one search per stack item per page.
+const SERP_LOCATION = {
+  us: 'United States', ca: 'Canada', gb: 'United Kingdom', ie: 'Ireland', de: 'Germany', fr: 'France',
+  nl: 'Netherlands', es: 'Spain', pt: 'Portugal', pl: 'Poland', se: 'Sweden', ch: 'Switzerland',
+  in: 'India', sg: 'Singapore', au: 'Australia', nz: 'New Zealand', br: 'Brazil', mx: 'Mexico',
+};
+export const serpapi = {
+  name: 'serpapi',
+  byKeyword: true,
+  needsKey: true,
+  enabled: () => Boolean(process.env.SERPAPI_KEY),
+  keyHint: 'SERPAPI_KEY',
+  async fetch({ stack, country = 'us', maxPages = 3 }) {
+    const out = [];
+    for (const term of stack) {
+      let token = '';
+      for (let p = 0; p < maxPages; p++) {
+        const qs = new URLSearchParams({
+          engine: 'google_jobs', q: searchQuery(term), gl: country, hl: 'en', api_key: process.env.SERPAPI_KEY,
+        });
+        if (SERP_LOCATION[country]) qs.set('location', SERP_LOCATION[country]);
+        if (token) qs.set('next_page_token', token);
+        const data = await getJson(`https://serpapi.com/search.json?${qs}`, { timeoutMs: 30000 });
+        out.push(...(data.jobs_results || []));
+        token = data.serpapi_pagination?.next_page_token;
+        if (!token) break;
+        await sleep(300);
+      }
+    }
+    return out;
+  },
+  map(j) {
+    const ext = j.detected_extensions || {};
+    const extText = (j.extensions || []).join(' ');
+    const links = (j.apply_options || []).map((o) => ({ url: o.link, via: o.title }));
+    return {
+      source: 'serpapi',
+      id: `serpapi:${j.job_id}`,
+      title: j.title,
+      company: j.company_name,
+      url: links[0]?.url || j.share_link,
+      links,
+      location: j.location || '',
+      workType: detectWorkType({
+        title: j.title, location: j.location, description: j.description,
+        hint: ext.work_from_home || /work from home/i.test(extText) ? 'remote' : undefined,
+      }),
+      tags: [ext.schedule_type].filter(Boolean),
+      ...salaryFrom(null, null, ext.salary),
+      salaryText: ext.salary || '',
+      postedAt: relativeDate(ext.posted_at),
+      description: j.description || '',
+    };
+  },
+};
+
+// ---------------------------------------------------------------- ZipRecruiter (official publisher API)
+// ZipRecruiter's terms forbid scraping; its job-search API is for approved partners
+// (ZipRecruiter Publisher / Partner program). With such a key, set ZIPRECRUITER_API_KEY.
+// Format from ZipRecruiter's publisher docs; NOT yet tested against the live API (no key here).
+export const ziprecruiter = {
+  name: 'ziprecruiter',
+  byKeyword: true,
+  needsKey: true,
+  enabled: () => Boolean(process.env.ZIPRECRUITER_API_KEY),
+  keyHint: 'ZIPRECRUITER_API_KEY — ZipRecruiter partner program',
+  cacheKey: (o) => String(o.days || ''),
+  async fetch({ stack, country = 'us', maxPages = 3, days }) {
+    if (!['us', 'ca'].includes(country)) return { items: [], note: 'ZipRecruiter covers the US and Canada only' };
+    const out = [];
+    for (const term of stack) {
+      for (let page = 1; page <= maxPages; page++) {
+        const qs = new URLSearchParams({
+          search: searchQuery(term), location: country === 'ca' ? 'Canada' : 'United States',
+          jobs_per_page: '100', page: String(page), api_key: process.env.ZIPRECRUITER_API_KEY,
+        });
+        if (days) qs.set('days_ago', String(days));
+        const data = await getJson(`https://api.ziprecruiter.com/jobs/v1?${qs}`, { timeoutMs: 30000 });
+        const jobs = data.jobs || [];
+        out.push(...jobs);
+        if (jobs.length < 100) break;
+        await sleep(300);
+      }
+    }
+    return out;
+  },
+  map(j) {
+    const location = j.location || [j.city, j.state].filter(Boolean).join(', ');
+    return {
+      source: 'ziprecruiter',
+      id: `ziprecruiter:${j.id}`,
+      title: j.name,
+      company: j.hiring_company?.name || j.company,
+      url: j.url,
+      location,
+      workType: detectWorkType({ title: j.name, location, description: j.snippet }),
+      tags: [j.industry_name, j.category].filter(Boolean),
+      ...salaryFrom(j.salary_min_annual, j.salary_max_annual),
+      salaryText: '',
+      postedAt: iso(j.posted_time),
+      description: j.snippet || '',
+    };
+  },
+};
+
+export const ALL_SOURCES = { boards, jsearch, serpapi, ziprecruiter, remotive, remoteok, arbeitnow, himalayas, jobicy, themuse, adzuna };
 
 // Sources that only list remote jobs — skipped automatically when you ask for onsite/hybrid only.
 export const REMOTE_ONLY = new Set(['remotive', 'remoteok', 'himalayas', 'jobicy']);

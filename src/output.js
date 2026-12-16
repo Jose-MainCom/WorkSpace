@@ -16,9 +16,12 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 export function jobsToCsv(jobs) {
-  const cols = ['title', 'company', 'workType', 'location', 'salary', 'matched', 'source', 'postedAt', 'url'];
+  const withFit = jobs.some((j) => j.fit != null);
+  const cols = ['title', 'company', 'workType', 'location', 'salary', 'matched', 'platform', 'source', 'postedAt', 'url',
+    ...(withFit ? ['fit', 'missingSkills'] : [])];
   const rows = jobs.map((j) => [
-    j.title, j.company, j.workType, j.location, salaryLabel(j), (j.matched || []).join(' '), j.source, j.postedAt?.slice(0, 10), j.url,
+    j.title, j.company, j.workType, j.location, salaryLabel(j), (j.matched || []).join(' '), j.platform, j.source, j.postedAt?.slice(0, 10), j.url,
+    ...(withFit ? [j.fit, (j.missingSkills || []).join(' ')] : []),
   ].map(csvCell).join(','));
   return [cols.join(','), ...rows].join('\n');
 }
@@ -51,7 +54,7 @@ export async function writeOutputs(jobs, { outDir, formats, opts }) {
         <td>${esc(salaryLabel(j))}</td>
         <td>${esc(j.matched.join(', '))}</td>
         <td>${esc(j.postedAt?.slice(0, 10) || '')}</td>
-        <td class="muted">${esc(j.source)}</td>
+        <td class="muted">${esc(j.platform || j.source)}</td>
       </tr>`).join('');
     const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Jobs ${stamp}</title>
 <style>
@@ -68,7 +71,7 @@ input{padding:6px 10px;width:280px;border:1px solid #d1d5db;border-radius:6px}
 <h1>${slim.length} jobs for ${esc(opts.stack.join(', '))}</h1>
 <div class="muted">Work type: ${esc(opts.workTypes.join(', '))} · Salary: ${esc(opts.salaryMin ?? 'any')} – ${esc(opts.salaryMax ?? 'any')} · ${esc(new Date().toLocaleString())}</div>
 <p><input id="q" placeholder="Filter by title, company, location…"></p>
-<table><thead><tr><th>Title</th><th>Company</th><th>Type</th><th>Location</th><th>Salary</th><th>Matched</th><th>Posted</th><th>Source</th></tr></thead>
+<table><thead><tr><th>Title</th><th>Company</th><th>Type</th><th>Location</th><th>Salary</th><th>Matched</th><th>Posted</th><th>Site</th></tr></thead>
 <tbody id="rows">${rows}</tbody></table>
 <script>
 document.getElementById('q').addEventListener('input', e => {

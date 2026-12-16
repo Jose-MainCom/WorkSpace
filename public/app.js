@@ -22,6 +22,7 @@
       c.appendChild(x);
       box.insertBefore(c, $('stackInput'));
     });
+    if (typeof renderResume === 'function' && resume) renderResume();
     const sug = $('suggest');
     sug.innerHTML = '';
     SUGGESTIONS.filter((s) => !stack.some((t) => t.toLowerCase() === s.toLowerCase())).slice(0, 14).forEach((s) => {
@@ -63,12 +64,95 @@
       if (!document.querySelector('#work .toggle.on')) b.classList.add('on'); // keep at least one
     };
   });
+  document.querySelectorAll('#platforms .toggle').forEach((b) => {
+    b.onclick = () => { b.classList.toggle('on'); updatePlatformNote(); };
+  });
+  $('platformsOnly').addEventListener('change', () => updatePlatformNote());
   document.querySelectorAll('#match .toggle').forEach((b) => {
     b.onclick = () => {
       document.querySelectorAll('#match .toggle').forEach((x) => x.classList.remove('on'));
       b.classList.add('on');
     };
   });
+
+  // ---------------------------------------------------------------- resume -> skills + fit
+  // Only the detected skills and years are kept (in this browser); the resume itself is not.
+  const RESUME_KEY = 'job-collector:resume';
+  let resume = null; // { title, skills: [{ name, display }], years, level }
+  const lc = (s) => String(s).toLowerCase();
+  const inStack = (sk) => stack.some((t) => [lc(sk.name), lc(sk.display)].includes(lc(t)));
+
+  function resumeMsg(text, isErr = false) {
+    $('resumeMsg').textContent = text;
+    $('resumeMsg').className = `site-msg${isErr ? ' err' : ''}`;
+  }
+  function renderResume() {
+    $('resumeInfo').hidden = !resume;
+    $('stackHint').textContent = resume ? 'filled from your resume; click skills below to add or remove' : '';
+    if (!resume) return;
+    $('resumeTitle').textContent = resume.title;
+    $('resumeSkills').innerHTML = resume.skills.map((sk, i) =>
+      `<button type="button" class="pill ${inStack(sk) ? 'in' : ''}" data-i="${i}" title="${inStack(sk) ? 'In your search stack: click to remove' : 'Click to add to your search stack'}">${esc(sk.display)}</button>`).join('');
+  }
+  $('resumeSkills').addEventListener('click', (e) => {
+    const i = e.target.closest('[data-i]')?.dataset.i;
+    if (i == null) return;
+    const sk = resume.skills[i];
+    if (inStack(sk)) stack = stack.filter((t) => ![lc(sk.name), lc(sk.display)].includes(lc(t)));
+    else if (stack.length >= 10) { resumeMsg('The search stack holds up to 10 skills. Remove one first.', true); return; }
+    else stack.push(sk.display);
+    renderChips();
+  });
+  function saveResume() {
+    try {
+      if (resume) localStorage.setItem(RESUME_KEY, JSON.stringify(resume)); else localStorage.removeItem(RESUME_KEY);
+    } catch { /* storage unavailable */ }
+  }
+  function useResume(r) {
+    resume = {
+      title: `${r.skills.length} skills found${r.years != null ? ` · ${r.years} years · ${r.level}` : ''}${r.contact?.name ? ` — ${r.contact.name}` : ''}`,
+      skills: r.skills.slice(0, 60).map((x) => ({ name: x.name, display: x.display })),
+      years: r.years,
+    };
+    stack = [];
+    addStack(r.skills.slice(0, 10).map((x) => x.display).join(','));
+    $('years').value = r.years ?? '';
+    $('fitOn').checked = true;
+    saveResume();
+    renderResume();
+    resumeMsg(`Your top ${Math.min(10, r.skills.length)} skills are in the search stack. Jobs will be ranked by how well they fit you.`);
+  }
+  async function parseResume(body) {
+    resumeMsg('Reading your resume…');
+    try {
+      const res = await fetch('/api/resume/parse', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.error || `Request failed (${res.status})`);
+      useResume(d);
+      $('resumePaste').hidden = true;
+    } catch (err) {
+      resumeMsg(err.message, true);
+    }
+  }
+  function readFile(file) {
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) { resumeMsg('That file is over 5 MB. Upload a smaller PDF or paste the text.', true); return; }
+    const fr = new FileReader();
+    fr.onload = () => parseResume({ filename: file.name, data: String(fr.result).replace(/^data:[^,]*,/, '') });
+    fr.onerror = () => resumeMsg('Could not read that file.', true);
+    fr.readAsDataURL(file);
+  }
+  $('resumeFile').addEventListener('change', (e) => { readFile(e.target.files[0]); e.target.value = ''; });
+  $('resumePasteToggle').onclick = () => { $('resumePaste').hidden = !$('resumePaste').hidden; if (!$('resumePaste').hidden) $('resumeTextIn').focus(); };
+  $('resumePasteGo').onclick = () => {
+    const text = $('resumeTextIn').value.trim();
+    if (text) parseResume({ text }); else resumeMsg('Paste your resume text first.', true);
+  };
+  $('resumeClear').onclick = () => { resume = null; saveResume(); renderResume(); resumeMsg(''); };
+  const box = $('resumeBox');
+  box.addEventListener('dragover', (e) => { e.preventDefault(); box.classList.add('drag'); });
+  box.addEventListener('dragleave', () => box.classList.remove('drag'));
+  box.addEventListener('drop', (e) => { e.preventDefault(); box.classList.remove('drag'); readFile(e.dataTransfer.files[0]); });
 
   // ---------------------------------------------------------------- params <-> form
   function readForm() {
@@ -81,6 +165,16 @@
       if (v) p.set(id, v);
     }
     if ($('strict').checked) p.set('strict', '1');
+    if ($('platformsOnly').checked) p.set('platformsOnly', '1');
+    p.set('country', $('country').value || pendingCountry); // region list may still be loading
+    const plats = [...document.querySelectorAll('#platforms .toggle.on')].map((b) => b.dataset.v);
+    p.set('platforms', plats.length ? plats.join(',') : 'none');
+    if (resume && $('fitOn').checked) {
+      p.set('fit', '1');
+      p.set('known', resume.skills.map((x) => x.name).join(','));
+      if (/^\d{1,2}$/.test($('years').value.trim())) p.set('years', $('years').value.trim());
+      if ($('minFit').value) p.set('minFit', $('minFit').value);
+    }
     return p;
   }
   function fillForm(p) {
@@ -92,6 +186,49 @@
     document.querySelectorAll('#match .toggle').forEach((b) => b.classList.toggle('on', b.dataset.v === match));
     for (const id of ['salaryMin', 'salaryMax', 'days', 'exclude']) $(id).value = p.get(id) || '';
     $('strict').checked = p.get('strict') === '1';
+    $('platformsOnly').checked = p.get('platformsOnly') === '1';
+    pendingCountry = p.get('country') || 'us';
+    $('country').value = pendingCountry;
+    $('country').onchange = () => { pendingCountry = $('country').value; };
+    const plats = (p.get('platforms') || 'ziprecruiter,indeed,jobright').split(',');
+    document.querySelectorAll('#platforms .toggle').forEach((b) => b.classList.toggle('on', plats.includes(b.dataset.v)));
+    updatePlatformNote();
+    // resume fit: from this browser's saved resume skills, or from a shared link's "known" list
+    try { resume = JSON.parse(localStorage.getItem(RESUME_KEY) || 'null'); } catch { resume = null; }
+    const known = (p.get('known') || '').split(',').filter(Boolean);
+    if (!resume && known.length) resume = { title: `${known.length} skills from a resume`, skills: known.map((n) => ({ name: n, display: n })), years: null };
+    $('fitOn').checked = !resume || p.get('fit') === '1' || !p.get('stack');
+    $('years').value = p.get('years') || resume?.years || '';
+    $('minFit').value = p.get('minFit') || '';
+    renderResume();
+  }
+
+  // ---------------------------------------------------------------- regions + which link sources the server has keys for
+  let pendingCountry = 'us';
+  let linkSources = null; // [{ name, enabled, linksTo, keyHint }]
+  fetch('/api/regions').then((r) => r.json()).then((regions) => {
+    $('country').innerHTML = Object.entries(regions)
+      .map(([code, name]) => `<option value="${esc(code)}">${esc(name)}</option>`).join('');
+    $('country').value = pendingCountry;
+  }).catch(() => {});
+  fetch('/api/sources').then((r) => r.json()).then((list) => {
+    linkSources = list.filter((s) => s.linksTo);
+    updatePlatformNote();
+  }).catch(() => {});
+
+  function updatePlatformNote() {
+    if (!linkSources) return;
+    const wanted = [...document.querySelectorAll('#platforms .toggle.on')].map((b) => b.dataset.v);
+    const missing = wanted.filter((p) => !linkSources.some((s) => s.enabled && s.linksTo.includes(p)));
+    const note = $('platformNote');
+    if (!missing.length) { note.hidden = true; return; }
+    const names = missing.map((p) => PLATFORM_NAMES[p] || p).join(', ');
+    note.hidden = false;
+    note.textContent = `${names} links need an API key on the server (JSEARCH_API_KEY or SERPAPI_KEY in .env; `
+      + `ZipRecruiter's own API needs ZIPRECRUITER_API_KEY). These sites don't allow scraping. `
+      + ($('platformsOnly').checked
+        ? 'With "Only show jobs…" on, you will get no results from them until a key is set.'
+        : 'Until then you get company career sites and remote job boards.');
   }
 
   // ---------------------------------------------------------------- search
@@ -144,6 +281,8 @@
     return d <= 0 ? 'today' : d === 1 ? '1 day ago' : d < 60 ? `${d} days ago` : new Date(iso).toLocaleDateString();
   }
   const safeUrl = (u) => (/^https?:\/\//i.test(u || '') ? u : '#');
+  const PLATFORM_NAMES = { indeed: 'Indeed', ziprecruiter: 'ZipRecruiter', jobright: 'Jobright', linkedin: 'LinkedIn', glassdoor: 'Glassdoor', greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby', workable: 'Workable', smartrecruiters: 'SmartRecruiters', recruitee: 'Recruitee' };
+  const siteName = (j) => PLATFORM_NAMES[j.platform] || j.platform || j.source;
 
   function renderResults() {
     const data = lastResult;
@@ -153,6 +292,9 @@
     const sort = $('sort').value;
     if (sort === 'newest') jobs.sort((a, b) => (Date.parse(b.postedAt) || 0) - (Date.parse(a.postedAt) || 0));
     if (sort === 'salary') jobs.sort((a, b) => (b.salaryMax ?? b.salaryMin ?? -1) - (a.salaryMax ?? a.salaryMin ?? -1));
+    if (sort === 'fit') jobs.sort((a, b) => (b.fit ?? -1) - (a.fit ?? -1));
+    const hasFit = data.jobs.some((j) => j.fit != null);
+    $('sortFit').hidden = !hasFit;
 
     $('count').textContent = jobs.length;
     $('countLabel').textContent = jobs.length === 1 ? 'job' : 'jobs';
@@ -160,8 +302,10 @@
 
     $('sources').innerHTML = data.status.map((s) => {
       if (s.skipped) return `<span class="src" title="${esc(s.skipped)}">${esc(s.source)}: skipped</span>`;
+      if (s.pending) return `<span class="src" title="${esc(s.error)}">${esc(s.source)}: loading…</span>`;
       if (!s.ok) return `<span class="src fail" title="${esc(s.error)}">${esc(s.source)}: failed</span>`;
-      return `<span class="src">${esc(s.source)}: ${s.count}${s.cached ? ' (cached)' : ''}</span>`;
+      const label = s.source === 'boards' ? 'company boards' : s.source;
+      return `<span class="src" title="${esc(s.note || '')}">${esc(label)}: ${s.count}${s.note ? ` · ${esc(s.note.split(' company')[0])}` : ''}${s.cached ? ' (cached)' : ''}</span>`;
     }).join('');
 
     if (!jobs.length) {
@@ -170,23 +314,96 @@
     }
     $('list').innerHTML = jobs.map((j) => {
       const sal = salaryText(j);
+      const fit = j.fit == null ? '' : `<span class="fit ${j.fit >= 70 ? 'hi' : j.fit >= 40 ? 'mid' : 'lo'}" title="Share of the skills this job asks for that are on your resume">${j.fit}% fit</span>`;
+      const gaps = j.fit == null ? '' : [
+        j.missingSkills?.length ? `You may lack: ${j.missingSkills.join(', ')}` : 'You have every skill it mentions',
+        ...(j.fitNotes || []),
+      ].join(' · ');
       return `<article class="job">
         <div>
-          <h3><a href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer">${esc(j.title)}</a></h3>
+          <h3>${fit}<a href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer">${esc(j.title)}</a></h3>
           <div class="meta">${esc(j.company || 'Unknown company')}${j.location ? ` · ${esc(j.location)}` : ''}</div>
         </div>
         <div class="right">
           <div class="salary-tag ${sal ? '' : 'none'}">${sal ? esc(sal) : 'Salary not listed'}</div>
-          <div class="meta">${esc(ago(j.postedAt))}${j.postedAt ? ' · ' : ''}${esc(j.source)}</div>
+          <div class="meta">${esc(ago(j.postedAt))}${j.postedAt ? ' · ' : ''}<span class="site ${esc(j.platform)}" title="found via ${esc(j.source)}">${esc(siteName(j))}</span></div>
         </div>
         <div class="tags">
           <span class="pill ${esc(j.workType)}">${esc(j.workType)}</span>
-          ${(j.matched || []).map((m) => `<span class="pill stack">${esc(m)}</span>`).join('')}
+          ${(j.matchedSkills || j.matched || []).map((m) => `<span class="pill stack">${esc(m)}</span>`).join('')}
         </div>
+        ${gaps ? `<div class="missing">${esc(gaps)}</div>` : ''}
       </article>`;
     }).join('');
   }
   $('quick').addEventListener('input', () => lastResult && renderResults());
+
+  // ---------------------------------------------------------------- job sites (company boards DB)
+  let sites = [];
+  const ATS_LABEL = { greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby', workable: 'Workable', smartrecruiters: 'SmartRecruiters', recruitee: 'Recruitee' };
+  function siteMsg(text, isErr = false) {
+    $('siteMsg').textContent = text;
+    $('siteMsg').className = `site-msg${isErr ? ' err' : ''}`;
+  }
+  async function loadSites() {
+    try {
+      const res = await fetch('/api/sites');
+      const d = await res.json();
+      sites = d.sites || [];
+      $('sitesSummary').textContent = `${d.enabled} boards · ${d.techJobs.toLocaleString()} tech jobs at last check`;
+      renderSites();
+    } catch { $('sitesSummary').textContent = 'could not load'; }
+  }
+  function renderSites() {
+    const q = $('siteFilter').value.trim().toLowerCase();
+    const list = q ? sites.filter((s) => `${s.company} ${s.id}`.toLowerCase().includes(q)) : sites;
+    $('siteRows').innerHTML = list.map((s) => {
+      const status = !s.enabled ? `off${s.lastError ? `: ${s.lastError}` : ''}` : s.lastError ? `error: ${s.lastError}` : s.lastChecked ? `ok · ${ago(s.lastChecked)}` : 'not checked yet';
+      return `<tr class="${s.enabled ? '' : 'off'}">
+        <td>${esc(s.company || s.token)}</td>
+        <td><a href="${esc(safeUrl(s.url))}" target="_blank" rel="noopener noreferrer">${esc(ATS_LABEL[s.ats] || s.ats)}</a></td>
+        <td class="num">${s.jobs ?? '–'}</td>
+        <td>${esc(s.addedBy || '')}</td>
+        <td title="${esc(s.lastError || '')}">${esc(status)}</td>
+        <td><button type="button" data-id="${esc(s.id)}" aria-label="Remove ${esc(s.company || s.id)}" title="Remove">×</button></td>
+      </tr>`;
+    }).join('') || '<tr><td colspan="6" class="off">No sites.</td></tr>';
+  }
+  $('sitesPanel').addEventListener('toggle', () => { if ($('sitesPanel').open) loadSites(); });
+  $('siteFilter').addEventListener('input', renderSites);
+  $('siteRows').addEventListener('click', async (e) => {
+    const id = e.target.closest('button[data-id]')?.dataset.id;
+    if (!id || !confirm(`Stop checking ${id}?`)) return;
+    const res = await fetch(`/api/sites?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+    siteMsg(res.ok ? `Removed ${id}.` : 'Could not remove it.', !res.ok);
+    loadSites();
+  });
+  $('addSite').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const v = $('siteInput').value.trim();
+    if (!v) return;
+    $('siteAdd').disabled = true;
+    siteMsg(/^https?:\/\//i.test(v) ? 'Checking that board…' : `Looking for ${v} on Greenhouse, Lever, Ashby and Workable…`);
+    try {
+      const res = await fetch('/api/sites', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(/^https?:\/\//i.test(v) ? { url: v } : { company: v }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.error || `Request failed (${res.status})`);
+      const added = d.added || [];
+      siteMsg(added.length
+        ? `Added ${added.map((s) => `${s.company || s.token} (${ATS_LABEL[s.ats]}, ${s.jobs} tech jobs)`).join(', ')}.`
+        : `Already in the list: ${d.existing.map((s) => s.id).join(', ')}.`);
+      $('siteInput').value = '';
+      loadSites();
+    } catch (err) {
+      siteMsg(err.message, true);
+    } finally {
+      $('siteAdd').disabled = false;
+    }
+  });
   $('sort').addEventListener('change', () => lastResult && renderResults());
 
   // ---------------------------------------------------------------- startup: URL first, then last search

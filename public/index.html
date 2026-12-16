@@ -9,15 +9,52 @@
 <body>
 <header class="top">
   <div class="wrap">
+    <nav id="nav" class="nav"></nav>
     <h1>Job Collector</h1>
-    <p class="sub">Find job links that match your stack across several job boards.</p>
+    <p class="sub">Find job links that match your stack — Indeed and ZipRecruiter links first.</p>
   </div>
 </header>
 
 <main class="wrap">
   <form id="form" class="panel" autocomplete="off">
+    <div class="field resume-box" id="resumeBox">
+      <div class="resume-head">
+        <div>
+          <span class="label">Your resume <span class="opt">optional</span></span>
+          <p class="hint">Upload it and we fill in your skills, then rank every job by how well it fits you.
+            PDF, Word (.docx) or text, up to 5 MB. The file is read once and not saved.</p>
+        </div>
+        <div class="resume-actions">
+          <label class="btn" for="resumeFile">Upload resume</label>
+          <input type="file" id="resumeFile" accept=".pdf,.docx,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" hidden>
+          <button type="button" class="link" id="resumePasteToggle">or paste the text</button>
+        </div>
+      </div>
+      <div id="resumePaste" hidden>
+        <textarea id="resumeTextIn" rows="6" maxlength="60000" placeholder="Paste your resume here"></textarea>
+        <button type="button" class="btn" id="resumePasteGo">Detect skills</button>
+      </div>
+      <div id="resumeMsg" class="site-msg" role="status"></div>
+      <div id="resumeInfo" class="resume-info" hidden>
+        <div><strong id="resumeTitle"></strong> <button type="button" class="link" id="resumeClear">clear</button></div>
+        <div class="resume-skills" id="resumeSkills"></div>
+        <div class="row tight">
+          <label class="check"><input type="checkbox" id="fitOn" checked> Rank jobs by fit to my resume</label>
+          <label>Years of experience <input id="years" inputmode="numeric" size="3" maxlength="2"></label>
+          <label>Show jobs that fit at least
+            <select id="minFit">
+              <option value="">any %</option>
+              <option value="30">30%</option>
+              <option value="50">50%</option>
+              <option value="70">70%</option>
+            </select>
+          </label>
+        </div>
+      </div>
+    </div>
+
     <div class="field">
-      <label for="stackInput">Tech stack <span class="req">required</span></label>
+      <label for="stackInput">Tech stack <span class="req">required</span> <span class="opt" id="stackHint"></span></label>
       <div class="chips" id="chips">
         <input id="stackInput" placeholder="Type a technology and press Enter (e.g. react, node, postgres)">
       </div>
@@ -53,7 +90,11 @@
         <label class="check"><input type="checkbox" id="strict"> Only show jobs that list a salary</label>
       </div>
       <div class="field">
-        <label for="days">Posted within</label>
+        <label for="country">Region</label>
+        <select id="country">
+          <option value="us">United States</option>
+        </select>
+        <label for="days" class="spaced">Posted within</label>
         <select id="days">
           <option value="">Any time</option>
           <option value="1">24 hours</option>
@@ -69,11 +110,44 @@
       </div>
     </div>
 
+    <div class="row">
+      <div class="field">
+        <span class="label">Prefer links from <span class="opt">ranked in this order</span></span>
+        <div class="toggles" id="platforms">
+          <button type="button" class="toggle on" data-v="ziprecruiter">ZipRecruiter</button>
+          <button type="button" class="toggle on" data-v="indeed">Indeed</button>
+          <button type="button" class="toggle on" data-v="jobright">Jobright</button>
+          <button type="button" class="toggle" data-v="linkedin">LinkedIn</button>
+          <button type="button" class="toggle" data-v="glassdoor">Glassdoor</button>
+        </div>
+        <label class="check"><input type="checkbox" id="platformsOnly"> Only show jobs with a link on these sites</label>
+        <p class="note" id="platformNote" hidden></p>
+      </div>
+    </div>
+
     <div class="actions">
       <button id="go" class="primary" type="submit">Find jobs</button>
       <span id="formError" class="error" role="alert"></span>
     </div>
   </form>
+
+  <details class="panel sites" id="sitesPanel">
+    <summary><strong>Job sites</strong> <span class="muted" id="sitesSummary">company job boards checked on every search</span></summary>
+    <p class="hint">Company career boards on Greenhouse, Lever, Ashby, Workable, SmartRecruiters and Recruitee.
+      New ones are added automatically when a search finds them. You can also add one by its careers link or the company name.</p>
+    <form id="addSite" class="add-site" autocomplete="off">
+      <input id="siteInput" placeholder="e.g. https://jobs.lever.co/acme or Acme Inc" aria-label="Careers link or company name">
+      <button class="btn" type="submit" id="siteAdd">Add site</button>
+    </form>
+    <div id="siteMsg" class="site-msg" role="status"></div>
+    <input id="siteFilter" class="site-filter" placeholder="Filter sites…" aria-label="Filter sites">
+    <div class="site-table-wrap">
+      <table class="site-table">
+        <thead><tr><th>Company</th><th>Board</th><th>Tech jobs</th><th>Added by</th><th>Status</th><th></th></tr></thead>
+        <tbody id="siteRows"></tbody>
+      </table>
+    </div>
+  </details>
 
   <section id="results" hidden>
     <div class="bar">
@@ -85,6 +159,7 @@
         <input id="quick" placeholder="Filter results…">
         <select id="sort">
           <option value="match">Best match</option>
+          <option value="fit" id="sortFit" hidden>Best fit</option>
           <option value="newest">Newest</option>
           <option value="salary">Highest salary</option>
         </select>
@@ -101,6 +176,7 @@
   </div>
 </main>
 
+<script src="/nav.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>
