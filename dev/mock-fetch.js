@@ -20,7 +20,9 @@ const FIXTURES = {
   // Google web results (wider searches): Serper, Brave and SerpApi engine=google
   'google.serper.dev': () => ({ organic: WEB_RESULTS.map((r) => ({ title: r.title, link: r.link, snippet: r.snippet, date: r.date })) }),
   'api.search.brave.com': () => ({ web: { results: WEB_RESULTS.map((r) => ({ title: r.title, url: r.link, description: `<strong>${r.snippet}</strong>`, age: r.date })) } }),
-  'serpapi.com': (u) => (u.searchParams.get('engine') === 'google'
+  'serpapi.com': (u) => (u.pathname === '/account.json'
+    ? { plan_searches_left: 240, total_searches_left: 240, searches_per_month: 250, this_month_usage: 10, extra_credits: 0 }
+    : u.searchParams.get('engine') === 'google'
     ? { organic_results: WEB_RESULTS.map((r) => ({ title: r.title, link: r.link, snippet: r.snippet, date: r.date })) }
     : SERP_JOBS()),
 };
@@ -118,8 +120,14 @@ function boardFixture(url) {
   return fx ? fx() : null;
 }
 
-const json = (body, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+const json = (body, status = 200, headers = {}) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } });
+
+// Quota headers the real APIs send (RapidAPI; Brave "per-second, per-month").
+const QUOTA_HEADERS = {
+  'jsearch.p.rapidapi.com': { 'x-ratelimit-requests-limit': '200', 'x-ratelimit-requests-remaining': '187' },
+  'api.search.brave.com': { 'X-RateLimit-Limit': '1, 2000', 'X-RateLimit-Remaining': '0, 1890' },
+};
 
 // What a Google search for job pages returns: LinkedIn / Indeed / ZipRecruiter / Dice pages, a company
 // board not yet in the site DB (Greenhouse "orbit"), and pages that are not single jobs (skipped).
@@ -148,6 +156,6 @@ export function installMockFetch() {
     if (board !== undefined) return json(board);
     const fx = FIXTURES_ALL[u.host];
     if (!fx) return new Response('not mocked', { status: 503 });
-    return json(fx(u, init));
+    return json(fx(u, init), 200, QUOTA_HEADERS[u.host]);
   };
 }

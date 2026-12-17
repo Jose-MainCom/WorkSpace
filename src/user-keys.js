@@ -1,29 +1,64 @@
-// Search API keys a customer adds in Settings → Gmail & account: their own free Serper key (Google results
-// from LinkedIn, Indeed, ZipRecruiter and career sites, used by Wider/Deep searches) and Adzuna key.
-// They are used for that customer's searches and their profiles' autopilot runs, before the server's own keys
-// (so the customer's credits are spent, not the service's). Without one, the server's key (if any) is used.
+// Job-search API keys a customer adds in Settings → Gmail & account: their own Serper, SerpApi, JSearch,
+// Adzuna, Brave and ZipRecruiter keys (the same ones the server can have in .env). Their searches and their
+// profiles' autopilot runs use their own keys first (their credits, not the service's), then the server's.
 //
 // Stored on the user record, sealed (auth.js seal: AES-256-GCM, key from the session secret). The API never
 // sends a key back: only whether it is set and its last 4 characters.
 //
-// Search options carry the keys under a Symbol (sources/keys.js), so they never end up in JSON (the search
-// response echoes its options as `filters`) or in cache keys.
+// Search options carry the keys (and a usage recorder) under Symbols (sources/keys.js), so they never end up
+// in JSON (the search response echoes its options as `filters`) or in cache keys.
+//
+// Free credits left, per service:
+//   SerpApi  its Account API (free, not counted): searches left this month. Read when Settings opens (cached 10 min).
+//   JSearch  RapidAPI's x-ratelimit-requests-remaining / -limit headers, from the last request with the key.
+//   Brave    X-RateLimit-Remaining / -Limit headers (2nd value = month), only on plans with a monthly quota.
+//   Serper, Adzuna, ZipRecruiter don't report it: we show how many requests this service made with the key.
 
 import { seal, unseal } from './auth.js';
 import { getDb } from './store.js';
 import { getJson } from './sources/http.js';
 import { UserError } from './options.js';
-import { KEYS } from './sources/keys.js';
+import { KEYS, USAGE } from './sources/keys.js';
 
 export { KEYS, apiKey, isOwnKey, ownKeyNames, adzunaCreds } from './sources/keys.js';
 
-/** What a customer can add: service -> the env names its fields stand in for. */
+/** The services a customer can add a key for, in the order Settings lists them. */
 export const USER_KEY_SERVICES = {
-  serper: { label: 'Serper', fields: { key: 'SERPER_API_KEY' } },
-  adzuna: { label: 'Adzuna', fields: { appId: 'ADZUNA_APP_ID', appKey: 'ADZUNA_APP_KEY' } },
+  serper: {
+    label: 'Serper', fields: { key: 'SERPER_API_KEY' }, quota: 'none', url: 'https://serper.dev',
+    adds: 'Google results from LinkedIn, Indeed, ZipRecruiter and company career pages (Wider and Deep searches; a Deep search uses up to 40)',
+    free: '2,500 free searches when you sign up, no card',
+  },
+  serpapi: {
+    label: 'SerpApi', fields: { key: 'SERPAPI_KEY' }, quota: 'account', url: 'https://serpapi.com',
+    adds: 'Google for Jobs listings with Indeed and ZipRecruiter apply links, plus Google results like Serper',
+    free: '250 free searches every month',
+  },
+  jsearch: {
+    label: 'JSearch (RapidAPI)', fields: { key: 'JSEARCH_API_KEY' }, quota: 'headers', url: 'https://rapidapi.com/letscrape-6bRBa3QguO5/api/jsearch',
+    adds: 'Google for Jobs listings with Indeed, ZipRecruiter and LinkedIn apply links',
+    free: 'free Basic plan, about 200 requests a month (RapidAPI asks for a card)',
+  },
+  adzuna: {
+    label: 'Adzuna', fields: { appId: 'ADZUNA_APP_ID', appKey: 'ADZUNA_APP_KEY' }, quota: 'none', url: 'https://developer.adzuna.com/signup',
+    adds: 'More jobs, including onsite and hybrid ones, often with salaries',
+    free: 'free developer key (Dashboard → API Access Details)',
+  },
+  brave: {
+    label: 'Brave Search', fields: { key: 'BRAVE_API_KEY' }, quota: 'headers', url: 'https://brave.com/search/api/',
+    adds: 'Web results like Serper (used when you have no Serper key)',
+    free: 'about $5 of free credit a month, ~1,000 searches (card required)',
+  },
+  ziprecruiter: {
+    label: 'ZipRecruiter', fields: { key: 'ZIPRECRUITER_API_KEY' }, quota: 'none', url: '',
+    adds: 'ZipRecruiter\'s own job search',
+    free: 'not free: only for approved ZipRecruiter partners',
+  },
 };
 const ALL_FIELDS = Object.entries(USER_KEY_SERVICES)
   .flatMap(([service, s]) => Object.entries(s.fields).map(([field, env]) => ({ service, field, env })));
+const SERVICE_OF = Object.fromEntries(ALL_FIELDS.map((f) => [f.env, f.service]));
+const FIELD_LABEL = { appId: 'App ID', appKey: 'App Key', key: 'API key' };
 
 /** The customer's keys, readable: { SERPER_API_KEY: '...', ... } (unreadable ones left out). */
 export function userKeys(user) {
@@ -35,17 +70,95 @@ export function userKeys(user) {
   return out;
 }
 
-/** Attach a user's keys to search options (returns the same object). */
+/** Attach a user's keys (and the usage recorder) to search options; returns the same object. */
 export function withUserKeys(opts, user) {
   const keys = userKeys(user);
-  if (Object.keys(keys).length) opts[KEYS] = keys;
-  else delete opts[KEYS];
+  delete opts[KEYS];
+  delete opts[USAGE];
+  if (Object.keys(keys).length) {
+    opts[KEYS] = keys;
+    opts[USAGE] = (env, headers, status) => recordUse(user.id, SERVICE_OF[env], headers, status);
+  }
   return opts;
 }
 
+// ---------------------------------------------------------------- usage and quota
+
+const num = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+const listAt = (v, i) => num(String(v ?? '').split(',')[i]?.trim());
+
+/** The quota a response's headers report, or null. */
+export function quotaFromHeaders(service, headers) {
+  const h = (k) => headers?.get?.(k) ?? null;
+  if (service === 'jsearch') {
+    const remaining = num(h('x-ratelimit-requests-remaining'));
+    const limit = num(h('x-ratelimit-requests-limit'));
+    return remaining == null ? null : { remaining, limit };
+  }
+  if (service === 'brave') {
+    // "per-second, per-month": a monthly limit of 0 means the plan has no monthly quota (pay as you go).
+    const limit = listAt(h('x-ratelimit-limit'), 1);
+    const remaining = listAt(h('x-ratelimit-remaining'), 1);
+    return limit && remaining != null ? { remaining, limit, period: 'month' } : null;
+  }
+  return null;
+}
+
+/** One request made with a customer's own key: count it, and keep the quota its headers report. */
+export function recordUse(userId, service, headers, status) {
+  if (!service) return;
+  const { users } = getDb();
+  const u = users.get(userId);
+  if (!u) return;
+  const now = new Date().toISOString();
+  const cur = { calls: 0, since: now, ...(u.apiUsage?.[service] || {}) };
+  if (status < 400) { cur.calls += 1; cur.lastUsedAt = now; }
+  const q = quotaFromHeaders(service, headers);
+  if (q) cur.quota = { ...q, at: now, from: 'headers' };
+  if (status === 429 || status === 402) cur.exhaustedAt = now; else if (status < 400) delete cur.exhaustedAt;
+  if (status === 401 || status === 403) cur.refusedAt = now; else if (status < 400) delete cur.refusedAt;
+  users.update(userId, { apiUsage: { ...(u.apiUsage || {}), [service]: cur } });
+}
+
+/** SerpApi's free Account API: searches left this month (doesn't use a search). */
+async function serpapiAccount(key) {
+  const d = await getJson(`https://serpapi.com/account.json?${new URLSearchParams({ api_key: key })}`, { timeoutMs: 8000, retries: 0 });
+  const remaining = num(d.total_searches_left ?? d.plan_searches_left);
+  return {
+    remaining,
+    limit: num(d.searches_per_month),
+    used: num(d.this_month_usage),
+    period: 'month',
+  };
+}
+
+const QUOTA_FRESH_MS = 10 * 60_000;
+/** Settings opened: refresh the SerpApi count when it is older than 10 minutes (free). Never throws. */
+export async function refreshQuotas(user) {
+  const keys = userKeys(user);
+  const at = user.apiUsage?.serpapi?.quota?.at;
+  if (!keys.SERPAPI_KEY || (at && Date.now() - Date.parse(at) < QUOTA_FRESH_MS)) return user;
+  try {
+    return setQuota(user.id, 'serpapi', await serpapiAccount(keys.SERPAPI_KEY));
+  } catch {
+    return user;
+  }
+}
+function setQuota(userId, service, q) {
+  const { users } = getDb();
+  const u = users.get(userId);
+  const cur = { calls: 0, since: new Date().toISOString(), ...(u.apiUsage?.[service] || {}) };
+  cur.quota = { ...q, at: new Date().toISOString(), from: 'account' };
+  if (q.remaining > 0) delete cur.exhaustedAt;
+  delete cur.refusedAt;
+  return users.update(userId, { apiUsage: { ...(u.apiUsage || {}), [service]: cur } });
+}
+
+// ---------------------------------------------------------------- view and save
+
 const last4 = (s) => (s.length > 8 ? s.slice(-4) : '');
 
-/** What Settings shows: per service, whether it is set (and the last 4 characters), and whether the server has one. */
+/** What Settings shows, one entry per service in list order. */
 export function keysView(user) {
   const keys = userKeys(user);
   const view = {};
@@ -53,13 +166,21 @@ export function keysView(user) {
     const envs = Object.values(s.fields);
     const stored = envs.filter((e) => user?.apiKeys?.[e]);
     const readable = envs.filter((e) => keys[e]);
+    const set = readable.length === envs.length;
+    const u = user?.apiUsage?.[service];
     view[service] = {
-      set: readable.length === envs.length,
+      label: s.label, adds: s.adds, free: s.free, url: s.url, reports: s.quota,
+      fields: Object.fromEntries(Object.entries(s.fields).map(([f]) => [f, FIELD_LABEL[f] || f])),
+      set,
       // stored but can't be decrypted any more (the session secret changed): has to be entered again
       unreadable: stored.length > readable.length,
       hint: Object.fromEntries(Object.entries(s.fields).filter(([, e]) => keys[e]).map(([f, e]) => [f, last4(keys[e])])),
       server: envs.every((e) => process.env[e]),
       updatedAt: user?.apiKeys?.updatedAt?.[service] || null,
+      usage: set && u ? {
+        calls: u.calls || 0, since: u.since, lastUsedAt: u.lastUsedAt || null,
+        quota: u.quota || null, exhaustedAt: u.exhaustedAt || null, refusedAt: u.refusedAt || null,
+      } : null,
     };
   }
   return view;
@@ -67,19 +188,21 @@ export function keysView(user) {
 
 // People paste "SERPER_API_KEY=abc", quotes, or a trailing space: keep just the key.
 function clean(v) {
-  let s = String(v ?? '').trim().replace(/^[A-Z][A-Z0-9_]*\s*[=:]\s*/, '').trim().replace(/^(["'])(.*)\1$/, '$2').trim();
+  const s = String(v ?? '').trim().replace(/^[A-Z][A-Z0-9_]*\s*[=:]\s*/, '').trim().replace(/^(["'])(.*)\1$/, '$2').trim();
   if (s && !/^[\x21-\x7e]{4,200}$/.test(s)) throw new UserError('That doesn\'t look like an API key: paste just the key (letters and numbers, no spaces).');
   return s;
 }
 
 /**
- * Save keys from Settings. Body: { serper: { key }, adzuna: { appId, appKey } }. A field left out is kept,
- * an empty one is removed. Adzuna needs both or neither. Returns the updated user.
+ * Save keys from Settings. Body: { serper: { key }, adzuna: { appId, appKey }, ... }. A field left out is kept,
+ * an empty one is removed. Services with two fields need both or neither. A changed key starts its usage count
+ * again. Returns the updated user.
  */
 export function saveKeys(user, body = {}) {
   if (!body || typeof body !== 'object') throw new UserError('Send the keys as JSON.');
   const next = { ...(user.apiKeys || {}) };
   const updated = { ...(next.updatedAt || {}) };
+  const usage = { ...(user.apiUsage || {}) };
   for (const [service, s] of Object.entries(USER_KEY_SERVICES)) {
     const input = body[service];
     if (input == null) continue;
@@ -91,46 +214,75 @@ export function saveKeys(user, body = {}) {
       if (v) next[env] = seal(v); else delete next[env];
       changed = true;
     }
-    if (changed) updated[service] = new Date().toISOString();
     const envs = Object.values(s.fields);
     const have = envs.filter((e) => next[e]).length;
-    if (have && have < envs.length) throw new UserError(`Enter both the ${s.label} ${Object.keys(s.fields).map(label).join(' and the ')}.`);
+    if (have && have < envs.length) throw new UserError(`Enter both the ${s.label} ${Object.keys(s.fields).map((f) => FIELD_LABEL[f]).join(' and the ')}.`);
+    if (changed) {
+      updated[service] = new Date().toISOString();
+      delete usage[service];
+    }
   }
   next.updatedAt = updated;
-  return getDb().users.update(user.id, { apiKeys: next });
+  return getDb().users.update(user.id, { apiKeys: next, apiUsage: usage });
 }
-const label = (field) => ({ appId: 'App ID', appKey: 'App Key', key: 'API key' }[field] || field);
 
 /**
- * Check a saved key with one small request. Serper: one search (1 of the free credits); Adzuna: one job.
- * Returns { ok: true, note } or throws UserError with what went wrong.
+ * Check a saved key with one small request and refresh what's left where the service says.
+ * SerpApi: its Account API (free). Serper, Brave, JSearch: one search (uses 1 credit). Adzuna: one job.
+ * ZipRecruiter: one job. Returns { ok: true, note } or throws UserError with what went wrong.
  */
 export async function testKey(user, service) {
+  const s = USER_KEY_SERVICES[service];
+  if (!s) throw new UserError('Unknown service.');
   const keys = userKeys(user);
-  const why = (e, site) => {
-    if (e.status === 401 || e.status === 403) return `${site} refused this key (HTTP ${e.status}). Check that you copied all of it.`;
-    if (e.status === 429) return `${site} says too many requests, or the free credits are used up (HTTP 429).`;
-    return `${site} could not be reached: ${e.message}`;
+  if (!Object.values(s.fields).every((e) => keys[e])) throw new UserError(`Save a ${s.label} key first.`);
+  const key = keys[Object.values(s.fields)[0]];
+  const http = { timeoutMs: 15000, retries: 0, onHeaders: (h, status) => recordUse(user.id, service, h, status) };
+  const why = (e) => {
+    if (e.status === 401 || e.status === 403) return `${s.label} refused this key (HTTP ${e.status}). Check that you copied all of it.`;
+    if (e.status === 429 || e.status === 402) return `${s.label} says too many requests, or the free credits are used up (HTTP ${e.status}).`;
+    return `${s.label} could not be reached: ${e.message}`;
   };
-  if (service === 'serper') {
-    if (!keys.SERPER_API_KEY) throw new UserError('Save a Serper API key first.');
-    try {
+  try {
+    if (service === 'serpapi') {
+      const q = await serpapiAccount(key);
+      setQuota(user.id, 'serpapi', q);
+      return { ok: true, note: `SerpApi works: ${q.remaining ?? '?'} of ${q.limit ?? '?'} searches left this month (this check is free).` };
+    }
+    if (service === 'serper') {
       const d = await getJson('https://google.serper.dev/search', {
-        method: 'POST',
-        headers: { 'X-API-KEY': keys.SERPER_API_KEY, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ q: 'software engineer jobs', num: 10 }),
-        timeoutMs: 15000,
+        method: 'POST', headers: { 'X-API-KEY': key, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ q: 'software engineer jobs', num: 10 }), ...http,
       });
-      return { ok: true, note: `Serper works (${(d.organic || []).length} results; this test used 1 search credit).` };
-    } catch (e) { throw new UserError(why(e, 'Serper')); }
-  }
-  if (service === 'adzuna') {
-    if (!keys.ADZUNA_APP_ID || !keys.ADZUNA_APP_KEY) throw new UserError('Save the Adzuna App ID and App Key first.');
-    const qs = new URLSearchParams({ app_id: keys.ADZUNA_APP_ID, app_key: keys.ADZUNA_APP_KEY, what: 'developer', results_per_page: '1', 'content-type': 'application/json' });
-    try {
-      const d = await getJson(`https://api.adzuna.com/v1/api/jobs/us/search/1?${qs}`, { timeoutMs: 15000 });
+      return { ok: true, note: `Serper works (${(d.organic || []).length} results; this check used 1 search credit).` };
+    }
+    if (service === 'brave') {
+      await getJson(`https://api.search.brave.com/res/v1/web/search?${new URLSearchParams({ q: 'software engineer jobs', count: '1' })}`, {
+        headers: { 'X-Subscription-Token': key }, ...http,
+      });
+      return { ok: true, note: 'Brave Search works (this check used 1 search).' };
+    }
+    if (service === 'jsearch') {
+      const host = process.env.JSEARCH_HOST || 'jsearch.p.rapidapi.com';
+      await getJson(`https://${host}/search?${new URLSearchParams({ query: 'developer', page: '1', num_pages: '1', country: 'us' })}`, {
+        headers: { 'x-rapidapi-key': key, 'x-rapidapi-host': host }, ...http,
+      });
+      const q = getDb().users.get(user.id).apiUsage?.jsearch?.quota;
+      return { ok: true, note: `JSearch works${q ? `: ${q.remaining} of ${q.limit ?? '?'} requests left` : ''} (this check used 1 request).` };
+    }
+    if (service === 'adzuna') {
+      const qs = new URLSearchParams({ app_id: keys.ADZUNA_APP_ID, app_key: keys.ADZUNA_APP_KEY, what: 'developer', results_per_page: '1', 'content-type': 'application/json' });
+      const d = await getJson(`https://api.adzuna.com/v1/api/jobs/us/search/1?${qs}`, http);
       return { ok: true, note: `Adzuna works (${Number(d.count || 0).toLocaleString('en-US')} US developer jobs listed).` };
-    } catch (e) { throw new UserError(why(e, 'Adzuna')); }
+    }
+    if (service === 'ziprecruiter') {
+      const qs = new URLSearchParams({ search: 'developer', location: 'United States', jobs_per_page: '1', page: '1', api_key: key });
+      await getJson(`https://api.ziprecruiter.com/jobs/v1?${qs}`, http);
+      return { ok: true, note: 'ZipRecruiter works.' };
+    }
+  } catch (e) {
+    if (e instanceof UserError) throw e;
+    throw new UserError(why(e));
   }
   throw new UserError('Unknown service.');
 }

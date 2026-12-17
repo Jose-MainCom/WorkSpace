@@ -12,7 +12,7 @@ import { getJson, sleep } from './http.js';
 import { detectWorkType, parseSalary, relativeDate, toNum, countriesIn, countryCode } from '../normalize.js';
 import { boards } from './boards.js';
 import { websearch } from './websearch.js';
-import { adzunaCreds } from './keys.js';
+import { adzunaCreds, apiKey, usage } from './keys.js';
 
 const iso = (d) => {
   if (d == null || d === '') return null;
@@ -255,7 +255,7 @@ export const adzuna = {
           app_id: id, app_key: key, what: term, results_per_page: '50', 'content-type': 'application/json',
         });
         if (salaryMin) qs.set('salary_min', String(salaryMin));
-        const data = await getJson(`https://api.adzuna.com/v1/api/jobs/${country}/search/${p}?${qs}`);
+        const data = await getJson(`https://api.adzuna.com/v1/api/jobs/${country}/search/${p}?${qs}`, usage(opts, 'ADZUNA_APP_KEY'));
         const res = data.results || [];
         out.push(...res);
         if (res.length < 50) break;
@@ -298,7 +298,8 @@ export const jsearch = {
   name: 'jsearch',
   byKeyword: true,
   needsKey: true,
-  enabled: () => Boolean(process.env.JSEARCH_API_KEY),
+  userKey: true,
+  enabled: (opts) => Boolean(apiKey(opts, 'JSEARCH_API_KEY')),
   keyHint: 'JSEARCH_API_KEY',
   cacheKey: (o) => `${o.days || ''}|${remoteOnly(o) ? 'remote' : ''}|${o.deep ? 'deep' : ''}`,
   async fetch(opts) {
@@ -314,8 +315,9 @@ export const jsearch = {
       });
       if (remoteOnly(opts)) qs.set('work_from_home', 'true');
       const data = await getJson(`https://${host}/search?${qs}`, {
-        headers: { 'x-rapidapi-key': process.env.JSEARCH_API_KEY, 'x-rapidapi-host': host },
+        headers: { 'x-rapidapi-key': apiKey(opts, 'JSEARCH_API_KEY'), 'x-rapidapi-host': host },
         timeoutMs: 30000,
+        ...usage(opts, 'JSEARCH_API_KEY'),
       });
       out.push(...(data.data || []));
       await sleep(300);
@@ -358,19 +360,21 @@ export const serpapi = {
   name: 'serpapi',
   byKeyword: true,
   needsKey: true,
-  enabled: () => Boolean(process.env.SERPAPI_KEY),
+  userKey: true,
+  enabled: (opts) => Boolean(apiKey(opts, 'SERPAPI_KEY')),
   keyHint: 'SERPAPI_KEY',
-  async fetch({ stack, country = 'us', maxPages = 3 }) {
+  async fetch(opts) {
+    const { stack, country = 'us', maxPages = 3 } = opts;
     const out = [];
     for (const term of stack) {
       let token = '';
       for (let p = 0; p < maxPages; p++) {
         const qs = new URLSearchParams({
-          engine: 'google_jobs', q: searchQuery(term), gl: country, hl: 'en', api_key: process.env.SERPAPI_KEY,
+          engine: 'google_jobs', q: searchQuery(term), gl: country, hl: 'en', api_key: apiKey(opts, 'SERPAPI_KEY'),
         });
         if (SERP_LOCATION[country]) qs.set('location', SERP_LOCATION[country]);
         if (token) qs.set('next_page_token', token);
-        const data = await getJson(`https://serpapi.com/search.json?${qs}`, { timeoutMs: 30000 });
+        const data = await getJson(`https://serpapi.com/search.json?${qs}`, { timeoutMs: 30000, ...usage(opts, 'SERPAPI_KEY') });
         out.push(...(data.jobs_results || []));
         token = data.serpapi_pagination?.next_page_token;
         if (!token) break;
@@ -412,20 +416,22 @@ export const ziprecruiter = {
   name: 'ziprecruiter',
   byKeyword: true,
   needsKey: true,
-  enabled: () => Boolean(process.env.ZIPRECRUITER_API_KEY),
+  userKey: true,
+  enabled: (opts) => Boolean(apiKey(opts, 'ZIPRECRUITER_API_KEY')),
   keyHint: 'ZIPRECRUITER_API_KEY — ZipRecruiter partner program',
   cacheKey: (o) => String(o.days || ''),
-  async fetch({ stack, country = 'us', maxPages = 3, days }) {
+  async fetch(opts) {
+    const { stack, country = 'us', maxPages = 3, days } = opts;
     if (!['us', 'ca'].includes(country)) return { items: [], note: 'ZipRecruiter covers the US and Canada only' };
     const out = [];
     for (const term of stack) {
       for (let page = 1; page <= maxPages; page++) {
         const qs = new URLSearchParams({
           search: searchQuery(term), location: country === 'ca' ? 'Canada' : 'United States',
-          jobs_per_page: '100', page: String(page), api_key: process.env.ZIPRECRUITER_API_KEY,
+          jobs_per_page: '100', page: String(page), api_key: apiKey(opts, 'ZIPRECRUITER_API_KEY'),
         });
         if (days) qs.set('days_ago', String(days));
-        const data = await getJson(`https://api.ziprecruiter.com/jobs/v1?${qs}`, { timeoutMs: 30000 });
+        const data = await getJson(`https://api.ziprecruiter.com/jobs/v1?${qs}`, { timeoutMs: 30000, ...usage(opts, 'ZIPRECRUITER_API_KEY') });
         const jobs = data.jobs || [];
         out.push(...jobs);
         if (jobs.length < 100) break;

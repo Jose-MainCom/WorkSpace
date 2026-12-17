@@ -314,13 +314,17 @@ SerpApi) per deep search, about 60 deep searches from Serper's free 2,500. Resul
 groups with `WEB_SEARCH_SITES` (`linkedin,indeed,ziprecruiter,boards,more`). Google's own Custom Search
 JSON API is not used: it is closed to new users and shuts down on 2027-01-01.
 
-**Customers' own keys.** Each customer can also add their own free **Serper** key and **Adzuna** App ID / Key
-in **Settings → Gmail & account → Your search API keys** (with a **Test** button). Their searches and their
-profiles' autopilot runs then use their own keys first (their credits, not the service's), and the server's keys
-only when they have none. Keys are stored encrypted (AES-GCM, from the session secret; changing
+**Customers' own keys.** Each customer can add their own keys for every job-search service (Serper, SerpApi,
+JSearch, Adzuna, Brave, ZipRecruiter) in **Settings → Gmail & account → Job-search API keys**: a list with each
+key's state and the **free credits left** where the service reports it (SerpApi: its free Account API, refreshed when
+Settings opens; JSearch: RapidAPI's `x-ratelimit-requests-*` headers; Brave: `X-RateLimit-*` on plans with a
+monthly quota). Serper, Adzuna and ZipRecruiter don't report it, so the list shows how many requests the service
+made with the key. **Check** tests a key with one small request. Their searches and their profiles' autopilot runs
+use their own keys first (their credits, not the service's), and the server's keys only when they have none. Keys are stored encrypted (AES-GCM, from the session secret; changing
 `SESSION_SECRET` means they have to be entered again) and never sent back, only their last 4 characters.
 API: `GET|PUT /api/me/keys` (`{"serper":{"key":"…"},"adzuna":{"appId":"…","appKey":"…"}}`, `""` removes),
-`POST /api/me/keys/test {"service":"serper"|"adzuna"}` (a Serper test uses 1 search credit).
+`POST /api/me/keys/test {"service":"serper"|"serpapi"|"jsearch"|"adzuna"|"brave"|"ziprecruiter"}` (free for SerpApi;
+1 credit for Serper, Brave and JSearch).
 
 Web results are thinner than API results: no full description, and the salary only when the snippet
 shows it. A job Google still lists may have been filled already.

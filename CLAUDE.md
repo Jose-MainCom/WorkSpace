@@ -46,11 +46,13 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   (mx.google.com) has dmarc=pass for that domain; `jobsFromAlert` parses title link + "Company · Place" lines; links
   must be on the site's own domain. Refresh token sealed (auth.js `seal`, AES-GCM from the session secret). Queues via
   autopilot `queueJobs`. Email layouts were written from typical alerts, NOT checked against real ones yet
-- `src/user-keys.js` — customers' own Serper / Adzuna keys (Settings → Gmail & account, `GET|PUT /api/me/keys`,
-  `POST /api/me/keys/test`): sealed on the user (`apiKeys`), never returned (last 4 only). `withUserKeys(opts, user)`
-  puts them on search options under a Symbol (`src/sources/keys.js` `KEYS`/`apiKey`/`adzunaCreds`: not in JSON or
-  cache keys); server search + autopilot `runProfile` attach them; the customer's key beats the server's. Sources
-  with `userKey: true` (websearch, adzuna) take `enabled(opts)`
+- `src/user-keys.js` — customers' own keys for every job-search service (`USER_KEY_SERVICES`: serper, serpapi, jsearch,
+  adzuna, brave, ziprecruiter; Settings → Gmail & account list, `GET|PUT /api/me/keys`, `POST /api/me/keys/test`):
+  sealed on the user (`apiKeys`), never returned (last 4 only). `withUserKeys(opts, user)` puts them (+ a usage
+  recorder) on search options under Symbols (`src/sources/keys.js` `KEYS`/`USAGE`/`apiKey`/`usage`/`adzunaCreds`: not
+  in JSON or cache keys); server search + autopilot `runProfile` attach them; the customer's key beats the server's.
+  Adapters with `userKey: true` take `enabled(opts)` and pass `usage(opts, ENV)` to getJson (`onHeaders`) ->
+  `user.apiUsage[service]` {calls, quota}. Credits left: SerpApi Account API (free), RapidAPI / Brave headers
 - `src/users-cli.js` — `npm run users -- list|approve|reject|suspend|make-admin|reset-password`
 - `public/` — vanilla JS UI as a workflow: `nav.js` builds the sidebar shell (Overview · 1 Profiles & resume · 2 Find jobs ·
   3 Review & apply · 4 Track · Settings). `app.html`+`dashboard.js` hash views `#overview` (default) `#profiles` `#edit/<id>`

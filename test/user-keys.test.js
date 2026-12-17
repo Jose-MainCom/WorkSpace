@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { installMockFetch, mockCalls } from '../dev/mock-fetch.js';
 import { client } from './helpers.js';
-import { KEYS, apiKey, adzunaCreds, keysView } from '../src/user-keys.js';
+import { KEYS, apiKey, adzunaCreds, keysView, quotaFromHeaders } from '../src/user-keys.js';
 import { webProvider } from '../src/sources/websearch.js';
 import { flushDb } from '../src/store.js';
 
@@ -135,6 +135,56 @@ test('autopilot runs of the customer\'s profiles use their keys', async () => {
   const web = r.json.run.sources.find((s) => s.source === 'websearch');
   assert.match(web.note, /your key/);
   assert.ok(mockCalls.filter((c) => c.host === 'google.serper.dev').every((c) => c.headers['X-API-KEY'] === SERPER));
+});
+
+test('quota headers: RapidAPI requests left; Brave only with a monthly quota', () => {
+  assert.deepEqual(quotaFromHeaders('jsearch', new Headers({ 'x-ratelimit-requests-limit': '200', 'x-ratelimit-requests-remaining': '187' })),
+    { remaining: 187, limit: 200 });
+  assert.deepEqual(quotaFromHeaders('brave', new Headers({ 'X-RateLimit-Limit': '1, 2000', 'X-RateLimit-Remaining': '0, 1890' })),
+    { remaining: 1890, limit: 2000, period: 'month' });
+  assert.equal(quotaFromHeaders('brave', new Headers({ 'X-RateLimit-Limit': '50, 0', 'X-RateLimit-Remaining': '49, 0' })), null, 'no monthly quota');
+  assert.equal(quotaFromHeaders('serper', new Headers({})), null);
+});
+
+test('every job-search key: listed, used for the customer, usage counted, credits left shown', async () => {
+  const JS = 'jsearchkey0123456789abcdef';
+  const SA = 'serpapikey0123456789abcdef';
+  let r = await alice.put('/api/me/keys', { jsearch: { key: JS }, serpapi: { key: SA } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(Object.keys(r.json.keys), ['serper', 'serpapi', 'jsearch', 'adzuna', 'brave', 'ziprecruiter']);
+  assert.ok(Object.values(r.json.keys).every((k) => k.label && k.adds && k.free && k.fields));
+
+  mockCalls.length = 0;
+  r = await alice.get('/api/search?stack=vue&work=remote,hybrid,onsite');
+  assert.ok(!r.body.includes(JS) && !r.body.includes(SA));
+  for (const n of ['jsearch', 'serpapi']) assert.ok(r.json.status.find((x) => x.source === n).ok, n);
+  const js = mockCalls.filter((c) => c.host === 'jsearch.p.rapidapi.com');
+  const sp = mockCalls.filter((c) => c.host === 'serpapi.com' && c.url.includes('google_jobs'));
+  assert.ok(js.length && js.every((c) => c.headers['x-rapidapi-key'] === JS));
+  assert.ok(sp.length && sp.every((c) => new URL(c.url).searchParams.get('api_key') === SA));
+
+  r = await alice.get('/api/me/keys');
+  const { jsearch, serpapi } = r.json.keys;
+  assert.equal(jsearch.usage.calls, js.length);
+  assert.deepEqual([jsearch.usage.quota.remaining, jsearch.usage.quota.limit], [187, 200], 'from RapidAPI headers');
+  assert.deepEqual([serpapi.usage.quota.remaining, serpapi.usage.quota.limit, serpapi.usage.quota.from], [240, 250, 'account'], 'SerpApi Account API');
+  assert.equal(serpapi.usage.calls, sp.length);
+  assert.ok(mockCalls.some((c) => c.url.startsWith('https://serpapi.com/account.json')));
+  assert.ok(!r.body.includes(JS) && !r.body.includes(SA));
+
+  // Bob has none of these keys and the server neither
+  r = await bob.get('/api/search?stack=vue&work=remote,hybrid,onsite');
+  for (const n of ['jsearch', 'serpapi']) assert.match(r.json.status.find((x) => x.source === n).skipped, /Settings/);
+
+  // a new key starts counting again
+  r = await alice.put('/api/me/keys', { jsearch: { key: `${JS}x` } });
+  assert.equal(r.json.keys.jsearch.usage, null);
+  r = await alice.post('/api/me/keys/test', { service: 'jsearch' });
+  assert.match(r.json.note, /JSearch works: 187 of 200 requests left/);
+  assert.equal(r.json.keys.jsearch.usage.calls, 1);
+  r = await alice.post('/api/me/keys/test', { service: 'serpapi' });
+  assert.match(r.json.note, /240 of 250 searches left/);
+  await alice.put('/api/me/keys', { jsearch: { key: '' }, serpapi: { key: '' } });
 });
 
 test('test and remove keys', async () => {

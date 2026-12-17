@@ -15,7 +15,7 @@
 //        queries (default 40; 15 with SerpApi, whose free plan is small). A query stops paging when a page
 //        comes back short or brings no job link we didn't already have.
 //
-// Providers (the first one with a key is used; WEB_SEARCH_PROVIDER picks one). A customer's own Serper key
+// Providers (the first one with a key is used; WEB_SEARCH_PROVIDER picks one). A customer's own key
 // (Settings → Gmail & account, src/user-keys.js) comes before the server's keys for their searches.
 //   serper  SERPER_API_KEY   google.serper.dev — 2,500 free queries, then about $1 per 1,000
 //   brave   BRAVE_API_KEY    api.search.brave.com — about $5 of free credit a month (~1,000 queries)
@@ -24,7 +24,7 @@
 
 import { getJson, sleep } from './http.js';
 import { detectWorkType, parseSalary, relativeDate, decodeEntities } from '../normalize.js';
-import { KEYS, apiKey, isOwnKey } from './keys.js';
+import { KEYS, apiKey, isOwnKey, usage } from './keys.js';
 
 // Site groups: one query each (per page). WEB_SEARCH_SITES picks which, e.g. "linkedin,indeed".
 export const SITE_GROUPS = {
@@ -41,7 +41,7 @@ const BRAVE_FRESHNESS = { d: 'pd', w: 'pw', m: 'pm', y: 'py' };
 const PROVIDERS = {
   serper: {
     key: 'SERPER_API_KEY',
-    async search(q, { country, page, recency, key }) {
+    async search(q, { country, page, recency, key, http }) {
       const body = { q, hl: 'en', num: 10, page: page + 1, tbs: `qdr:${recency}` };
       if (country) body.gl = country;
       const d = await getJson('https://google.serper.dev/search', {
@@ -49,13 +49,14 @@ const PROVIDERS = {
         headers: { 'X-API-KEY': key, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
         timeoutMs: 20000,
+        ...http,
       });
       return (d.organic || []).map((r) => ({ title: r.title, link: r.link, snippet: r.snippet, date: r.date }));
     },
   },
   brave: {
     key: 'BRAVE_API_KEY',
-    async search(q, { country, page, recency, key }) {
+    async search(q, { country, page, recency, key, http }) {
       const qs = new URLSearchParams({
         q, count: '20', offset: String(page), search_lang: 'en', freshness: BRAVE_FRESHNESS[recency],
         country: country ? country.toUpperCase() : 'ALL',
@@ -63,6 +64,7 @@ const PROVIDERS = {
       const d = await getJson(`https://api.search.brave.com/res/v1/web/search?${qs}`, {
         headers: { 'X-Subscription-Token': key },
         timeoutMs: 20000,
+        ...http,
       });
       return (d.web?.results || []).map((r) => ({
         title: r.title, link: r.url, snippet: String(r.description || '').replace(/<[^>]+>/g, ''), date: r.age || r.page_age,
@@ -71,12 +73,12 @@ const PROVIDERS = {
   },
   serpapi: {
     key: 'SERPAPI_KEY',
-    async search(q, { country, page, recency, key }) {
+    async search(q, { country, page, recency, key, http }) {
       const qs = new URLSearchParams({
         engine: 'google', q, hl: 'en', num: '10', start: String(page * 10), tbs: `qdr:${recency}`, api_key: key,
       });
       if (country) qs.set('gl', country);
-      const d = await getJson(`https://serpapi.com/search.json?${qs}`, { timeoutMs: 30000 });
+      const d = await getJson(`https://serpapi.com/search.json?${qs}`, { timeoutMs: 30000, ...http });
       return (d.organic_results || []).map((r) => ({ title: r.title, link: r.link, snippet: r.snippet, date: r.date }));
     },
   },
@@ -259,7 +261,7 @@ export const websearch = {
   byKeyword: true,
   needsKey: true,
   wideOnly: true,
-  userKey: true, // customers can add their own Serper key in Settings
+  userKey: true, // customers can add their own Serper / Brave / SerpApi key in Settings
   enabled: (opts) => Boolean(webProvider(opts)),
   keyHint: 'SERPER_API_KEY, BRAVE_API_KEY or SERPAPI_KEY',
   cacheKey: (o) => `${o.deep ? 'deep' : 'wide'}|${o.days || ''}|${o.workTypes?.join(',') || ''}|${(o.platforms || []).join(',')}`
@@ -269,6 +271,7 @@ export const websearch = {
     const api = PROVIDERS[provider];
     const key = apiKey(opts, api.key);
     const own = isOwnKey(opts, api.key);
+    const http = usage(opts, api.key);
     const clampPages = (v, d) => Math.min(Math.max(Number(v) || d, 1), 5);
     const tasks = planQueries(opts, {
       pages: clampPages(process.env.WEB_SEARCH_PAGES, 2),
@@ -290,7 +293,7 @@ export const websearch = {
         let res;
         queries++;
         try {
-          res = await api.search(q, { country, page, recency, key });
+          res = await api.search(q, { country, page, recency, key, http });
         } catch (e) {
           errors.push(`${group}: ${e.message}`);
           return;

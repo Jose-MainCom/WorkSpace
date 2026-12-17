@@ -64,7 +64,7 @@
       else if (view === 'queue') { $('view-queue').hidden = false; await showQueue(id); }
       else if (view === 'pipeline') { $('view-pipeline').hidden = false; await showBoard(); }
       else if (view === 'profiles') { $('view-profiles').hidden = false; await showProfiles(); }
-      else if (view === 'account') { $('view-account').hidden = false; header('Gmail & account', 'Job-alert import, your search API keys, sign-in, API token and password', [['Settings']]); await showAccount(); }
+      else if (view === 'account') { $('view-account').hidden = false; header('Gmail & account', 'Job-search API keys, Gmail job alerts, sign-in, API token and password', [['Settings']]); await showAccount(); }
       else if (view === 'admin' && me.role === 'admin') { $('view-admin').hidden = false; await showAdmin(); }
       else { $('view-overview').hidden = false; await showOverview(); }
     } catch (e) { flash(e.message, true); }
@@ -582,75 +582,118 @@
     renderGmail(gmail, profiles);
   }
 
-  // ---------------------------------------------------------------- the customer's own search API keys
-  // Inputs stay empty (keys are never sent back): an empty input keeps the saved key, a pasted one replaces it.
-  const KEY_INPUTS = { serper: { key: 'serperKey' }, adzuna: { appId: 'adzunaId', appKey: 'adzunaKey' } };
-  function renderKeys(keys) {
-    for (const [service, fields] of Object.entries(KEY_INPUTS)) {
-      const k = keys[service];
-      const state = $(`${service}State`);
-      if (k.set) {
-        const tail = Object.values(k.hint).filter(Boolean).map((h) => `…${h}`).join(' / ');
-        state.innerHTML = `<span class="status-ok">saved</span>${tail ? ` (${esc(tail)})` : ''}${k.updatedAt ? ` · ${esc(day(k.updatedAt))}` : ''}`;
-      } else if (k.unreadable) {
-        state.innerHTML = '<span class="status-bad">enter it again</span> (the server\'s secret changed)';
-      } else {
-        state.textContent = k.server ? 'not set: searches use the service\'s own key' : 'not set';
-      }
-      for (const id of Object.values(fields)) {
-        $(id).value = '';
-        $(id).placeholder = k.set ? 'Saved. Paste a new one to replace it' : $(id).dataset.placeholder || $(id).placeholder;
-      }
-      $(`${service}Remove`).hidden = !k.set && !k.unreadable;
-      $(`${service}Test`).disabled = false;
-    }
-  }
-  for (const fields of Object.values(KEY_INPUTS)) for (const id of Object.values(fields)) $(id).dataset.placeholder = $(id).placeholder;
+  // ---------------------------------------------------------------- the customer's job-search API keys
+  // One row per service: what it adds, your key's state, free credits left (where the service reports it, else
+  // how many requests this service made with your key), and Add / Change, Check, Remove. Keys are never sent
+  // back: the edit form starts empty and a saved key shows only its last 4 characters.
+  let keysData = {};
+  let keyEditing = null;
+  const n0 = (x) => Number(x).toLocaleString();
 
-  // Only the inputs that have something in them: { serper: { key } , adzuna: { appId, appKey } }
-  function typedKeys(only) {
-    const body = {};
-    for (const [service, fields] of Object.entries(KEY_INPUTS)) {
-      if (only && service !== only) continue;
-      for (const [field, id] of Object.entries(fields)) {
-        const v = $(id).value.trim();
-        if (v) (body[service] ||= {})[field] = v;
-      }
+  function keyQuota(k) {
+    if (!k.set) {
+      return k.server ? '<span class="meta">Using the service\'s key</span>' : `<span class="meta">${esc(k.free)}</span>`;
     }
-    return body;
+    const u = k.usage || {};
+    const q = u.quota;
+    const parts = [];
+    if (u.refusedAt) parts.push('<span class="status-bad">Key refused</span>');
+    if (q && q.remaining != null) {
+      const pct = q.limit ? Math.max(0, Math.min(100, Math.round((q.remaining / q.limit) * 100))) : null;
+      const cls = q.remaining <= 0 || u.exhaustedAt ? 'out' : pct != null && pct < 20 ? 'low' : '';
+      parts.push(`<div class="big">${n0(q.remaining)}${q.limit ? ` of ${n0(q.limit)}` : ''} left${q.period === 'month' ? ' this month' : ''}</div>`);
+      if (pct != null) parts.push(`<div class="bar ${cls}"><span style="width:${pct}%"></span></div>`);
+      parts.push(`<div class="meta">checked ${esc(since(q.at))}${u.calls ? ` · ${n0(u.calls)} used here` : ''}</div>`);
+    } else {
+      if (u.exhaustedAt) parts.push('<div class="status-bad">Credits used up or rate-limited</div>');
+      const why = k.reports === 'headers' ? 'shown after the first search with it (or Check)' : `${esc(k.label)} doesn't report what's left`;
+      parts.push(`<div class="big">${n0(u.calls || 0)} used here</div>`);
+      parts.push(`<div class="meta">${u.since ? `since ${esc(day(u.since))} · ` : ''}${why}</div>`);
+      parts.push(`<div class="meta">${esc(k.free)}</div>`);
+    }
+    return parts.join('');
   }
-  async function saveTypedKeys(only) {
-    const body = typedKeys(only);
-    if (!Object.keys(body).length) return null;
-    const { keys } = await api('/api/me/keys', { method: 'PUT', body });
-    renderKeys(keys);
-    return keys;
+
+  function keyStateCell(k) {
+    if (k.set) {
+      const tail = Object.values(k.hint).filter(Boolean).map((h) => `…${h}`).join(' / ');
+      return `<span class="pill ok">Your key${tail ? ` ${esc(tail)}` : ''}</span>`
+        + `<div class="meta">${k.updatedAt ? `saved ${esc(day(k.updatedAt))}` : 'saved'}${k.usage?.lastUsedAt ? ` · last used ${esc(since(k.usage.lastUsedAt))}` : ''}</div>`;
+    }
+    if (k.unreadable) return '<span class="pill bad">Enter it again</span><div class="meta">the server\'s secret changed</div>';
+    return `<span class="pill">Not set</span>${k.server ? '<div class="meta">the service has one</div>' : ''}`;
   }
-  $('keysForm').addEventListener('submit', async (e) => {
+
+  function renderKeys(keys) {
+    keysData = keys;
+    const head = '<div class="key-row head" role="row"><div role="columnheader">Service</div><div role="columnheader">Your key</div>'
+      + '<div role="columnheader">Free credits left</div><div role="columnheader"><span class="sr-only">Actions</span></div></div>';
+    $('keyList').innerHTML = head + Object.entries(keys).map(([service, k]) => {
+      const link = k.url ? ` · <a href="${esc(safeUrl(k.url))}" target="_blank" rel="noopener noreferrer">get a key</a>` : '';
+      const edit = keyEditing === service ? `
+        <form class="key-edit" data-service="${esc(service)}" autocomplete="off">
+          <div class="row">${Object.entries(k.fields).map(([f, label]) => `
+            <div class="field"><label for="key-${esc(service)}-${esc(f)}">${esc(k.label)} ${esc(label)}</label>
+              <input id="key-${esc(service)}-${esc(f)}" data-field="${esc(f)}" type="password" autocomplete="off" spellcheck="false"
+                placeholder="${k.set ? 'Paste a new one to replace the saved one' : `Paste your ${esc(label)}`}" required></div>`).join('')}
+          </div>
+          <div class="actions"><button class="primary" type="submit">Save</button><button class="btn" type="button" data-act="cancel">Cancel</button>
+            <span class="meta">Free: ${esc(k.free)}</span></div>
+        </form>` : '';
+      return `<div class="key-row" role="row" data-service="${esc(service)}">
+        <div class="key-name" role="cell"><b>${esc(k.label)}</b><div class="meta">${esc(k.adds)}${link}</div></div>
+        <div class="key-state" role="cell">${keyStateCell(k)}</div>
+        <div class="key-quota" role="cell">${keyQuota(k)}</div>
+        <div class="key-actions" role="cell">
+          <button type="button" class="btn small" data-act="edit">${k.set || k.unreadable ? 'Change' : 'Add key'}</button>
+          ${k.set ? '<button type="button" class="btn small" data-act="check" title="Checks the key with one small request and updates the credits left">Check</button>' : ''}
+          ${k.set || k.unreadable ? '<button type="button" class="btn small danger" data-act="remove">Remove</button>' : ''}
+        </div>
+        ${edit}
+      </div>`;
+    }).join('');
+    if (keyEditing) $('keyList').querySelector('.key-edit input')?.focus();
+  }
+
+  $('keyList').addEventListener('click', async (e) => {
+    const btn = e.target.closest('button[data-act]');
+    if (!btn) return;
+    const service = btn.closest('[data-service]').dataset.service;
+    const k = keysData[service];
+    const act = btn.dataset.act;
+    if (act === 'edit') { keyEditing = keyEditing === service ? null : service; renderKeys(keysData); return; }
+    if (act === 'cancel') { keyEditing = null; renderKeys(keysData); return; }
+    if (act === 'check') {
+      btn.disabled = true;
+      flash(`Checking your ${k.label} key…`, false, 0);
+      try {
+        const r = await api('/api/me/keys/test', { method: 'POST', body: { service } });
+        renderKeys(r.keys);
+        flash(r.note, false, 12000);
+      } catch (err) {
+        flash(err.message, true);
+        renderKeys((await api('/api/me/keys')).keys);
+      }
+      return;
+    }
+    if (act === 'remove') {
+      if (!confirm(`Remove your ${k.label} key from this service?`)) return;
+      const body = { [service]: Object.fromEntries(Object.keys(k.fields).map((f) => [f, ''])) };
+      try { keyEditing = null; renderKeys((await api('/api/me/keys', { method: 'PUT', body })).keys); flash(`${k.label} key removed.`); } catch (err) { flash(err.message, true); }
+    }
+  });
+  $('keyList').addEventListener('submit', async (e) => {
     e.preventDefault();
+    const form = e.target.closest('.key-edit');
+    const { service } = form.dataset;
+    const values = Object.fromEntries([...form.querySelectorAll('input[data-field]')].map((i) => [i.dataset.field, i.value.trim()]));
     try {
-      const keys = await saveTypedKeys();
-      flash(keys ? 'Keys saved. Your searches and autopilot runs use them from now on. Click Test to check one.' : 'Paste a key first.', !keys);
+      const { keys } = await api('/api/me/keys', { method: 'PUT', body: { [service]: values } });
+      keyEditing = null;
+      renderKeys(keys);
+      flash(`${keys[service].label} key saved. Your searches use it from now on. Click Check to test it.`, false, 10000);
     } catch (err) { flash(err.message, true); }
   });
-  for (const service of Object.keys(KEY_INPUTS)) {
-    $(`${service}Test`).onclick = async () => {
-      const btn = $(`${service}Test`);
-      btn.disabled = true;
-      flash('Testing the key…', false, 0);
-      try {
-        await saveTypedKeys(service); // a key pasted but not saved yet is saved first
-        const r = await api('/api/me/keys/test', { method: 'POST', body: { service } });
-        flash(r.note, false, 12000);
-      } catch (err) { flash(err.message, true); }
-      btn.disabled = false;
-    };
-    $(`${service}Remove`).onclick = async () => {
-      if (!confirm(`Remove your ${service === 'serper' ? 'Serper' : 'Adzuna'} key from this service?`)) return;
-      const body = { [service]: Object.fromEntries(Object.keys(KEY_INPUTS[service]).map((f) => [f, ''])) };
-      try { const { keys } = await api('/api/me/keys', { method: 'PUT', body }); renderKeys(keys); flash('Key removed.'); } catch (err) { flash(err.message, true); }
-    };
-  }
 
   // ---------------------------------------------------------------- Gmail job alerts
   function renderGmail(g, profiles) {

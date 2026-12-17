@@ -1,6 +1,6 @@
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) job-collector/1.0';
 
-async function once(url, { timeoutMs, headers, method = 'GET', body }) {
+async function once(url, { timeoutMs, headers, method = 'GET', body, onHeaders }) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -10,6 +10,7 @@ async function once(url, { timeoutMs, headers, method = 'GET', body }) {
       ...(body !== undefined && { body }),
       signal: ctrl.signal,
     });
+    try { onHeaders?.(res.headers, res.status); } catch { /* usage tracking never breaks a request */ }
     if (!res.ok) {
       const err = new Error(`HTTP ${res.status} for ${url.split('?')[0]}`);
       err.status = res.status;
@@ -28,11 +29,14 @@ async function once(url, { timeoutMs, headers, method = 'GET', body }) {
   }
 }
 
-/** GET (or POST with `body`) JSON. Network errors (not HTTP errors) are retried once. */
-export async function getJson(url, { timeoutMs = 20000, headers = {}, retries = 1, method, body } = {}) {
+/**
+ * GET (or POST with `body`) JSON. Network errors (not HTTP errors) are retried once.
+ * `onHeaders(headers, status)` sees every response (quota headers such as RapidAPI's x-ratelimit-*).
+ */
+export async function getJson(url, { timeoutMs = 20000, headers = {}, retries = 1, method, body, onHeaders } = {}) {
   for (let i = 0; ; i++) {
     try {
-      return await once(url, { timeoutMs, headers, method: method || (body !== undefined ? 'POST' : 'GET'), body });
+      return await once(url, { timeoutMs, headers, method: method || (body !== undefined ? 'POST' : 'GET'), body, onHeaders });
     } catch (e) {
       if (!e.network || i >= retries) throw e;
       await sleep(1000 + i * 1000);
