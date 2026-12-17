@@ -44,6 +44,10 @@ const FIXTURES_MORE = {
   'himalayas.app': () => ({ jobs: [
     { guid: 'h1', title: 'TypeScript / React Engineer', companyName: 'Orbit', applicationLink: 'https://himalayas.app/companies/orbit/jobs/ts-react', minSalary: 95000, maxSalary: 125000, currency: 'USD', pubDate: unix(6), categories: ['React', 'TypeScript'], description: 'React and TypeScript' },
   ] }),
+  'api.adzuna.com': () => ({ count: 2, results: [
+    { id: 'az1', title: 'React Developer', company: { display_name: 'Maple Systems' }, redirect_url: 'https://www.adzuna.com/details/az1', location: { display_name: 'Denver, Colorado' }, category: { label: 'IT Jobs' }, contract_time: 'full_time', salary_min: 110000, salary_max: 130000, created: ago(2), description: 'Hybrid role building React and TypeScript apps.' },
+    { id: 'az2', title: 'Node.js Engineer', company: { display_name: 'Birch Labs' }, redirect_url: 'https://www.adzuna.com/details/az2', location: { display_name: 'Austin, Texas' }, category: { label: 'IT Jobs' }, created: ago(4), description: 'On-site Node.js API work.' },
+  ] }),
   'jobicy.com': () => ({ jobs: [
     { id: 7, url: 'https://jobicy.com/jobs/7-react-native', jobTitle: 'React Native Developer', companyName: 'Appwise', jobGeo: 'Americas', annualSalaryMin: '85000', annualSalaryMax: '105000', salaryCurrency: 'USD', pubDate: ago(2), jobExcerpt: 'React Native' },
   ] }),
@@ -137,7 +141,7 @@ export const mockCalls = [];
 export function installMockFetch() {
   globalThis.fetch = async (url, init = {}) => {
     const u = new URL(url);
-    mockCalls.push({ host: u.host, method: init.method || 'GET', url: String(url), body: init.body });
+    mockCalls.push({ host: u.host, method: init.method || 'GET', url: String(url), body: init.body, headers: init.headers || {} });
     if (mockCalls.length > 5000) mockCalls.splice(0, 1000);
     const board = boardFixture(url);
     if (board === null) return json({ error: 'not found' }, 404);

@@ -15,7 +15,8 @@
 //        queries (default 40; 15 with SerpApi, whose free plan is small). A query stops paging when a page
 //        comes back short or brings no job link we didn't already have.
 //
-// Providers (the first one with a key is used; WEB_SEARCH_PROVIDER picks one):
+// Providers (the first one with a key is used; WEB_SEARCH_PROVIDER picks one). A customer's own Serper key
+// (Settings → Gmail & account, src/user-keys.js) comes before the server's keys for their searches.
 //   serper  SERPER_API_KEY   google.serper.dev — 2,500 free queries, then about $1 per 1,000
 //   brave   BRAVE_API_KEY    api.search.brave.com — about $5 of free credit a month (~1,000 queries)
 //   serpapi SERPAPI_KEY      serpapi.com engine=google — shares the 250/month free plan with Google Jobs
@@ -23,6 +24,7 @@
 
 import { getJson, sleep } from './http.js';
 import { detectWorkType, parseSalary, relativeDate, decodeEntities } from '../normalize.js';
+import { KEYS, apiKey, isOwnKey } from './keys.js';
 
 // Site groups: one query each (per page). WEB_SEARCH_SITES picks which, e.g. "linkedin,indeed".
 export const SITE_GROUPS = {
@@ -39,12 +41,12 @@ const BRAVE_FRESHNESS = { d: 'pd', w: 'pw', m: 'pm', y: 'py' };
 const PROVIDERS = {
   serper: {
     key: 'SERPER_API_KEY',
-    async search(q, { country, page, recency }) {
+    async search(q, { country, page, recency, key }) {
       const body = { q, hl: 'en', num: 10, page: page + 1, tbs: `qdr:${recency}` };
       if (country) body.gl = country;
       const d = await getJson('https://google.serper.dev/search', {
         method: 'POST',
-        headers: { 'X-API-KEY': process.env.SERPER_API_KEY, 'Content-Type': 'application/json' },
+        headers: { 'X-API-KEY': key, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
         timeoutMs: 20000,
       });
@@ -53,13 +55,13 @@ const PROVIDERS = {
   },
   brave: {
     key: 'BRAVE_API_KEY',
-    async search(q, { country, page, recency }) {
+    async search(q, { country, page, recency, key }) {
       const qs = new URLSearchParams({
         q, count: '20', offset: String(page), search_lang: 'en', freshness: BRAVE_FRESHNESS[recency],
         country: country ? country.toUpperCase() : 'ALL',
       });
       const d = await getJson(`https://api.search.brave.com/res/v1/web/search?${qs}`, {
-        headers: { 'X-Subscription-Token': process.env.BRAVE_API_KEY },
+        headers: { 'X-Subscription-Token': key },
         timeoutMs: 20000,
       });
       return (d.web?.results || []).map((r) => ({
@@ -69,9 +71,9 @@ const PROVIDERS = {
   },
   serpapi: {
     key: 'SERPAPI_KEY',
-    async search(q, { country, page, recency }) {
+    async search(q, { country, page, recency, key }) {
       const qs = new URLSearchParams({
-        engine: 'google', q, hl: 'en', num: '10', start: String(page * 10), tbs: `qdr:${recency}`, api_key: process.env.SERPAPI_KEY,
+        engine: 'google', q, hl: 'en', num: '10', start: String(page * 10), tbs: `qdr:${recency}`, api_key: key,
       });
       if (country) qs.set('gl', country);
       const d = await getJson(`https://serpapi.com/search.json?${qs}`, { timeoutMs: 30000 });
@@ -80,7 +82,10 @@ const PROVIDERS = {
   },
 };
 
-export function webProvider() {
+/** The search API a search uses: the customer's own key first, else the server's (WEB_SEARCH_PROVIDER, or the first with a key). */
+export function webProvider(opts) {
+  const own = ['serper', 'brave', 'serpapi'].find((p) => opts?.[KEYS]?.[PROVIDERS[p].key]);
+  if (own) return own;
   const want = String(process.env.WEB_SEARCH_PROVIDER || '').toLowerCase();
   if (want && PROVIDERS[want] && process.env[PROVIDERS[want].key]) return want;
   return ['serper', 'brave', 'serpapi'].find((p) => process.env[PROVIDERS[p].key]) || null;
@@ -155,7 +160,7 @@ export function planQueries(opts, { deep = Boolean(opts.deep), pages = 2, deepPa
 }
 
 /** How many queries one search may send. */
-export function queryBudget(opts, provider = webProvider()) {
+export function queryBudget(opts, provider = webProvider(opts)) {
   const set = Number(process.env.WEB_SEARCH_MAX_QUERIES);
   const dflt = opts.deep ? (provider === 'serpapi' ? 15 : 40) : 25;
   return Math.min(Math.max(Number.isFinite(set) && set > 0 ? set : dflt, 1), 200);
@@ -254,13 +259,16 @@ export const websearch = {
   byKeyword: true,
   needsKey: true,
   wideOnly: true,
-  enabled: () => Boolean(webProvider()),
+  userKey: true, // customers can add their own Serper key in Settings
+  enabled: (opts) => Boolean(webProvider(opts)),
   keyHint: 'SERPER_API_KEY, BRAVE_API_KEY or SERPAPI_KEY',
   cacheKey: (o) => `${o.deep ? 'deep' : 'wide'}|${o.days || ''}|${o.workTypes?.join(',') || ''}|${(o.platforms || []).join(',')}`
     + `|${process.env.WEB_SEARCH_SITES || ''}|${process.env.WEB_SEARCH_MAX_QUERIES || ''}`,
   async fetch(opts) {
-    const provider = webProvider();
+    const provider = webProvider(opts);
     const api = PROVIDERS[provider];
+    const key = apiKey(opts, api.key);
+    const own = isOwnKey(opts, api.key);
     const clampPages = (v, d) => Math.min(Math.max(Number(v) || d, 1), 5);
     const tasks = planQueries(opts, {
       pages: clampPages(process.env.WEB_SEARCH_PAGES, 2),
@@ -282,7 +290,7 @@ export const websearch = {
         let res;
         queries++;
         try {
-          res = await api.search(q, { country, page, recency });
+          res = await api.search(q, { country, page, recency, key });
         } catch (e) {
           errors.push(`${group}: ${e.message}`);
           return;
@@ -306,7 +314,7 @@ export const websearch = {
     await Promise.all(Array.from({ length: opts.deep ? 4 : 3 }, worker));
 
     if (!items.length && errors.length) throw new Error(errors[0]);
-    const note = `${queries} Google ${queries === 1 ? 'query' : 'queries'} via ${provider}${opts.deep ? ' (deep)' : ''}`
+    const note = `${queries} Google ${queries === 1 ? 'query' : 'queries'} via ${provider}${own ? ' (your key)' : ''}${opts.deep ? ' (deep)' : ''}`
       + (next < tasks.length ? `, ${tasks.length - next} more skipped at the ${budget}-query limit` : '')
       + (errors.length ? `; ${errors.length} failed (${errors[0]})` : '');
     return { items, note };

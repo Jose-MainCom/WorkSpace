@@ -12,6 +12,7 @@ import { getJson, sleep } from './http.js';
 import { detectWorkType, parseSalary, relativeDate, toNum, countriesIn, countryCode } from '../normalize.js';
 import { boards } from './boards.js';
 import { websearch } from './websearch.js';
+import { adzunaCreds } from './keys.js';
 
 const iso = (d) => {
   if (d == null || d === '') return null;
@@ -239,12 +240,14 @@ export const adzuna = {
   name: 'adzuna',
   byKeyword: true,
   needsKey: true,
-  enabled: () => Boolean(process.env.ADZUNA_APP_ID && process.env.ADZUNA_APP_KEY),
+  userKey: true, // customers can add their own Adzuna key in Settings
+  enabled: (opts) => Boolean(adzunaCreds(opts)),
   keyHint: 'ADZUNA_APP_ID / ADZUNA_APP_KEY',
   cacheKey: (o) => String(o.salaryMin || ''),
-  async fetch({ stack, country = 'us', salaryMin, maxPages = 2 }) {
+  async fetch(opts) {
+    const { stack, country = 'us', salaryMin, maxPages = 2 } = opts;
     if (!ADZUNA_COUNTRIES.has(country)) return { items: [], note: `Adzuna doesn't cover "${country}"` };
-    const { ADZUNA_APP_ID: id, ADZUNA_APP_KEY: key } = process.env;
+    const { id, key, own } = adzunaCreds(opts);
     const out = [];
     for (const term of stack) {
       for (let p = 1; p <= maxPages; p++) {
@@ -259,7 +262,7 @@ export const adzuna = {
         await sleep(500);
       }
     }
-    return out;
+    return own ? { items: out, note: 'your key' } : out;
   },
   map(j) {
     const location = j.location?.display_name || '';

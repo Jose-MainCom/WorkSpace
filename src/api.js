@@ -19,6 +19,9 @@
 //   POST   /api/resume/parse  {filename, data (base64)} or {text}  -> skills, years, contact (file not stored)
 //   GET    /api/auth/providers                      -> { google } (no login needed)
 //   GET    /api/auth/google/start?mode=login|link|gmail, /api/auth/google/callback   (see google.js)
+//   GET    /api/me/keys                             -> your own search API keys (Serper, Adzuna): set or not, last 4
+//   PUT    /api/me/keys {serper:{key}, adzuna:{appId, appKey}}  -> save ("" removes; left out = kept)
+//   POST   /api/me/keys/test {service}              -> try the saved key with one small request
 //   DELETE /api/me/google                           -> stop signing in with Google (needs a password)
 //   GET    /api/gmail                               -> Gmail job-alert import: status
 //   PUT    /api/gmail {profileId}                   -> which profile gets the alert jobs
@@ -39,6 +42,7 @@ import { handleGoogle, googleConfigured } from './google.js';
 import { gmailView, setGmailProfile, syncGmail, disconnectGmail, GmailError } from './gmail.js';
 import { matchesToCsv } from './output.js';
 import { setupWarnings } from './platform.js';
+import { keysView, saveKeys, testKey } from './user-keys.js';
 
 export async function readJson(req, max = 64_000) {
   const body = await new Promise((resolve, reject) => {
@@ -119,6 +123,17 @@ export async function handleApi(req, res, url, ctx) {
     if (pathname === '/api/me/token' && m === 'DELETE') {
       getDb().users.update(user.id, { apiTokenHash: null, apiTokenCreatedAt: null });
       return json(res, 200, { ok: true }), true;
+    }
+
+    // ------------------------------------------------------------ the customer's own search API keys
+    if (pathname === '/api/me/keys' && m === 'GET') return json(res, 200, { keys: keysView(user) }), true;
+    if (pathname === '/api/me/keys' && m === 'PUT') {
+      return json(res, 200, { keys: keysView(saveKeys(user, await readJson(req, 4000))) }), true;
+    }
+    if (pathname === '/api/me/keys/test' && m === 'POST') {
+      if (ctx.rateLimited(`keytest:${user.id}`, 6)) return json(res, 429, { error: 'Too many tests — wait a minute.' }), true;
+      const { service } = await readJson(req);
+      return json(res, 200, await testKey(user, String(service || ''))), true;
     }
 
     if (pathname === '/api/me/google' && m === 'DELETE') {

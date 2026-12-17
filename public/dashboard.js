@@ -64,7 +64,7 @@
       else if (view === 'queue') { $('view-queue').hidden = false; await showQueue(id); }
       else if (view === 'pipeline') { $('view-pipeline').hidden = false; await showBoard(); }
       else if (view === 'profiles') { $('view-profiles').hidden = false; await showProfiles(); }
-      else if (view === 'account') { $('view-account').hidden = false; header('Gmail & account', 'Job-alert import, sign-in, API token and password', [['Settings']]); await showAccount(); }
+      else if (view === 'account') { $('view-account').hidden = false; header('Gmail & account', 'Job-alert import, your search API keys, sign-in, API token and password', [['Settings']]); await showAccount(); }
       else if (view === 'admin' && me.role === 'admin') { $('view-admin').hidden = false; await showAdmin(); }
       else { $('view-overview').hidden = false; await showOverview(); }
     } catch (e) { flash(e.message, true); }
@@ -566,7 +566,8 @@
 
   // ---------------------------------------------------------------- account
   async function showAccount() {
-    const [{ user }, gmail, { profiles }] = await Promise.all([api('/api/me'), api('/api/gmail'), api('/api/profiles')]);
+    const [{ user }, gmail, { profiles }, { keys }] = await Promise.all([api('/api/me'), api('/api/gmail'), api('/api/profiles'), api('/api/me/keys')]);
+    renderKeys(keys);
     $('tokenInfo').textContent = user.hasApiToken ? `You have a token (created ${when(user.apiTokenCreatedAt)}).` : 'No token yet.';
     $('revokeToken').hidden = !user.hasApiToken;
     $('tokenOut').hidden = true;
@@ -579,6 +580,76 @@
     $('googleLink').hidden = Boolean(user.google);
     $('googleUnlink').hidden = !user.google;
     renderGmail(gmail, profiles);
+  }
+
+  // ---------------------------------------------------------------- the customer's own search API keys
+  // Inputs stay empty (keys are never sent back): an empty input keeps the saved key, a pasted one replaces it.
+  const KEY_INPUTS = { serper: { key: 'serperKey' }, adzuna: { appId: 'adzunaId', appKey: 'adzunaKey' } };
+  function renderKeys(keys) {
+    for (const [service, fields] of Object.entries(KEY_INPUTS)) {
+      const k = keys[service];
+      const state = $(`${service}State`);
+      if (k.set) {
+        const tail = Object.values(k.hint).filter(Boolean).map((h) => `…${h}`).join(' / ');
+        state.innerHTML = `<span class="status-ok">saved</span>${tail ? ` (${esc(tail)})` : ''}${k.updatedAt ? ` · ${esc(day(k.updatedAt))}` : ''}`;
+      } else if (k.unreadable) {
+        state.innerHTML = '<span class="status-bad">enter it again</span> (the server\'s secret changed)';
+      } else {
+        state.textContent = k.server ? 'not set: searches use the service\'s own key' : 'not set';
+      }
+      for (const id of Object.values(fields)) {
+        $(id).value = '';
+        $(id).placeholder = k.set ? 'Saved. Paste a new one to replace it' : $(id).dataset.placeholder || $(id).placeholder;
+      }
+      $(`${service}Remove`).hidden = !k.set && !k.unreadable;
+      $(`${service}Test`).disabled = false;
+    }
+  }
+  for (const fields of Object.values(KEY_INPUTS)) for (const id of Object.values(fields)) $(id).dataset.placeholder = $(id).placeholder;
+
+  // Only the inputs that have something in them: { serper: { key } , adzuna: { appId, appKey } }
+  function typedKeys(only) {
+    const body = {};
+    for (const [service, fields] of Object.entries(KEY_INPUTS)) {
+      if (only && service !== only) continue;
+      for (const [field, id] of Object.entries(fields)) {
+        const v = $(id).value.trim();
+        if (v) (body[service] ||= {})[field] = v;
+      }
+    }
+    return body;
+  }
+  async function saveTypedKeys(only) {
+    const body = typedKeys(only);
+    if (!Object.keys(body).length) return null;
+    const { keys } = await api('/api/me/keys', { method: 'PUT', body });
+    renderKeys(keys);
+    return keys;
+  }
+  $('keysForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const keys = await saveTypedKeys();
+      flash(keys ? 'Keys saved. Your searches and autopilot runs use them from now on. Click Test to check one.' : 'Paste a key first.', !keys);
+    } catch (err) { flash(err.message, true); }
+  });
+  for (const service of Object.keys(KEY_INPUTS)) {
+    $(`${service}Test`).onclick = async () => {
+      const btn = $(`${service}Test`);
+      btn.disabled = true;
+      flash('Testing the key…', false, 0);
+      try {
+        await saveTypedKeys(service); // a key pasted but not saved yet is saved first
+        const r = await api('/api/me/keys/test', { method: 'POST', body: { service } });
+        flash(r.note, false, 12000);
+      } catch (err) { flash(err.message, true); }
+      btn.disabled = false;
+    };
+    $(`${service}Remove`).onclick = async () => {
+      if (!confirm(`Remove your ${service === 'serper' ? 'Serper' : 'Adzuna'} key from this service?`)) return;
+      const body = { [service]: Object.fromEntries(Object.keys(KEY_INPUTS[service]).map((f) => [f, ''])) };
+      try { const { keys } = await api('/api/me/keys', { method: 'PUT', body }); renderKeys(keys); flash('Key removed.'); } catch (err) { flash(err.message, true); }
+    };
   }
 
   // ---------------------------------------------------------------- Gmail job alerts

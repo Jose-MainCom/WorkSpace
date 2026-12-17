@@ -266,6 +266,37 @@
           <div class="actions"><button class="btn" type="submit">Save password</button></div>
         </form>
       </div>
+      <form class="panel feature" id="keysForm" autocomplete="off">
+        <h3>Your search API keys</h3>
+        <p class="hint">Free keys that find more job links for your searches and your profiles' autopilot. They are stored
+          encrypted, used only for your account, and never shown again in full.</p>
+        <div class="key-block">
+          <div class="key-head"><b>Serper</b> <span id="serperState" class="meta"></span></div>
+          <p class="hint">Google results from <b>LinkedIn, Indeed, ZipRecruiter</b> and company career pages, used by the
+            Wider and Deep searches (a Deep search uses up to 40 searches). Free: 2,500 searches when you sign up at
+            <a href="https://serper.dev" target="_blank" rel="noopener noreferrer">serper.dev</a>, no card needed; copy
+            the API key from its dashboard.</p>
+          <div class="field"><label for="serperKey">API key</label>
+            <input id="serperKey" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your Serper API key"></div>
+          <div class="actions"><button type="button" class="btn" id="serperTest">Test</button>
+            <button type="button" class="btn danger" id="serperRemove" hidden>Remove</button></div>
+        </div>
+        <div class="key-block">
+          <div class="key-head"><b>Adzuna</b> <span id="adzunaState" class="meta"></span></div>
+          <p class="hint">More jobs, including onsite and hybrid ones. Free at
+            <a href="https://developer.adzuna.com/signup" target="_blank" rel="noopener noreferrer">developer.adzuna.com</a>;
+            the App ID and App Key are under Dashboard → API Access Details.</p>
+          <div class="row">
+            <div class="field"><label for="adzunaId">App ID</label>
+              <input id="adzunaId" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your App ID"></div>
+            <div class="field"><label for="adzunaKey">App Key</label>
+              <input id="adzunaKey" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your App Key"></div>
+          </div>
+          <div class="actions"><button type="button" class="btn" id="adzunaTest">Test</button>
+            <button type="button" class="btn danger" id="adzunaRemove" hidden>Remove</button></div>
+        </div>
+        <div class="actions"><button class="primary" type="submit">Save keys</button></div>
+      </form>
       <div class="panel">
         <h3>API token</h3>
         <p class="hint">For your own tools: send <code>Authorization: Bearer &lt;token&gt;</code> to

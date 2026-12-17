@@ -400,3 +400,10 @@ a.kpi:hover { border-color: var(--accent-line); }
 }
 
 .setup-notes .note { margin: 0 0 12px; }
+
+/* Settings: the customer's own search API keys */
+.key-block { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 14px; }
+.key-block .hint { margin: 4px 0 10px; }
+.key-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.key-block .actions { margin-top: 10px; }
+

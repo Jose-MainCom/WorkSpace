@@ -1,0 +1,151 @@
+// A customer's own search API keys (Settings → Gmail & account): Serper and Adzuna keys, stored sealed,
+// used only for that customer's searches and autopilot runs, never sent back.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { installMockFetch, mockCalls } from '../dev/mock-fetch.js';
+import { client } from './helpers.js';
+import { KEYS, apiKey, adzunaCreds, keysView } from '../src/user-keys.js';
+import { webProvider } from '../src/sources/websearch.js';
+import { flushDb } from '../src/store.js';
+
+const realFetch = globalThis.fetch;
+const tmp = mkdtempSync(path.join(tmpdir(), 'jc-keys-'));
+const SERPER = 'serper0123456789abcdef0123456789abcd';
+const AZ_ID = 'a1b2c3d4';
+const AZ_KEY = 'adzunakey0123456789abcdef01234567';
+let server; let alice; let bob;
+
+before(async () => {
+  installMockFetch();
+  for (const k of ['SERPER_API_KEY', 'BRAVE_API_KEY', 'SERPAPI_KEY', 'JSEARCH_API_KEY', 'ADZUNA_APP_ID', 'ADZUNA_APP_KEY', 'WEB_SEARCH_PROVIDER']) delete process.env[k];
+  Object.assign(process.env, {
+    DATA_DIR: tmp, SITES_DB: path.join(tmp, 'sites.json'),
+    SITES_SEED: new URL('../dev/sites.demo.json', import.meta.url).pathname,
+    ADMIN_EMAIL: 'owner@example.com', ADMIN_PASSWORD: 'owner-password-1',
+    DISCOVER: '0', RATE_LIMIT_PER_MIN: '1000', AUTOPILOT: '0',
+  });
+  const { createServer } = await import('../src/server.js');
+  server = createServer();
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const admin = client(base);
+  assert.equal((await admin.post('/api/auth/login', { email: 'owner@example.com', password: 'owner-password-1' })).status, 200);
+  [alice, bob] = [client(base), client(base)];
+  for (const [c, name] of [[alice, 'alice'], [bob, 'bob']]) {
+    assert.equal((await c.post('/api/auth/register', { name, email: `${name}@example.com`, password: `${name}-password-1`, agree: true })).status, 201);
+  }
+  for (const u of (await admin.get('/api/admin/users?status=pending')).json.users) {
+    assert.equal((await admin.patch(`/api/admin/users/${u.id}`, { status: 'approved' })).status, 200);
+  }
+  for (const [c, name] of [[alice, 'alice'], [bob, 'bob']]) {
+    assert.equal((await c.post('/api/auth/login', { email: `${name}@example.com`, password: `${name}-password-1` })).status, 200);
+  }
+});
+after(() => { server.close(); globalThis.fetch = realFetch; rmSync(tmp, { recursive: true, force: true }); });
+
+test('search options: the customer\'s key comes first, then the server\'s', () => {
+  const opts = { [KEYS]: { SERPER_API_KEY: 'mine' } };
+  assert.equal(webProvider({}), null);
+  assert.equal(webProvider(opts), 'serper');
+  assert.equal(apiKey(opts, 'SERPER_API_KEY'), 'mine');
+  process.env.SERPAPI_KEY = 'server';
+  try {
+    assert.equal(webProvider({}), 'serpapi');
+    assert.equal(webProvider(opts), 'serper', 'own key wins over the server\'s provider');
+  } finally { delete process.env.SERPAPI_KEY; }
+  assert.equal(adzunaCreds({}), null);
+  assert.equal(adzunaCreds({ [KEYS]: { ADZUNA_APP_ID: 'id' } }), null, 'needs both halves');
+  assert.deepEqual(adzunaCreds({ [KEYS]: { ADZUNA_APP_ID: 'id', ADZUNA_APP_KEY: 'k' } }), { id: 'id', key: 'k', own: true });
+  assert.equal(JSON.stringify(opts), '{}', 'keys never end up in JSON');
+  // a key sealed with another secret can't be read: it has to be entered again
+  const v = keysView({ apiKeys: { SERPER_API_KEY: 'v1.aaaa.bbbb.cccc' } });
+  assert.deepEqual([v.serper.set, v.serper.unreadable], [false, true]);
+});
+
+test('save, validate and show keys (never sent back in full, stored encrypted)', async () => {
+  let r = await alice.get('/api/me/keys');
+  assert.deepEqual([r.json.keys.serper.set, r.json.keys.serper.server, r.json.keys.adzuna.set], [false, false, false]);
+
+  assert.equal((await alice.put('/api/me/keys', { adzuna: { appId: AZ_ID } })).status, 400, 'Adzuna needs both');
+  assert.equal((await alice.put('/api/me/keys', { serper: { key: 'has spaces in it' } })).status, 400);
+
+  r = await alice.put('/api/me/keys', { serper: { key: ` SERPER_API_KEY="${SERPER}" ` } });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.keys.serper.set, true);
+  assert.equal(r.json.keys.serper.hint.key, SERPER.slice(-4));
+  assert.ok(!r.body.includes(SERPER));
+  r = await alice.put('/api/me/keys', { adzuna: { appId: AZ_ID, appKey: AZ_KEY } });
+  assert.equal(r.json.keys.adzuna.set, true);
+  assert.equal(r.json.keys.serper.set, true, 'a service left out is kept');
+  assert.ok(!r.body.includes(AZ_KEY));
+
+  r = await alice.get('/api/me');
+  assert.ok(!r.body.includes(SERPER) && !r.body.includes('apiKeys'), '/api/me shows nothing of them');
+  assert.equal((await bob.get('/api/me/keys')).json.keys.serper.set, false, 'keys are per account');
+
+  flushDb();
+  for (const f of readdirSync(tmp)) {
+    const p = path.join(tmp, f);
+    if (!statSync(p).isFile()) continue;
+    const text = readFileSync(p, 'utf8');
+    assert.ok(!text.includes(SERPER) && !text.includes(AZ_KEY), `${f} holds a key in the clear`);
+  }
+});
+
+test('the customer\'s searches use their keys; other customers\' don\'t', async () => {
+  mockCalls.length = 0;
+  let r = await alice.get('/api/search?stack=react&depth=wide&work=remote,hybrid,onsite');
+  assert.equal(r.status, 200);
+  assert.ok(!r.body.includes(SERPER) && !r.body.includes(AZ_KEY), 'keys never in the response');
+  const web = r.json.status.find((s) => s.source === 'websearch');
+  assert.ok(web.ok, JSON.stringify(web));
+  assert.match(web.note, /via serper \(your key\)/);
+  const serperCalls = mockCalls.filter((c) => c.host === 'google.serper.dev');
+  assert.ok(serperCalls.length > 0);
+  assert.ok(serperCalls.every((c) => c.headers['X-API-KEY'] === SERPER));
+  const az = r.json.status.find((s) => s.source === 'adzuna');
+  assert.deepEqual([az.ok, az.count], [true, 2]);
+  const azCall = mockCalls.find((c) => c.host === 'api.adzuna.com');
+  assert.equal(new URL(azCall.url).searchParams.get('app_id'), AZ_ID);
+  assert.ok(r.json.jobs.some((j) => j.source === 'adzuna'));
+
+  const sources = (await alice.get('/api/sources')).json;
+  assert.deepEqual(['websearch', 'adzuna'].map((n) => sources.find((s) => s.name === n).enabled), [true, true]);
+
+  // Bob has no keys and the server none: his searches skip both, even with Alice's results cached
+  mockCalls.length = 0;
+  r = await bob.get('/api/search?stack=react&depth=wide&work=remote,hybrid,onsite');
+  for (const n of ['websearch', 'adzuna']) {
+    assert.match(r.json.status.find((s) => s.source === n).skipped, /Settings/);
+  }
+  assert.ok(!r.json.jobs.some((j) => j.source === 'adzuna' || j.source === 'websearch'));
+  assert.equal(mockCalls.filter((c) => c.host === 'google.serper.dev' || c.host === 'api.adzuna.com').length, 0);
+  const bobSources = (await bob.get('/api/sources')).json;
+  assert.deepEqual(['websearch', 'adzuna'].map((n) => bobSources.find((s) => s.name === n).enabled), [false, false]);
+});
+
+test('autopilot runs of the customer\'s profiles use their keys', async () => {
+  const p = (await alice.post('/api/profiles', { label: 'React', fullName: 'Alice Example', email: 'alice.candidate@example.com', skills: 'react', workTypes: ['remote', 'hybrid', 'onsite'], country: 'us' })).json.profile;
+  mockCalls.length = 0;
+  const r = await alice.post(`/api/profiles/${p.id}/run`, {});
+  assert.equal(r.status, 200);
+  const web = r.json.run.sources.find((s) => s.source === 'websearch');
+  assert.match(web.note, /your key/);
+  assert.ok(mockCalls.filter((c) => c.host === 'google.serper.dev').every((c) => c.headers['X-API-KEY'] === SERPER));
+});
+
+test('test and remove keys', async () => {
+  let r = await alice.post('/api/me/keys/test', { service: 'serper' });
+  assert.equal(r.status, 200);
+  assert.match(r.json.note, /Serper works/);
+  r = await alice.post('/api/me/keys/test', { service: 'adzuna' });
+  assert.match(r.json.note, /Adzuna works \(2 US/);
+  assert.equal((await bob.post('/api/me/keys/test', { service: 'serper' })).status, 400, 'nothing saved');
+
+  r = await alice.put('/api/me/keys', { serper: { key: '' }, adzuna: { appId: '', appKey: '' } });
+  assert.deepEqual([r.json.keys.serper.set, r.json.keys.adzuna.set], [false, false]);
+  assert.equal((await alice.get('/api/sources')).json.find((s) => s.name === 'websearch').enabled, false);
+});

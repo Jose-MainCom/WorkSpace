@@ -32,6 +32,7 @@ import { startAutopilot, tick, dueProfiles } from './autopilot.js';
 import { syncDb, persistDb, storageMode } from './store.js';
 import { redisConfigured } from './redis.js';
 import { setupWarnings } from './platform.js';
+import { withUserKeys, ownKeyNames } from './user-keys.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -209,7 +210,8 @@ async function sitesRoute(req, res, url) {
 }
 
 async function search(opts) {
-  const key = JSON.stringify(opts);
+  // (a customer's own API keys are not in the JSON: searches with different keys don't share a run)
+  const key = `${JSON.stringify(opts)}|${ownKeyNames(opts)}`;
   if (!inflight.has(key)) {
     inflight.set(key, (async () => {
       try {
@@ -265,7 +267,8 @@ async function handle(req, res) {
     return send(res, 200, Object.values(ALL_SOURCES).map((s) => ({
       name: s.name,
       remoteOnly: REMOTE_ONLY.has(s.name),
-      enabled: s.needsKey ? s.enabled() : true,
+      enabled: s.needsKey ? s.enabled(withUserKeys({}, user)) : true,
+      ...(s.userKey && { userKey: true }),
       ...(s.keyHint && { keyHint: s.keyHint }),
       ...(LINKS_TO[s.name] && { linksTo: LINKS_TO[s.name] }),
       ...(s.wideOnly && { wideOnly: true }),
@@ -277,7 +280,7 @@ async function handle(req, res) {
     if (rateLimited(who)) return send(res, 429, { error: 'Too many searches — wait a minute.' });
     let opts;
     try {
-      opts = buildOptions(Object.fromEntries(url.searchParams));
+      opts = withUserKeys(buildOptions(Object.fromEntries(url.searchParams)), user);
     } catch (e) {
       if (e instanceof UserError) return send(res, 400, { error: e.message });
       throw e;

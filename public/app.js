@@ -243,8 +243,8 @@
     note.hidden = false;
     note.textContent = (webReady && depth() === 'standard'
       ? `Pick "Wider" or "Deep" search depth to get ${names} links through Google. `
-      : `${names} links need an API key on the server: SERPER_API_KEY, BRAVE_API_KEY or SERPAPI_KEY (Google search, `
-        + `used by the Wider and Deep search depths), or JSEARCH_API_KEY (Google for Jobs). These sites don't allow scraping. `)
+      : `${names} links need a search API key. Add your own free Serper key in Settings → Gmail & account `
+        + `(then pick "Wider" or "Deep"), or the administrator can set one for everyone. These sites don't allow scraping. `)
       + ($('platformsOnly').checked
         ? 'With "Only show jobs…" on, you will get no results from them until a key is set.'
         : 'Until then you get company career sites and remote job boards.');

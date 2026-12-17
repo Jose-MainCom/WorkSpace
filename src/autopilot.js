@@ -9,6 +9,7 @@ import { fetchAllDetailed, filterJobs } from './collect.js';
 import { normalizeUrl } from './normalize.js';
 import { getDb } from './store.js';
 import { searchOptions, applicationPacket } from './profiles.js';
+import { withUserKeys } from './user-keys.js';
 
 export const MATCH_STATUSES = ['new', 'saved', 'applied', 'interview', 'offer', 'rejected', 'skipped'];
 const KEEP_PER_PROFILE = 1000;
@@ -21,7 +22,7 @@ const running = new Set(); // profile ids being run right now
  * Returns { found, added, skippedKnown, sources }.
  */
 export async function runProfile(profileId, { cache = null, waitMs = 60_000, reason = 'schedule' } = {}) {
-  const { profiles } = getDb();
+  const { profiles, users } = getDb();
   const profile = profiles.get(profileId);
   if (!profile) throw new Error('No such profile.');
   if (running.has(profileId)) return { busy: true };
@@ -30,7 +31,8 @@ export async function runProfile(profileId, { cache = null, waitMs = 60_000, rea
   try {
     // "Search now" (manual) is a deep search: Google per skill and job site, more pages from the paid APIs.
     // Scheduled runs go as deep as the profile's autopilot setting says.
-    const opts = searchOptions(profile, { depth: reason === 'manual' ? 'deep' : undefined });
+    // The profile owner's own Serper / Adzuna keys (Settings), if they added any.
+    const opts = withUserKeys(searchOptions(profile, { depth: reason === 'manual' ? 'deep' : undefined }), users.get(profile.userId));
     const { jobs: raw, status } = await fetchAllDetailed(opts, cache, { waitMs });
     const found = filterJobs(raw, opts);
 

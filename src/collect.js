@@ -110,8 +110,9 @@ export async function fetchAllDetailed(opts, cache = null, { waitMs = null } = {
         status.push({ source: s.name, skipped: 'remote-only source' });
         return false;
       }
-      if (s.needsKey && !s.enabled()) {
-        status.push({ source: s.name, skipped: `no API key (${s.keyHint || 'see .env.example'})` });
+      if (s.needsKey && !s.enabled(opts)) {
+        const own = s.userKey ? '; add your own free key in Settings → Gmail & account' : '';
+        status.push({ source: s.name, skipped: `no API key (${s.keyHint || 'see .env.example'}${own})` });
         return false;
       }
       if (s.wideOnly && !opts.wide) {
