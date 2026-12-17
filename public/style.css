@@ -428,3 +428,24 @@ a.kpi:hover { border-color: var(--accent-line); }
   .key-actions { justify-content: flex-start; }
 }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
+/* Review & apply: search and filter the queue */
+.queue-filters { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; margin: 14px 0; box-shadow: var(--shadow); }
+.qf-search { position: relative; }
+.qf-search input { padding-left: 34px; padding-right: 40px; font-size: 15px; height: 42px; }
+.qf-icon { position: absolute; left: 12px; top: 50%; transform: translateY(-52%); color: var(--muted); font-size: 18px; pointer-events: none; }
+.qf-key { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); font: 12px ui-monospace, monospace; color: var(--muted); border: 1px solid var(--line-2); border-bottom-width: 2px; border-radius: 5px; padding: 0 6px; background: var(--panel-2); }
+.qf-search input:focus ~ .qf-key, .qf-search input:not(:placeholder-shown) ~ .qf-key { display: none; }
+.qf-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+.qf-row select { width: auto; padding: 6px 10px; font-size: 13px; }
+.qf-row select.on { border-color: var(--accent); color: var(--accent); background: #f5f3ff; font-weight: 600; }
+.qf-work { display: inline-flex; gap: 6px; }
+.qf-work .toggle { padding: 5px 11px; }
+.qf-work .toggle .n { color: var(--muted); font-weight: 400; margin-left: 4px; }
+.qf-work .toggle.on .n { color: inherit; opacity: .8; }
+.qf-sort { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.qf-status { display: flex; align-items: center; gap: 10px; margin-top: 8px; min-height: 26px; }
+.qf-status .meta b { color: var(--text); }
+mark.hl { background: #fef08a; color: inherit; padding: 0 1px; border-radius: 2px; }
+@media (max-width: 700px) { .qf-sort { margin-left: 0; } }
+

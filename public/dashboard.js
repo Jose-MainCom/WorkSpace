@@ -330,6 +330,7 @@
         $('queueTabs').innerHTML = '';
         $('queueProfileSel').innerHTML = '';
         $('queueCsv').hidden = true;
+        $('queueFilters').hidden = true;
         $('queueList').innerHTML = '<div class="empty"><strong>No profiles yet</strong>The apply queue fills up once a profile has searched.<br><a class="primary" href="#edit/new">+ New profile</a></div>';
         return;
       }
@@ -348,10 +349,9 @@
     $('queueProfileSel').innerHTML = profileCache.map((x) => `<option value="${esc(x.id)}">${esc(x.label)}</option>`).join('');
     $('queueProfileSel').value = p.id;
     $('queueEdit').href = `#edit/${p.id}`;
-    // Export follows the stage being viewed ("Everything" = all stages).
     $('queueCsv').hidden = false;
-    $('queueCsv').href = `/api/profiles/${encodeURIComponent(p.id)}/matches.csv${queueStatus ? `?status=${encodeURIComponent(queueStatus)}` : ''}`;
-    $('queueCsv').title = `Download the ${queueStatus ? `"${STATUS_LABEL[queueStatus]}"` : 'whole queue\'s'} job links as a spreadsheet (CSV)`;
+    $('queueFilters').hidden = false;
+    updateCsvLink();
     const run = p.lastRun;
     $('queueInfo').innerHTML = `<span class="dot ${run?.error ? 'bad' : p.auto?.enabled ? 'on' : ''}"></span>`
       + esc(`${p.skills.join(', ')} · ${p.workTypes.join('/')} · ${p.country.toUpperCase()} · `
@@ -368,27 +368,124 @@
   $('queueProfileSel').addEventListener('change', () => { location.hash = `queue/${$('queueProfileSel').value}`; });
 
   const NEXT_STEP = { new: 'Open it, then apply on the job site', saved: 'Apply, then mark it applied', applied: 'Waiting for an answer', interview: 'Interviewing', offer: 'Offer received' };
+
+  // ---------------------------------------------------------------- queue search and filters
+  // Filtered on the server (queue-filter.js), so the CSV export downloads exactly what is listed. The filters
+  // stay set while you switch stages and profiles.
+  const WORK_TYPES = ['remote', 'hybrid', 'onsite'];
+  const qf = { q: '', platform: '', work: [], minFit: '', salary: '', since: '', sort: 'best' };
+  const filtersOn = () => Boolean(qf.q.trim() || qf.platform || qf.work.length || qf.minFit || qf.salary || qf.since);
+  function queueParams() {
+    const ps = new URLSearchParams();
+    if (queueStatus) ps.set('status', queueStatus);
+    if (qf.q.trim()) ps.set('q', qf.q.trim());
+    if (qf.platform) ps.set('platform', qf.platform);
+    if (qf.work.length) ps.set('work', qf.work.join(','));
+    for (const key of ['minFit', 'salary', 'since']) if (qf[key]) ps.set(key, qf[key]);
+    if (qf.sort !== 'best') ps.set('sort', qf.sort);
+    return ps;
+  }
+  function updateCsvLink() {
+    const ps = queueParams();
+    $('queueCsv').href = `/api/profiles/${encodeURIComponent(queueProfile.id)}/matches.csv${String(ps) ? `?${ps}` : ''}`;
+    $('queueCsv').title = filtersOn() ? 'Download the jobs listed below (with your filters) as a spreadsheet (CSV)'
+      : `Download the ${queueStatus ? `"${STATUS_LABEL[queueStatus]}"` : 'whole queue\'s'} job links as a spreadsheet (CSV)`;
+  }
+
+  // The search words, highlighted in titles, companies, places and skills (escaped piece by piece).
+  let hlRe = null;
+  function setHighlight() {
+    const words = [];
+    for (const [, neg, phrase, word] of qf.q.toLowerCase().matchAll(/(-?)(?:"([^"]+)"|(\S+))/g)) {
+      const t = (phrase ?? word).trim();
+      if (!neg && t && t !== '-') words.push(t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    }
+    hlRe = words.length ? new RegExp(`(${words.sort((a, b) => b.length - a.length).join('|')})`, 'gi') : null;
+  }
+  const hl = (text) => (!hlRe ? esc(text) : String(text ?? '').split(hlRe).map((part, i) => (i % 2 ? `<mark class="hl">${esc(part)}</mark>` : esc(part))).join(''));
+
+  function renderFacets(f, matched, total) {
+    // job sites: every site in this stage, most first (the selected one stays even at 0)
+    const sites = Object.entries(f.platform).sort((a, b) => b[1] - a[1]);
+    if (qf.platform && !f.platform[qf.platform]) sites.push([qf.platform, 0]);
+    $('qfSite').innerHTML = `<option value="">All job sites (${total})</option>`
+      + sites.map(([site, n]) => `<option value="${esc(site)}">${esc(PLATFORM[site] || site)} (${n})</option>`).join('');
+    $('qfSite').value = qf.platform;
+    $('qfWork').innerHTML = WORK_TYPES.map((w) => `<button type="button" class="toggle ${qf.work.includes(w) ? 'on' : ''}" data-w="${w}" aria-pressed="${qf.work.includes(w)}">`
+      + `${w[0].toUpperCase()}${w.slice(1)}<span class="n">${f.workType[w] || 0}</span></button>`).join('');
+    $('qfFit').hidden = !f.withFit && !qf.minFit;
+    for (const id of ['qfSite', 'qfFit', 'qfSalary', 'qfSince']) $(id).classList.toggle('on', Boolean($(id).value));
+    const where = queueStatus ? `in ${STATUS_LABEL[queueStatus]}` : 'in the whole queue';
+    $('qfCount').innerHTML = filtersOn()
+      ? `<b>${matched}</b> of ${plural(total, 'job')} ${esc(where)} match`
+      : `${plural(total, 'job')} ${esc(where)}`;
+    $('qfClear').hidden = !filtersOn();
+  }
+
+  let qfTimer;
+  let loadSeq = 0;
+  const reload = (delay = 0) => {
+    clearTimeout(qfTimer);
+    qfTimer = setTimeout(() => { updateCsvLink(); loadMatches().catch((err) => flash(err.message, true)); }, delay);
+  };
+  $('qfText').addEventListener('input', () => { qf.q = $('qfText').value; reload(250); });
+  $('qfText').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && $('qfText').value) { e.preventDefault(); $('qfText').value = ''; qf.q = ''; reload(); }
+  });
+  $('queueFilters').addEventListener('submit', (e) => { e.preventDefault(); qf.q = $('qfText').value; reload(); });
+  for (const [id, key] of [['qfSite', 'platform'], ['qfFit', 'minFit'], ['qfSalary', 'salary'], ['qfSince', 'since'], ['qfSort', 'sort']]) {
+    $(id).addEventListener('change', () => { qf[key] = $(id).value; reload(); });
+  }
+  $('qfWork').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-w]');
+    if (!b) return;
+    const w = b.dataset.w;
+    qf.work = qf.work.includes(w) ? qf.work.filter((x) => x !== w) : [...qf.work, w];
+    reload();
+  });
+  function clearFilters() {
+    Object.assign(qf, { q: '', platform: '', work: [], minFit: '', salary: '', since: '' });
+    for (const id of ['qfText', 'qfFit', 'qfSalary', 'qfSince']) $(id).value = '';
+    reload();
+  }
+  $('qfClear').onclick = clearFilters;
+  // "/" jumps to the search box (when not typing somewhere else)
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey || $('view-queue').hidden || $('queueFilters').hidden) return;
+    if (e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+    e.preventDefault();
+    $('qfText').focus();
+  });
+
   let matchesById = {};
   async function loadMatches() {
-    const q = queueStatus ? `?status=${queueStatus}` : '';
-    const { matches } = await api(`/api/profiles/${encodeURIComponent(queueProfile.id)}/matches${q}`);
+    const seq = ++loadSeq;
+    const ps = queueParams();
+    const data = await api(`/api/profiles/${encodeURIComponent(queueProfile.id)}/matches${String(ps) ? `?${ps}` : ''}`);
+    if (seq !== loadSeq) return; // a newer search started meanwhile
+    const { matches, facets: f, matched, total } = data;
+    setHighlight();
+    renderFacets(f, matched, total);
     matchesById = Object.fromEntries(matches.map((m) => [m.id, m]));
     if (!matches.length) {
-      const msg = {
-        new: '<strong>Nothing new to review</strong>Click "Search now" for a deep search, or turn on autopilot in the profile.',
-        saved: '<strong>No saved jobs</strong>Jobs you open from "New" move here until you mark them applied.',
-        applied: '<strong>No applications yet</strong>After applying on the job site, click "Mark applied".',
-      }[queueStatus] || '<strong>Nothing here</strong>';
+      const msg = total && filtersOn()
+        ? `<strong>No jobs match these filters</strong>${plural(total, 'job')} in this stage. Try fewer words or another filter.<br><button type="button" class="btn" data-act="clear-filters">Clear filters</button>`
+        : {
+          new: '<strong>Nothing new to review</strong>Click "Search now" for a deep search, or turn on autopilot in the profile.',
+          saved: '<strong>No saved jobs</strong>Jobs you open from "New" move here until you mark them applied.',
+          applied: '<strong>No applications yet</strong>After applying on the job site, click "Mark applied".',
+        }[queueStatus] || '<strong>Nothing here</strong>';
       $('queueList').innerHTML = `<div class="empty">${msg}</div>`;
       return;
     }
+    const more = matched > matches.length ? `<p class="meta spaced">Showing the first ${matches.length} of ${matched}. Narrow the search to see the rest.</p>` : '';
     $('queueList').innerHTML = matches.map((m) => {
       const j = m.job;
       const sal = j.salaryMin || j.salaryMax ? `${k(j.salaryMin)}${j.salaryMax && j.salaryMax !== j.salaryMin ? `–${k(j.salaryMax)}` : ''}` : '';
       return `<article class="job" data-id="${esc(m.id)}">
         <div>
-          <h3>${j.fit != null ? `<span class="fit ${j.fit >= 70 ? 'hi' : j.fit >= 40 ? 'mid' : 'lo'}" title="Share of the skills this job asks for that the profile has">${j.fit}% fit</span>` : ''}<a href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer" data-act="open">${esc(j.title)}</a></h3>
-          <div class="meta">${esc(j.company || '')}${j.location ? ` · ${esc(j.location)}` : ''} · ${esc(PLATFORM[j.platform] || j.platform || j.source)} · found ${esc(day(m.createdAt))}</div>
+          <h3>${j.fit != null ? `<span class="fit ${j.fit >= 70 ? 'hi' : j.fit >= 40 ? 'mid' : 'lo'}" title="Share of the skills this job asks for that the profile has">${j.fit}% fit</span>` : ''}<a href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer" data-act="open">${hl(j.title)}</a></h3>
+          <div class="meta">${hl(j.company || '')}${j.location ? ` · ${hl(j.location)}` : ''} · ${esc(PLATFORM[j.platform] || j.platform || j.source)} · found ${esc(day(m.createdAt))}</div>
         </div>
         <div class="right">
           <div class="salary-tag ${sal ? '' : 'none'}">${sal || 'Salary not listed'}</div>
@@ -397,7 +494,7 @@
         <div class="tags">
           <span class="pill ${esc(j.workType)}">${esc(j.workType)}</span>
           ${m.foundBy === 'gmail' ? `<span class="pill alert" title="From a job-alert email in your Gmail">${esc(PLATFORM[j.platform] || j.platform)} alert</span>` : ''}
-          ${(j.matchedSkills || j.matched || []).map((s) => `<span class="pill stack">${esc(s)}</span>`).join('')}
+          ${(j.matchedSkills || j.matched || []).map((s) => `<span class="pill stack">${hl(s)}</span>`).join('')}
           ${j.missingSkills?.length ? `<span class="muted">lacks ${esc(j.missingSkills.join(', '))}</span>` : ''}
         </div>
         <div class="tags actions-row">
@@ -411,7 +508,7 @@
         </div>
         <div class="packet" hidden></div>
       </article>`;
-    }).join('');
+    }).join('') + more;
   }
 
   async function setStatus(id, status) {
@@ -456,6 +553,7 @@
   $('queueList').addEventListener('click', (e) => {
     const b = e.target.closest('[data-copy]');
     if (b) copy(b.dataset.copy);
+    if (e.target.closest('[data-act="clear-filters"]')) clearFilters();
   });
   $('queueList').addEventListener('change', async (e) => {
     if (e.target.dataset.act !== 'status') return;

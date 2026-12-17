@@ -34,6 +34,8 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
 - `src/store.js` — JSON-file collections (users, profiles, matches) in `DATA_DIR`, 0600, atomic writes
 - `src/auth.js` — scrypt passwords, HMAC-signed session cookie (no session store), hashed API tokens, login throttling, `ensureAdmin` (ADMIN_EMAIL/ADMIN_PASSWORD)
 - `src/api.js` — auth, profile, queue (`matches`) and admin routes; `src/profiles.js` — validation, profile→search options, cover letter/packet
+- `src/queue-filter.js` — Review & apply search/filter/sort (q with "phrases" and -exclude, platform, work, minFit,
+  salary, since, sort) for `GET /api/profiles/:id/matches[.csv]` (+ `facets`, `matched`, `total`); UI toolbar in dashboard.js
 - `src/autopilot.js` — scheduler: runs due profiles, queues new matches (deduped); NEVER submits applications
 - `src/resume-text.js` — PDF (objects, ObjStm, Flate/ASCII85, ToUnicode CMaps) / DOCX (mini zip) / txt → text; all inflates capped
 - `src/skills.js` + `src/skills-data.js` — skills catalog, `readResume`, `jobFit` (title 3 / tags 2 / description 1;

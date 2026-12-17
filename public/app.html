@@ -201,6 +201,38 @@
     </div>
     <div class="meta spaced" id="queueInfo"></div>
     <div id="queueTabs"></div>
+    <form class="queue-filters" id="queueFilters" role="search" autocomplete="off" hidden>
+      <div class="qf-search">
+        <span class="qf-icon" aria-hidden="true">⌕</span>
+        <input type="search" id="qfText" aria-label="Search the jobs in this stage"
+          placeholder="Search title, company, location, skill…   &quot;exact phrase&quot;  -exclude">
+        <kbd class="qf-key" title="Press / to search">/</kbd>
+      </div>
+      <div class="qf-row">
+        <select id="qfSite" aria-label="Job site"><option value="">All job sites</option></select>
+        <div class="qf-work" id="qfWork" role="group" aria-label="Work type"></div>
+        <select id="qfFit" aria-label="Resume fit">
+          <option value="">Any fit</option><option value="40">40%+ fit</option><option value="60">60%+ fit</option><option value="80">80%+ fit</option>
+        </select>
+        <select id="qfSalary" aria-label="Salary">
+          <option value="">Any salary</option><option value="listed">Salary listed</option>
+          <option value="80000">$80k+</option><option value="100000">$100k+</option><option value="120000">$120k+</option>
+          <option value="150000">$150k+</option><option value="200000">$200k+</option>
+        </select>
+        <select id="qfSince" aria-label="Found">
+          <option value="">Found any time</option><option value="1">Found today</option><option value="3">Last 3 days</option>
+          <option value="7">Last 7 days</option><option value="30">Last 30 days</option>
+        </select>
+        <label class="qf-sort">Sort
+          <select id="qfSort">
+            <option value="best">Best match</option><option value="found">Recently found</option><option value="posted">Recently posted</option>
+            <option value="fit">Best fit</option><option value="salary">Highest salary</option><option value="company">Company A–Z</option>
+          </select>
+        </label>
+      </div>
+      <div class="qf-status"><span id="qfCount" class="meta" aria-live="polite"></span>
+        <button type="button" class="btn ghost small" id="qfClear" hidden>Clear filters</button></div>
+    </form>
     <div id="queueList"></div>
   </section>
 

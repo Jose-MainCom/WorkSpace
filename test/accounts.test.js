@@ -170,6 +170,23 @@ test('apply queue exports as CSV, following the chosen stage', async () => {
   assert.equal((await anon.get(`/api/profiles/${profileId}/matches.csv`)).status, 401);
 });
 
+test('apply queue search and filters (list and CSV agree)', async () => {
+  const all = (await alice.get(`/api/profiles/${profileId}/matches`)).json;
+  assert.equal(all.total, all.matches.length);
+  assert.ok(all.facets.platform && all.facets.workType);
+  const one = all.matches[0].job;
+  const word = one.company.split(' ')[0];
+  const r = await alice.get(`/api/profiles/${profileId}/matches?q=${encodeURIComponent(word)}&sort=company`);
+  assert.ok(r.json.matched >= 1 && r.json.matched < all.total, `${word}: ${r.json.matched} of ${all.total}`);
+  assert.ok(r.json.matches.every((m) => JSON.stringify(m.job).toLowerCase().includes(word.toLowerCase())));
+  assert.equal(r.json.total, all.total, 'total = the whole stage');
+  const csv = await alice.get(`/api/profiles/${profileId}/matches.csv?q=${encodeURIComponent(word)}`);
+  assert.equal(csv.body.replace(/^\uFEFF/, '').trim().split('\r\n').length - 1, r.json.matched, 'CSV = the filtered list');
+  assert.match(csv.headers['content-disposition'], /-all-filtered-/);
+  const none = await alice.get(`/api/profiles/${profileId}/matches?q=nothing-like-this-anywhere`);
+  assert.deepEqual([none.json.matched, none.json.matches.length, none.json.total], [0, 0, all.total]);
+});
+
 test('CSV cells cannot run as spreadsheet formulas', async () => {
   const { csvCell, matchesToCsv } = await import('../src/output.js');
   assert.equal(csvCell('=HYPERLINK("http://x","y")'), `"'=HYPERLINK(""http://x"",""y"")"`);

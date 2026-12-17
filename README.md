@@ -148,8 +148,8 @@ In the page: add your stack (type + Enter, or click a suggestion), pick work typ
 | `POST /api/auth/register`, `/login`, `/logout` | Accounts (see "Accounts" above) |
 | `GET/POST /api/profiles`, `GET/PUT/DELETE /api/profiles/<id>` | Profiles |
 | `POST /api/profiles/<id>/run` | Run a profile's search now |
-| `GET /api/profiles/<id>/matches?status=new` | Its apply queue |
-| `GET /api/profiles/<id>/matches.csv?status=new` | The same queue as a CSV download (status may be a list, e.g. `applied,interview`; none = everything) |
+| `GET /api/profiles/<id>/matches?status=new` | Its apply queue. Search and filters: `q` (all words; `"exact phrase"`, `-exclude`), `platform` (indeed,ziprecruiter…), `work` (remote,hybrid,onsite), `minFit`, `salary` (`listed` or a yearly minimum), `since` (days), `sort` (best, found, posted, fit, salary, company). Returns `matched`, `total` and `facets` |
+| `GET /api/profiles/<id>/matches.csv?status=new` | The same queue as a CSV download, with the same filters (status may be a list, e.g. `applied,interview`; none = everything) |
 | `PATCH /api/matches/<id>` `{"status":"applied"}` | Update a queued job |
 | `GET /api/admin/users`, `PATCH /api/admin/users/<id>` | Approve / reject / suspend (admin) |
 | `POST /api/resume/parse` `{"filename":"cv.pdf","data":"<base64>"}` or `{"text":"..."}` | Skills, years, level, contact details and text of a resume (not stored) |

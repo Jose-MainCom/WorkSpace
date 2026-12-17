@@ -10,7 +10,8 @@
 //   POST   /api/profiles                            -> create
 //   GET|PUT|DELETE /api/profiles/:id
 //   POST   /api/profiles/:id/run                    -> run its search now
-//   GET    /api/profiles/:id/matches?status=new     -> its apply queue
+//   GET    /api/profiles/:id/matches?status=new     -> its apply queue (+ q, platform, work, minFit, salary, since, sort:
+//                                                      see queue-filter.js; facets = what the filter menus offer)
 //   GET    /api/profiles/:id/matches.csv?status=new -> the same as a CSV download (status may be a list; none = all)
 //   PATCH  /api/matches/:id   {status, note?}       -> applied / skipped / interview …
 //   GET    /api/admin/users?status=pending          -> admin only
@@ -44,6 +45,7 @@ import { gmailView, setGmailProfile, syncGmail, disconnectGmail, GmailError } fr
 import { matchesToCsv } from './output.js';
 import { setupWarnings } from './platform.js';
 import { keysView, saveKeys, testKey, refreshQuotas } from './user-keys.js';
+import { filterMatches, sortMatches, facets, hasFilters } from './queue-filter.js';
 
 export async function readJson(req, max = 64_000) {
   const body = await new Promise((resolve, reject) => {
@@ -223,13 +225,14 @@ export async function handleApi(req, res, url, ctx) {
         const csv = seg[3] === 'matches.csv';
         const status = url.searchParams.get('status');
         const limit = Math.min(Number(url.searchParams.get('limit')) || (csv ? 5000 : 200), csv ? 5000 : 1000);
-        let list = matches.filter((x) => x.profileId === p.id && (!status || status.split(',').includes(x.status)));
-        // Newest run first; within a run, the search's best-first order.
-        list = list.sort((a, b) => (b.runAt || b.createdAt).localeCompare(a.runAt || a.createdAt) || (a.rank ?? 0) - (b.rank ?? 0))
-          .slice(0, limit);
+        const params = Object.fromEntries(url.searchParams);
+        const stage = matches.filter((x) => x.profileId === p.id && (!status || status.split(',').includes(x.status)));
+        // Filters and sort (default: newest run first; within a run, the search's best-first order).
+        const filtered = sortMatches(filterMatches(stage, params), params.sort);
+        const list = filtered.slice(0, limit);
         if (csv) {
           const slug = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
-          const name = ['jobs', slug(p.label) || 'profile', status ? slug(status) : 'all', new Date().toISOString().slice(0, 10)].join('-');
+          const name = ['jobs', slug(p.label) || 'profile', status ? slug(status) : 'all', ...(hasFilters(params) ? ['filtered'] : []), new Date().toISOString().slice(0, 10)].join('-');
           res.writeHead(200, {
             'Content-Type': 'text/csv; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store',
             'Content-Disposition': `attachment; filename="${name}.csv"`,
@@ -237,7 +240,10 @@ export async function handleApi(req, res, url, ctx) {
           res.end(matchesToCsv(list));
           return true;
         }
-        return json(res, 200, { profile: { id: p.id, label: p.label }, count: list.length, matches: list }), true;
+        return json(res, 200, {
+          profile: { id: p.id, label: p.label }, count: list.length, matched: filtered.length, total: stage.length,
+          facets: facets(stage), matches: list,
+        }), true;
       }
     }
 
