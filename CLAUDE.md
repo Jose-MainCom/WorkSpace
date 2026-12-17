@@ -13,7 +13,7 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   Vercel doesn't take it for the server)
 
 ## Layout
-- `api/[...route].js` + `vercel.json` — Vercel: pages from `public/`, all `/api/*` into `server.js` `handleRequest`;
+- `api/index.js` + `vercel.json` — Vercel: pages from `public/`, all `/api/*` into `server.js` `handleRequest`;
   daily cron -> `/api/cron` (Bearer CRON_SECRET: `tick` with a deadline + `gmailPass`)
 - `src/redis.js` — Upstash REST (fetch); `src/store.js` uses it when KV_REST_API_URL is set: hash per collection +
   `:rev` counter, `syncDb()` at request start, `persistDb()` before `res.end`; session secret shared in Redis.

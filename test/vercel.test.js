@@ -1,4 +1,4 @@
-// Vercel: the api/[...route].js function, data kept in (fake) Upstash Redis across instances, /api/cron.
+// Vercel: the api/index.js function, data kept in (fake) Upstash Redis across instances, /api/cron.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -63,7 +63,7 @@ before(async () => {
   });
   // Only the fake Redis may be reached; job APIs are not needed here.
   globalThis.fetch = (url, init) => (String(url).startsWith(redisUrl) ? realFetch(url, init) : Promise.resolve(new Response('offline', { status: 503 })));
-  vercelHandler = (await import('../api/[...route].js')).default;
+  vercelHandler = (await import('../api/index.js')).default;
   app = http.createServer((req, res) => { vercelHandler(req, res); });
   await new Promise((r) => app.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${app.address().port}`;
@@ -83,12 +83,18 @@ async function newInstance() {
   resetSecret();
 }
 
-test('Vercel function: health, and the catch-all parameter is dropped', async () => {
+test('Vercel function: health, nested API paths, and vercel.json sends every /api path to it', async () => {
   const c = client(base);
-  const h = await c.get('/api/health?route=health');
+  const h = await c.get('/api/health');
   assert.equal(h.status, 200);
   assert.deepEqual(h.json, { ok: true, storage: 'redis' });
-  assert.equal((await c.get('/api/regions?...route=regions')).json.us, 'United States');
+  assert.equal((await c.get('/api/regions')).json.us, 'United States');
+  assert.equal((await c.post('/api/auth/login', { email: 'nobody@example.com', password: 'wrong-password-1' })).status, 401, 'nested path reaches the handler');
+  const { readFileSync } = await import('node:fs');
+  const v = JSON.parse(readFileSync(new URL('../vercel.json', import.meta.url)));
+  assert.deepEqual(v.rewrites, [{ source: '/api/(.*)', destination: '/api/index' }]);
+  assert.ok(v.functions['api/index.js'], 'function settings point at the real file');
+  assert.equal(v.outputDirectory, 'public');
 });
 
 test('data and logins survive a new instance; the admin is created once', async () => {

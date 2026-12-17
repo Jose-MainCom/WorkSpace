@@ -316,7 +316,7 @@ async function cronRoute(req, res) {
 }
 
 /**
- * Every request goes through here (the http server below, and api/[...route].js on Vercel).
+ * Every request goes through here (the http server below, and api/index.js on Vercel).
  * With Redis it first loads what other requests changed, and saves this request's changes before the
  * response is sent.
  */

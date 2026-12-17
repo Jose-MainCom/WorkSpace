@@ -342,7 +342,7 @@ Fetched lists are cached in memory for `CACHE_MINUTES` (default 30), so repeat s
 
 Vercel runs code only while a request is open and deletes files, so the app adapts:
 
-- **Pages** come from `public/`; every `/api/...` request goes to one function, `api/[...route].js`
+- **Pages** come from `public/`; every `/api/...` request goes to one function, `api/index.js`
   (`vercel.json`), which uses the same code as `npm start`.
 - **Data** (accounts, profiles, apply queues) is kept in **Upstash Redis**, reached over its REST API
   (no packages). Without it the app still runs but **forgets everything** when Vercel recycles the
