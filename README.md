@@ -338,6 +338,31 @@ Remote-only sources are skipped automatically when you only ask for hybrid/onsit
 
 Fetched lists are cached in memory for `CACHE_MINUTES` (default 30), so repeat searches are instant and the job boards aren't hammered.
 
+## Deploy on Vercel
+
+Vercel runs code only while a request is open and deletes files, so the app adapts:
+
+- **Pages** come from `public/`; every `/api/...` request goes to one function, `api/[...route].js`
+  (`vercel.json`), which uses the same code as `npm start`.
+- **Data** (accounts, profiles, apply queues) is kept in **Upstash Redis**, reached over its REST API
+  (no packages). Without it the app still runs but **forgets everything** when Vercel recycles the
+  function; the Overview and Admin pages then show what to set up.
+- **Autopilot** has no always-on server: `/api/cron` runs the due profiles. `vercel.json` calls it once a
+  day (the most the free Hobby plan allows). For more, point a free outside cron service (e.g.
+  cron-job.org) at `https://<your-app>/api/cron` every 15–60 minutes with the header
+  `Authorization: Bearer <CRON_SECRET>`.
+- The job-site DB keeps the starter list; boards found while searching are kept only until the function is
+  recycled. Searches wait at most about 50 s (the function's 60-second limit).
+
+Steps:
+
+1. Vercel → your project → **Storage** → **Upstash for Redis** (free) → connect it to the project.
+   This adds `KV_REST_API_URL` and `KV_REST_API_TOKEN`.
+2. **Settings → Environment Variables**: `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `CRON_SECRET` (any long random
+   text), and any search keys (`SERPER_API_KEY`, `JSEARCH_API_KEY` …). Google sign-in stays off while
+   `GOOGLE_CLIENT_ID` is not set.
+3. **Redeploy** (Deployments → … → Redeploy), open the site and log in with the admin email.
+
 ## Deploy on a VPS
 
 **Docker**

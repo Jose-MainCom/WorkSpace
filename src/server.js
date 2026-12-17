@@ -7,7 +7,9 @@
 //   GET /api/sites                            -> the job-site DB (company boards) with stats
 //   POST /api/sites {"url": "..."}            -> add a board by link, or {"company": "Acme"} to look it up
 //   DELETE /api/sites?id=greenhouse:acme      -> remove a board
-//   GET /api/health
+//   GET /api/health                           -> { ok, storage: files | redis | temporary }
+//   GET /api/cron   (Authorization: Bearer $CRON_SECRET) -> run due autopilot profiles and Gmail imports
+//       (for hosts without an always-on server, such as Vercel; see vercel.json)
 // Accounts, profiles, apply queue and admin: see src/api.js. Everything except health, regions and
 // login/register needs an approved account (session cookie, or "Authorization: Bearer <API token>").
 
@@ -23,10 +25,13 @@ import { ALL_SOURCES, REMOTE_ONLY } from './sources/index.js';
 import { getStore, parseSiteRef, siteId } from './sites.js';
 import { checkBoard, guessCompany, warmBoards } from './sources/boards.js';
 import { handleApi } from './api.js';
-import { startGmailSync } from './gmail.js';
+import { startGmailSync, gmailPass } from './gmail.js';
 import { googleConfigured } from './google.js';
-import { parseCookies, readSession, userFromToken, ensureAdmin, COOKIE } from './auth.js';
-import { startAutopilot } from './autopilot.js';
+import { parseCookies, readSession, userFromToken, ensureAdmin, useSharedSecret, COOKIE } from './auth.js';
+import { startAutopilot, tick, dueProfiles } from './autopilot.js';
+import { syncDb, persistDb, storageMode } from './store.js';
+import { redisConfigured } from './redis.js';
+import { setupWarnings } from './platform.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -225,7 +230,8 @@ async function handle(req, res) {
   const url = new URL(req.url, 'http://localhost');
   const ip = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
 
-  if (url.pathname === '/api/health') return send(res, 200, { ok: true });
+  if (url.pathname === '/api/health') return send(res, 200, { ok: true, storage: storageMode() });
+  if (url.pathname === '/api/cron') return cronRoute(req, res);
 
   if (!authorized(req)) {
     return send(res, 401, 'Authentication required', { 'WWW-Authenticate': 'Basic realm="job-collector"' });
@@ -290,15 +296,57 @@ async function handle(req, res) {
   return send(res, 404, { error: 'Unknown endpoint' });
 }
 
+// ------------------------------------------------------------ cron (hosts without an always-on server)
+// Vercel Cron sends "Authorization: Bearer $CRON_SECRET". Each call runs the due autopilot profiles that
+// fit in CRON_SECONDS (default 50; keep it under the function's maxDuration), then due Gmail imports.
+// Profiles that didn't fit stay due for the next call.
+async function cronRoute(req, res) {
+  const want = process.env.CRON_SECRET || '';
+  if (!want) return send(res, 404, { error: 'Set CRON_SECRET to use /api/cron.' });
+  const got = Buffer.from(req.headers.authorization || '');
+  const exp = Buffer.from(`Bearer ${want}`);
+  if (got.length !== exp.length || !timingSafeEqual(got, exp)) return send(res, 401, { error: 'Wrong cron secret.' });
+  const start = Date.now();
+  const budget = Math.max(Number(process.env.CRON_SECONDS) || 50, 15) * 1000;
+  const waitMs = Math.min(25_000, budget - 10_000); // one profile's search
+  // start a profile only while there's time left to finish it
+  const profiles = await tick({ cache, waitMs, deadline: start + budget - waitMs - 5000 });
+  const gmail = await gmailPass({ deadline: start + budget - 15_000 });
+  return send(res, 200, { ok: true, profiles, gmail, stillDue: dueProfiles().length, ms: Date.now() - start });
+}
+
+/**
+ * Every request goes through here (the http server below, and api/[...route].js on Vercel).
+ * With Redis it first loads what other requests changed, and saves this request's changes before the
+ * response is sent.
+ */
+let adminChecked = false;
+export async function handleRequest(req, res) {
+  try {
+    if (redisConfigured()) {
+      const { secret } = await syncDb();
+      useSharedSecret(secret);
+      const end = res.end.bind(res);
+      res.end = (...args) => {
+        persistDb().catch((e) => console.error(`Could not save to Redis: ${e.message}`)).finally(() => end(...args));
+        return res;
+      };
+    }
+    if (!adminChecked) {
+      adminChecked = true;
+      const admin = ensureAdmin(); // from ADMIN_EMAIL / ADMIN_PASSWORD, once the data is loaded
+      if (admin) console.log(`Admin account: ${admin.email}`);
+    }
+    await handle(req, res);
+  } catch (e) {
+    console.error(e);
+    if (!res.headersSent) send(res, 500, { error: /Redis/.test(e.message) ? 'Storage is not reachable right now.' : 'Server error' });
+  }
+}
+
 export function createServer() {
-  const admin = ensureAdmin(); // from ADMIN_EMAIL / ADMIN_PASSWORD
-  if (admin) console.log(`Admin account: ${admin.email}`);
-  return http.createServer((req, res) => {
-    handle(req, res).catch((e) => {
-      console.error(e);
-      if (!res.headersSent) send(res, 500, { error: 'Server error' });
-    });
-  });
+  if (!redisConfigured()) { adminChecked = true; const admin = ensureAdmin(); if (admin) console.log(`Admin account: ${admin.email}`); }
+  return http.createServer((req, res) => { handleRequest(req, res); });
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
@@ -321,6 +369,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
       console.log('Autopilot is on: profiles with autopilot enabled are searched on their schedule.');
       startGmailSync();
     }
+    console.log(`Storage: ${storageMode()}`);
+    for (const w of setupWarnings()) console.warn(`Setup: ${w}`);
     if (googleConfigured()) console.log(`Google sign-in and Gmail import: on (redirect URI ${process.env.PUBLIC_URL ? `${process.env.PUBLIC_URL.replace(/\/+$/, '')}/api/auth/google/callback` : 'http(s)://<this host>/api/auth/google/callback'})`);
   });
 }

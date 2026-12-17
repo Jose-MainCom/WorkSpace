@@ -9,9 +9,15 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   (real env vars win; tests never load it)
 - `npm run demo` — same service with fake job data (no internet needed)
 - `npm test` — node:test suite (`test/*.test.js`)
-- `npm run cli -- --stack "react,node" --work remote` — CLI version
+- `npm run cli -- --stack "react,node" --work remote` — CLI version (`src/cli.js`; was src/index.js, renamed so
+  Vercel doesn't take it for the server)
 
 ## Layout
+- `api/[...route].js` + `vercel.json` — Vercel: pages from `public/`, all `/api/*` into `server.js` `handleRequest`;
+  daily cron -> `/api/cron` (Bearer CRON_SECRET: `tick` with a deadline + `gmailPass`)
+- `src/redis.js` — Upstash REST (fetch); `src/store.js` uses it when KV_REST_API_URL is set: hash per collection +
+  `:rev` counter, `syncDb()` at request start, `persistDb()` before `res.end`; session secret shared in Redis.
+  `src/platform.js` `setupWarnings()` -> admin overview `setup` (shown on Overview/Admin)
 - `src/server.js` — http server: `/api/search`, `/api/search.csv`, `/api/sources`, `/api/health`; TTL cache, per-IP rate limit, optional basic auth (env `AUTH_USER`/`AUTH_PASS`)
 - `src/collect.js` — `fetchAllDetailed` (parallel fetch, per-source errors, cache) and `filterJobs` (pure)
 - `src/options.js` — validates input for both API and CLI (`UserError` → HTTP 400)
@@ -90,7 +96,9 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
 - Google (2026-12-17): the user asked for Gmail job-alert import + Google sign-in instead of the service logging in to job
   sites (never do that: ToS + keeping passwords). Google project stays in Testing: test users (≤100), Gmail access
   ends after 7 days -> "Reconnect Gmail". gmail.readonly is restricted: publishing needs verification + assessment.
-- Deployment target: the user's own VPS (Docker or systemd + nginx; see `deploy/`).
+- Deployment target: the user's own VPS (Docker or systemd + nginx; see `deploy/`). The user also deployed the GitHub
+  repo to Vercel (2026-12-17; it first ran the CLI): supported via `api/` + Redis + cron, NOT tested on Vercel itself yet.
+  Google sign-in not wanted for now (leave GOOGLE_CLIENT_ID unset).
 
 ## Conventions
 - Never scrape HTML job sites (LinkedIn, Indeed, ZipRecruiter); only public JSON APIs.

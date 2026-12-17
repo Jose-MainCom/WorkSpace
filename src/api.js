@@ -29,7 +29,7 @@ import {
   AuthError, register, login, createSession, sessionCookie, publicUser, changePassword,
   createApiToken, logoutEverywhere, setStatus,
 } from './auth.js';
-import { getDb } from './store.js';
+import { getDb, storageMode } from './store.js';
 import { UserError } from './options.js';
 import { validateProfile, profilesFor, canAccess, MAX_PROFILES } from './profiles.js';
 import { runProfile, MATCH_STATUSES } from './autopilot.js';
@@ -38,6 +38,7 @@ import { readResume } from './skills.js';
 import { handleGoogle, googleConfigured } from './google.js';
 import { gmailView, setGmailProfile, syncGmail, disconnectGmail, GmailError } from './gmail.js';
 import { matchesToCsv } from './output.js';
+import { setupWarnings } from './platform.js';
 
 export async function readJson(req, max = 64_000) {
   const body = await new Promise((resolve, reject) => {
@@ -266,6 +267,8 @@ export async function handleApi(req, res, url, ctx) {
           users: { total: all.length, pending: all.filter((u) => u.status === 'pending').length, approved: all.filter((u) => u.status === 'approved').length },
           profiles: { total: profiles.all().length, autopilot: profiles.filter((p) => p.auto?.enabled).length },
           matches: MATCH_STATUSES.reduce((o, s) => ({ ...o, [s]: matches.filter((x) => x.status === s).length }), {}),
+          storage: storageMode(),
+          setup: setupWarnings(),
         }), true;
       }
     }

@@ -398,3 +398,5 @@ a.kpi:hover { border-color: var(--accent-line); }
   .flow-step { border-right: 0; border-bottom: 1px solid var(--line); }
   .actions-row select { margin-left: 0; }
 }
+
+.setup-notes .note { margin: 0 0 12px; }

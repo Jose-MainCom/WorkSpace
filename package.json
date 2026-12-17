@@ -4,12 +4,12 @@
   "description": "Web service that collects job links for your tech stack, filtered by work type and salary.",
   "type": "module",
   "bin": {
-    "job-collector": "src/index.js"
+    "job-collector": "src/cli.js"
   },
   "scripts": {
     "start": "node --import ./src/load-env.js src/server.js",
     "demo": "node dev/demo-server.js",
-    "cli": "node --import ./src/load-env.js src/index.js",
+    "cli": "node --import ./src/load-env.js src/cli.js",
     "test": "node --test test/*.test.js",
     "sites": "node --import ./src/load-env.js src/sites-cli.js",
     "users": "node --import ./src/load-env.js src/users-cli.js"

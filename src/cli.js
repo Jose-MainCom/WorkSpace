@@ -15,9 +15,9 @@ const HELP = `
 job-collector — collect job links that match your tech stack
 
 Usage:
-  node src/index.js --stack "react,node,typescript" [options]
-  node src/index.js --resume my-cv.pdf [options]   (skills and years from your resume, jobs ranked by fit)
-  node src/index.js                      (asks you interactively)
+  node src/cli.js --stack "react,node,typescript" [options]
+  node src/cli.js --resume my-cv.pdf [options]   (skills and years from your resume, jobs ranked by fit)
+  node src/cli.js                      (asks you interactively)
 
 Options:
   -s, --stack <list>        Comma-separated stack, e.g. "react,node,postgres"   (required, unless --resume)

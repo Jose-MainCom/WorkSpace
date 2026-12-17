@@ -88,8 +88,16 @@
   const autoDepth = (a) => a?.depth || (a?.wide ? 'wide' : 'standard');
   const autoText = (p) => (p.auto?.enabled ? `Every ${p.auto.everyHours} h${DEPTH_NAME[autoDepth(p.auto)] || ''}` : 'Off');
 
+  // Deployment setup still missing (e.g. Vercel without Redis): admins only.
+  function showSetup(setup = []) {
+    document.querySelectorAll('[data-setup]').forEach((el) => {
+      el.innerHTML = setup.map((w) => `<p class="note"><b>Setup:</b> ${esc(w)}</p>`).join('');
+    });
+  }
+
   // ---------------------------------------------------------------- overview
   async function showOverview() {
+    if (me.role === 'admin') api('/api/admin/overview').then((o) => showSetup(o.setup)).catch(() => {});
     header('Overview', `Welcome back, ${me.name.split(' ')[0]}. Here is where every profile stands.`, [['Workspace']],
       '<a class="btn" href="/">Find jobs</a><a class="primary" href="#edit/new">+ New profile</a>');
     const { profiles } = await api('/api/profiles');
@@ -647,6 +655,7 @@
   async function showAdmin() {
     header('Admin', 'Approve accounts and see how the service is used', [['Settings'], ['Admin']]);
     const o = await api('/api/admin/overview');
+    showSetup(o.setup);
     const tile = (label, value, foot, cls = '') => `<div class="kpi ${cls}"><div class="k-label">${label}</div><div class="k-value">${value}</div><div class="k-foot">${foot}</div></div>`;
     $('adminOverview').innerHTML = [
       tile('Waiting for approval', o.users.pending, `${plural(o.users.total, 'account')} in all`, o.users.pending ? 'accent' : ''),

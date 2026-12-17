@@ -126,13 +126,17 @@ export function dueProfiles(now = Date.now()) {
 }
 
 let ticking = false;
-/** One scheduler pass: run every due profile, one after another. */
-export async function tick(opts = {}) {
+/**
+ * One scheduler pass: run every due profile, one after another. With `deadline` (ms timestamp) it starts
+ * no new profile after that time; the rest stay due for the next pass (Vercel Cron has a time limit).
+ */
+export async function tick({ deadline = Infinity, ...opts } = {}) {
   if (ticking) return 0;
   ticking = true;
   let n = 0;
   try {
     for (const p of dueProfiles()) {
+      if (Date.now() >= deadline) break;
       try {
         const r = await runProfile(p.id, { ...opts, reason: 'schedule' });
         if (!r.busy) n++;

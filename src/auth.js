@@ -16,11 +16,13 @@ export const COOKIE = 'jc_session';
 
 // ---------------------------------------------------------------- secret for signing sessions
 let secret = null;
+let secretFromFile = false;
 function getSecret() {
   if (secret) return secret;
   if (process.env.SESSION_SECRET) return (secret = process.env.SESSION_SECRET);
   // No secret configured: make one and keep it in DATA_DIR so sessions survive restarts.
   const file = path.join(dataDir(), 'session-secret');
+  secretFromFile = true;
   try {
     secret = readFileSync(file, 'utf8').trim();
   } catch {
@@ -30,7 +32,13 @@ function getSecret() {
   }
   return secret;
 }
-export function resetSecret() { secret = null; }
+export function resetSecret() { secret = null; secretFromFile = false; }
+/** The secret shared through Redis (store.js syncDb); SESSION_SECRET still wins when set. */
+export function useSharedSecret(s) {
+  if (s && !process.env.SESSION_SECRET) { secret = s; secretFromFile = false; }
+}
+/** Where the secret comes from: "env", "shared" (Redis) or "file". */
+export const secretSource = () => (process.env.SESSION_SECRET ? 'env' : secret && !secretFromFile ? 'shared' : 'file');
 
 // ---------------------------------------------------------------- passwords
 export function hashPassword(pw) {

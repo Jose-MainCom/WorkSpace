@@ -356,25 +356,31 @@ export function dueGmailUsers(now = Date.now()) {
     && !(u.gmail.lastSync?.error && now - Date.parse(u.gmail.lastSync.at) < 3600_000)); // failed: retry after an hour
 }
 
+let gmailBusy = false;
+/** One pass: import every due user's alerts (stops starting new ones after `deadline`). Returns how many ran. */
+export async function gmailPass({ deadline = Infinity } = {}) {
+  if (gmailBusy || !process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) return 0;
+  gmailBusy = true;
+  let n = 0;
+  try {
+    for (const u of dueGmailUsers()) {
+      if (Date.now() >= deadline) break;
+      try {
+        const r = await syncGmail(u.id, { reason: 'schedule' });
+        if (!r.busy) { n++; console.log(`[gmail] ${u.email}: ${r.alerts} alert emails, ${r.jobs} jobs, ${r.added} new`); }
+      } catch (e) {
+        console.error(`[gmail] ${u.email}: ${e.message}`);
+      }
+    }
+  } finally {
+    gmailBusy = false;
+  }
+  return n;
+}
+
 /** Import due users' alerts every few minutes (each user every GMAIL_SYNC_HOURS). Returns a stop function. */
 export function startGmailSync({ everyMs = 10 * 60_000 } = {}) {
-  let busy = false;
-  const pass = async () => {
-    if (busy || !process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) return;
-    busy = true;
-    try {
-      for (const u of dueGmailUsers()) {
-        try {
-          const r = await syncGmail(u.id, { reason: 'schedule' });
-          if (!r.busy) console.log(`[gmail] ${u.email}: ${r.alerts} alert emails, ${r.jobs} jobs, ${r.added} new`);
-        } catch (e) {
-          console.error(`[gmail] ${u.email}: ${e.message}`);
-        }
-      }
-    } finally {
-      busy = false;
-    }
-  };
+  const pass = () => gmailPass();
   const timer = setInterval(() => { pass().catch(() => {}); }, everyMs);
   timer.unref?.();
   setTimeout(() => pass().catch(() => {}), 60_000).unref?.();
