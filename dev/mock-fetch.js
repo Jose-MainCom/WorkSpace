@@ -17,10 +17,18 @@ const FIXTURES = {
     { id: 'zr-1', name: 'React Frontend Developer', hiring_company: { name: 'Pinecrest Media' }, url: 'https://www.ziprecruiter.com/ojob/pinecrest-media/react-frontend-developer?lvk=zr1', location: 'Remote, US', city: '', state: '', posted_time: ago(1), salary_min_annual: 105000, salary_max_annual: 130000, snippet: 'Fully remote. React, TypeScript, Node.js.', industry_name: 'Media' },
     { id: 'zr-2', name: 'TypeScript Engineer (Hybrid)', hiring_company: { name: 'Granite Health' }, url: 'https://www.ziprecruiter.com/ojob/granite-health/typescript-engineer?lvk=zr2', location: 'Denver, CO', city: 'Denver', state: 'CO', posted_time: ago(2), salary_min_annual: null, salary_max_annual: null, snippet: 'TypeScript and React. Hybrid, 2 days in office.', industry_name: 'Healthcare' },
   ] }),
-  'serpapi.com': () => ({ jobs_results: [
+  // Google web results (wider searches): Serper, Brave and SerpApi engine=google
+  'google.serper.dev': () => ({ organic: WEB_RESULTS.map((r) => ({ title: r.title, link: r.link, snippet: r.snippet, date: r.date })) }),
+  'api.search.brave.com': () => ({ web: { results: WEB_RESULTS.map((r) => ({ title: r.title, url: r.link, description: `<strong>${r.snippet}</strong>`, age: r.date })) } }),
+  'serpapi.com': (u) => (u.searchParams.get('engine') === 'google'
+    ? { organic_results: WEB_RESULTS.map((r) => ({ title: r.title, link: r.link, snippet: r.snippet, date: r.date })) }
+    : SERP_JOBS()),
+};
+const SERP_JOBS = () => ({ jobs_results: [
     { job_id: 'sp1', title: 'React Developer', company_name: 'Lumen Retail', location: 'Chicago, IL', via: 'Indeed', apply_options: [{ title: 'Indeed', link: 'https://www.indeed.com/viewjob?jk=a1b2c3&utm_campaign=google_jobs_apply' }], detected_extensions: { posted_at: '1 day ago', schedule_type: 'Full-time', salary: '115K–140K a year' }, description: 'Hybrid schedule, 3 days in the office. React, TypeScript.' },
     { job_id: 'sp2', title: 'Frontend Engineer, React', company_name: 'Coral Bank', location: 'Anywhere', via: 'Indeed', apply_options: [{ title: 'Indeed', link: 'https://www.indeed.com/viewjob?jk=d4e5f6' }, { title: 'Glassdoor', link: 'https://www.glassdoor.com/job-listing/123' }], extensions: ['2 days ago', 'Work from home', 'Full-time'], detected_extensions: { posted_at: '2 days ago', work_from_home: true, schedule_type: 'Full-time', salary: '120K–150K a year' }, description: 'React and TypeScript.' },
-  ] }),
+  ] });
+const FIXTURES_MORE = {
   'remotive.com': () => ({ jobs: [
     { id: 1, url: 'https://remotive.com/remote-jobs/software-dev/senior-react-node-1', title: 'Senior Full-Stack Engineer (React / Node.js)', company_name: 'Northwind Labs', tags: ['react', 'node.js', 'typescript'], candidate_required_location: 'USA', salary: '$140k - $175k', publication_date: ago(1), description: 'Build with React and Node.' },
     { id: 2, url: 'https://remotive.com/remote-jobs/software-dev/frontend-2', title: 'Frontend Developer', company_name: 'Pixelcraft', tags: ['react', 'css'], candidate_required_location: 'Worldwide', salary: '', publication_date: ago(4), description: 'React, Next.js' },
@@ -53,6 +61,11 @@ const BOARDS = {
       { id: 9001, title: 'Senior Frontend Engineer (React)', company_name: 'Acme Cloud', absolute_url: 'https://job-boards.greenhouse.io/acmecloud/jobs/9001', location: { name: 'Remote - US' }, first_published: ago(1), departments: [{ name: 'Engineering' }], content: '&lt;p&gt;React, TypeScript and Node.js.&lt;/p&gt;&lt;p&gt;The base pay range is $150,000 - $185,000 per year.&lt;/p&gt;' },
       { id: 9002, title: 'Backend Engineer, Node.js', company_name: 'Acme Cloud', absolute_url: 'https://job-boards.greenhouse.io/acmecloud/jobs/9002', location: { name: 'Dublin, Ireland' }, first_published: ago(2), content: '&lt;p&gt;Node.js services.&lt;/p&gt;' },
       { id: 9003, title: 'Account Executive', company_name: 'Acme Cloud', absolute_url: 'https://job-boards.greenhouse.io/acmecloud/jobs/9003', location: { name: 'New York, NY' }, first_published: ago(1), content: '&lt;p&gt;Sell our React-based product.&lt;/p&gt;' },
+    ] }),
+    // Only found through a Google result (WEB_RESULTS), then read through its board API.
+    orbit: () => ({ jobs: [
+      { id: 5551234, title: 'Staff Frontend Engineer', company_name: 'Orbit Robotics', absolute_url: 'https://boards.greenhouse.io/orbit/jobs/5551234', location: { name: 'Remote - US' }, first_published: ago(5), content: '&lt;p&gt;React, TypeScript, WebGL.&lt;/p&gt;' },
+      { id: 5551240, title: 'Senior Node.js Engineer', company_name: 'Orbit Robotics', absolute_url: 'https://boards.greenhouse.io/orbit/jobs/5551240', location: { name: 'Pittsburgh, PA' }, first_published: ago(2), content: '&lt;p&gt;Node.js and PostgreSQL. Hybrid, 2 days in office.&lt;/p&gt;' },
     ] }),
     // Only reachable by guessing from the company name "Northwind Labs" (remotive fixture).
     northwind: () => ({ jobs: [
@@ -104,14 +117,33 @@ function boardFixture(url) {
 const json = (body, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
+// What a Google search for job pages returns: LinkedIn / Indeed / ZipRecruiter / Dice pages, a company
+// board not yet in the site DB (Greenhouse "orbit"), and pages that are not single jobs (skipped).
+const WEB_RESULTS = [
+  { title: 'Lumen Retail hiring Senior React Developer in Chicago, IL | LinkedIn', link: 'https://www.linkedin.com/jobs/view/senior-react-developer-at-lumen-retail-4012345678?trk=public_jobs', snippet: 'Hybrid, 3 days in office. $130K - $160K a year. React, TypeScript, GraphQL.', date: '2 days ago' },
+  { title: 'Frontend Engineer (React) - Tidewater Labs - Remote - Indeed.com', link: 'https://www.indeed.com/viewjob?jk=web77&from=serp', snippet: 'Fully remote team in the US. React and Next.js.', date: '1 day ago' },
+  { title: 'Harbor Logistics hiring Node.js Engineer in Dallas, TX | ZipRecruiter', link: 'https://www.ziprecruiter.com/c/Harbor-Logistics/Job/Node.js-Engineer/-in-Dallas,TX?jid=z9', snippet: 'On-site. Node.js and AWS.', date: '3 days ago' },
+  { title: 'Senior React Native Developer - Austin, TX - Dice.com', link: 'https://www.dice.com/job-detail/5d1e2f3a-react-native', snippet: 'React Native, TypeScript. On-site in Austin.', date: '4 days ago' },
+  { title: 'Job Application for Staff Frontend Engineer at Orbit Robotics', link: 'https://boards.greenhouse.io/orbit/jobs/5551234?gh_src=google', snippet: 'Remote (US). React, TypeScript, WebGL.', date: '5 days ago' },
+  { title: '2,000+ React Developer jobs in United States', link: 'https://www.linkedin.com/jobs/react-developer-jobs', snippet: 'Today’s top React Developer jobs.' },
+  { title: 'React Developer Jobs, Employment | Indeed.com', link: 'https://www.indeed.com/q-react-developer-jobs.html', snippet: 'Search React developer jobs.' },
+];
+
+const FIXTURES_ALL = { ...FIXTURES, ...FIXTURES_MORE };
+
+/** Every request the mock answered: { host, method, url, body } — lets tests count API calls. */
+export const mockCalls = [];
+
 export function installMockFetch() {
-  globalThis.fetch = async (url) => {
-    const host = new URL(url).host;
+  globalThis.fetch = async (url, init = {}) => {
+    const u = new URL(url);
+    mockCalls.push({ host: u.host, method: init.method || 'GET', url: String(url), body: init.body });
+    if (mockCalls.length > 5000) mockCalls.splice(0, 1000);
     const board = boardFixture(url);
     if (board === null) return json({ error: 'not found' }, 404);
     if (board !== undefined) return json(board);
-    const fx = FIXTURES[host];
+    const fx = FIXTURES_ALL[u.host];
     if (!fx) return new Response('not mocked', { status: 503 });
-    return json(fx());
+    return json(fx(u, init));
   };
 }

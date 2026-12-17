@@ -18,9 +18,9 @@ const ALIASES = {
   postgresql: ['postgresql', 'postgres'],
   k8s: ['k8s', 'kubernetes'],
   kubernetes: ['kubernetes', 'k8s'],
-  dotnet: ['.net', 'dotnet', 'asp.net'],
-  '.net': ['.net', 'dotnet', 'asp.net'],
-  'c#': ['c#', 'csharp'],
+  dotnet: ['.net', 'dotnet', 'asp.net', 'blazor'],
+  '.net': ['.net', 'dotnet', 'asp.net', 'blazor'],
+  'c#': ['c#', 'csharp', 'c sharp'],
   aws: ['aws', 'amazon web services'],
   gcp: ['gcp', 'google cloud'],
 };
@@ -199,10 +199,17 @@ export function relativeDate(text, now = Date.now()) {
   return new Date(now - Number(m[1]) * unit).toISOString();
 }
 
+const NAMED = {
+  lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', middot: '·', bull: '•', ndash: '–', mdash: '—', hellip: '…',
+  rsquo: '’', lsquo: '‘', rdquo: '”', ldquo: '“', copy: '©', reg: '®', trade: '™', zwnj: '', zwj: '', shy: '', euro: '€', pound: '£',
+};
 export function decodeEntities(s) {
+  const cp = (n) => (n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '');
   return String(s ?? '')
-    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
-    .replace(/&nbsp;/g, ' ').replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    .replace(/&([a-z]+);/gi, (m, name) => NAMED[name.toLowerCase()] ?? m) // &amp; last, below
+    .replace(/&#39;/g, "'")
+    .replace(/&#(\d+);/g, (_, n) => cp(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => cp(parseInt(h, 16)))
     .replace(/&amp;/g, '&');
 }
 
@@ -229,11 +236,11 @@ const COUNTRY_PATTERNS = [
   ['gb', /\b(united kingdom|UK|england|scotland|wales|london|manchester|edinburgh|bristol|cambridge, uk)\b/i],
   ['ie', /\b(ireland|dublin)\b/i],
   ['de', /\b(germany|deutschland|berlin|munich|münchen|hamburg|frankfurt|cologne|köln|düsseldorf|stuttgart|dortmund|essen|leipzig|dresden|hannover|nürnberg|nuremberg|bremen|bonn|karlsruhe|mannheim|heidelberg)\b/i],
-  ['fr', /\b(france|paris|lyon)\b/i],
-  ['nl', /\b(netherlands|amsterdam|rotterdam|utrecht)\b/i],
-  ['es', /\b(spain|madrid|barcelona)\b/i],
+  ['fr', /\b(france|paris|lyon|toulouse|marseille|lille|nantes|bordeaux)\b/i],
+  ['nl', /\b(netherlands|nederland|holland|amsterdam|rotterdam|utrecht|den haag|the hague|eindhoven|groningen|zwolle|arnhem|nijmegen|breda|tilburg|haarlem|leiden|delft|amersfoort|apeldoorn|enschede|overijssel|gelderland|drenthe|friesland|flevoland|zeeland|noord-holland|zuid-holland|noord-brabant)\b/i],
+  ['es', /\b(spain|españa|espana|madrid|barcelona|valencia|sevilla|seville|bilbao|málaga|malaga)\b/i],
   ['pt', /\b(portugal|lisbon|porto)\b/i],
-  ['pl', /\b(poland|warsaw|krakow|kraków|wroclaw|wrocław)\b/i],
+  ['pl', /\b(poland|polska|warsaw|warszawa|krakow|kraków|wroclaw|wrocław|gdansk|gdańsk|poznan|poznań|lodz|łódź)\b/i],
   ['in', /\b(india|bangalore|bengaluru|hyderabad|pune|mumbai|delhi|chennai|gurgaon|gurugram|noida)\b/i],
   ['sg', /\bsingapore\b/i],
   ['jp', /\b(japan|tokyo)\b/i],
@@ -244,11 +251,11 @@ const COUNTRY_PATTERNS = [
   ['ar', /\b(argentina|buenos aires)\b/i],
   ['co', /\b(colombia|bogota|bogotá|medellin|medellín)\b/i],
   ['il', /\b(israel|tel aviv)\b/i],
-  ['se', /\b(sweden|stockholm)\b/i],
+  ['se', /\b(sweden|sverige|stockholm|gothenburg|göteborg|malmö|malmo)\b/i],
   ['ch', /\b(switzerland|schweiz|zurich|zürich|geneva|bern|basel|lausanne|zug)\b/i],
-  ['dk', /\b(denmark|copenhagen)\b/i],
-  ['it', /\b(italy|milan|rome)\b/i],
-  ['be', /\b(belgium|brussels)\b/i],
+  ['dk', /\b(denmark|danmark|copenhagen|københavn|aarhus)\b/i],
+  ['it', /\b(italy|italia|milan|milano|rome|roma|turin|torino)\b/i],
+  ['be', /\b(belgium|belgië|belgie|belgique|brussels|bruxelles|brussel|antwerp|antwerpen|ghent|gent)\b/i],
   ['at', /\b(austria|österreich|vienna|wien|graz|linz)\b/i],
   ['cz', /\b(czechia|czech republic|prague)\b/i],
   ['ro', /\b(romania|bucharest)\b/i],
@@ -257,8 +264,8 @@ const COUNTRY_PATTERNS = [
   ['cn', /\b(china|shanghai|beijing|shenzhen)\b/i],
   ['ph', /\b(philippines|manila)\b/i],
   ['za', /\b(south africa|cape town|johannesburg)\b/i],
-  ['fi', /\b(finland|helsinki|uusimaa|espoo)\b/i],
-  ['no', /\b(norway|oslo)\b/i],
+  ['fi', /\b(finland|suomi|helsinki|uusimaa|espoo|tampere)\b/i],
+  ['no', /\b(norway|norge|oslo|bergen)\b/i],
   ['ee', /\b(estonia|tallinn)\b/i],
   ['lt', /\b(lithuania|vilnius)\b/i],
   ['lv', /\b(latvia|riga)\b/i],

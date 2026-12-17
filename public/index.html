@@ -3,19 +3,24 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Job Collector</title>
+<title>Find jobs · Job Collector</title>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<header class="top">
-  <div class="wrap">
-    <nav id="nav" class="nav"></nav>
-    <h1>Job Collector</h1>
-    <p class="sub">Find job links that match your stack — Indeed and ZipRecruiter links first.</p>
-  </div>
-</header>
+<div class="shell">
+<aside id="nav" class="side" aria-label="Main"></aside>
+<div class="main">
+  <header class="topbar">
+    <button type="button" class="menu-btn" id="menuBtn" aria-label="Menu">☰</button>
+    <div class="titles">
+      <div class="crumbs">Workflow / 2 · Find jobs</div>
+      <h1>Find jobs</h1>
+      <p class="sub">Step 2: search job boards, company career sites and Google for jobs that fit the stack. ZipRecruiter, Indeed and LinkedIn links first.</p>
+    </div>
+    <div class="top-actions"><a class="btn" href="/app.html#queue">Go to apply queue</a></div>
+  </header>
 
-<main class="wrap">
+<main class="content">
   <form id="form" class="panel" autocomplete="off">
     <div class="field resume-box" id="resumeBox">
       <div class="resume-head">
@@ -117,7 +122,7 @@
           <button type="button" class="toggle on" data-v="ziprecruiter">ZipRecruiter</button>
           <button type="button" class="toggle on" data-v="indeed">Indeed</button>
           <button type="button" class="toggle on" data-v="jobright">Jobright</button>
-          <button type="button" class="toggle" data-v="linkedin">LinkedIn</button>
+          <button type="button" class="toggle on" data-v="linkedin">LinkedIn</button>
           <button type="button" class="toggle" data-v="glassdoor">Glassdoor</button>
         </div>
         <label class="check"><input type="checkbox" id="platformsOnly"> Only show jobs with a link on these sites</label>
@@ -125,8 +130,15 @@
       </div>
     </div>
 
-    <div class="actions">
+    <div class="actions search-actions">
       <button id="go" class="primary" type="submit">Find jobs</button>
+      <span class="label depth-label">Search depth</span>
+      <div class="seg" id="depth" role="radiogroup" aria-label="Search depth">
+        <button type="button" class="toggle on" data-v="standard" title="Job boards, company career sites and job APIs. No search-API credits.">Standard</button>
+        <button type="button" class="toggle" data-v="wide" title="Also searches Google for job pages on LinkedIn, Indeed, ZipRecruiter, Dice, Built In, Wellfound and company career sites, and reads more result pages. Uses search-API credits.">Wider</button>
+        <button type="button" class="toggle" data-v="deep" title="Wider, plus a Google search for every skill on ZipRecruiter, Indeed and LinkedIn one by one, and more result pages. Finds the most links; uses up to 40 search-API credits.">Deep</button>
+      </div>
+      <span class="meta" id="depthHint"></span>
       <span id="formError" class="error" role="alert"></span>
     </div>
   </form>
@@ -150,7 +162,7 @@
   </details>
 
   <section id="results" hidden>
-    <div class="bar">
+    <div class="bar results-bar">
       <div>
         <strong id="count">0</strong> <span id="countLabel">jobs</span>
         <span class="muted" id="fetched"></span>
@@ -172,9 +184,11 @@
 
   <div id="loading" class="loading" hidden>
     <div class="spinner"></div>
-    <p>Searching job boards… the first search can take up to 30 seconds. Repeat searches are cached.</p>
+    <p id="loadingText">Searching job boards… the first search can take up to 30 seconds. Repeat searches are cached.</p>
   </div>
 </main>
+</div>
+</div>
 
 <script src="/nav.js"></script>
 <script src="/app.js"></script>

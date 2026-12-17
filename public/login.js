@@ -7,6 +7,7 @@
       document.querySelectorAll('.tabs .toggle').forEach((x) => x.classList.toggle('on', x === b));
       $('loginForm').hidden = b.dataset.tab !== 'login';
       $('registerForm').hidden = b.dataset.tab !== 'register';
+      if ($('authTitle')) $('authTitle').textContent = b.dataset.tab === 'register' ? 'Request access' : 'Welcome back';
       msg('');
     };
   });
@@ -44,6 +45,18 @@
       msg(d.message);
     } catch (err) { msg(err.message, true); }
   });
+
+  // Sign in with Google (when the server has it set up), and messages it sends back here
+  $('googleBtn').href = `/api/auth/google/start?mode=login&next=${encodeURIComponent(target)}`;
+  fetch('/api/auth/providers').then((r) => r.json()).then((p) => { $('googleBox').hidden = !p.google; }).catch(() => {});
+  const params = new URLSearchParams(location.search);
+  if (params.get('error')) msg(params.get('error'), true);
+  else if (params.get('notice')) msg(params.get('notice'));
+  if (params.get('error') || params.get('notice')) {
+    params.delete('error');
+    params.delete('notice');
+    history.replaceState(null, '', `${location.pathname}${params.toString() ? `?${params}` : ''}`);
+  }
 
   // Already logged in? Go straight in.
   fetch('/api/me').then((r) => { if (r.ok) location.href = target; }).catch(() => {});

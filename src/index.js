@@ -35,8 +35,12 @@ Options:
       --sources <list>      Limit sources: ${Object.keys(ALL_SOURCES).join(',')}
       --country <cc>        Adzuna country code (default: us)
       --pages <n>           Max pages per paged source (default: 3)
-      --platforms <list>    Job sites whose links rank first (default: indeed,ziprecruiter)
+      --platforms <list>    Job sites whose links rank first (default: ziprecruiter,indeed,jobright,linkedin)
       --platforms-only      Keep only jobs with a link on those sites
+      --wide                Wider search: also Google (LinkedIn, Indeed, ZipRecruiter, Dice, career sites)
+                            and 5 pages per paid API. Needs SERPER_API_KEY, BRAVE_API_KEY or SERPAPI_KEY
+      --deep                Deep search: --wide plus one Google query per skill on each job site
+                            (ZipRecruiter, Indeed, LinkedIn first) and more pages; up to WEB_SEARCH_MAX_QUERIES (40)
   -f, --format <list>       json,csv,html (default: all)
   -o, --out <dir>           Output folder (default: ./output)
   -c, --config <file>       Load options from a JSON file (CLI flags override it)
@@ -46,6 +50,7 @@ Options:
 Env (optional):
   JSEARCH_API_KEY            RapidAPI key for JSearch (Google for Jobs) — Indeed/ZipRecruiter links
   SERPAPI_KEY                SerpApi key (Google Jobs) — Indeed/ZipRecruiter links
+  SERPER_API_KEY / BRAVE_API_KEY  Google web search for --wide (LinkedIn, Indeed, ZipRecruiter… job pages)
   ADZUNA_APP_ID, ADZUNA_APP_KEY  free key at developer.adzuna.com, onsite/hybrid jobs with salaries
   PREFERRED_PLATFORMS        default for --platforms
 `;
@@ -85,6 +90,8 @@ async function main() {
       pages: { type: 'string' },
       platforms: { type: 'string' },
       'platforms-only': { type: 'boolean' },
+      wide: { type: 'boolean' },
+      deep: { type: 'boolean' },
       format: { type: 'string', short: 'f' },
       out: { type: 'string', short: 'o' },
       config: { type: 'string', short: 'c' },

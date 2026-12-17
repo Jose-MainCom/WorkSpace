@@ -1,7 +1,7 @@
 // Candidate profiles: validation, turning a profile into search options, and building the
 // application packet (cover letter + standard answers) for each matched job.
 
-import { buildOptions, UserError, list, parseMoney, REGIONS, WORK_TYPES } from './options.js';
+import { buildOptions, UserError, list, parseMoney, REGIONS, WORK_TYPES, DEPTHS } from './options.js';
 import { getDb } from './store.js';
 
 export const MAX_PROFILES = () => Number(process.env.MAX_PROFILES_PER_USER || 5);
@@ -98,13 +98,25 @@ export function validateProfile(input = {}, old = {}) {
       extra: str(v.answers?.extra, 3000),
     },
     coverLetter: str(v.coverLetter, 5000) || DEFAULT_COVER_LETTER,
-    auto: { enabled: Boolean(v.auto?.enabled), everyHours, maxPerRun },
+    // auto.depth: how deep scheduled runs search (wide/deep also search Google and use search-API credits;
+    // "Search now" is always deep). auto.wide is kept for API clients: wide = depth isn't standard.
+    auto: { enabled: Boolean(v.auto?.enabled), everyHours, maxPerRun, depth: autoDepth(v.auto), wide: autoDepth(v.auto) !== 'standard' },
   };
 }
 
 /** Search options for a profile (same shape the search API uses). */
-export function searchOptions(p) {
+// Older clients only send auto.wide: wide=true lifts a "standard" depth to "wide".
+function autoDepth(auto = {}) {
+  const d = DEPTHS.includes(auto?.depth) ? auto.depth : 'standard';
+  return d === 'standard' && auto?.wide === true ? 'wide' : d;
+}
+
+const DEPTH_RANK = { standard: 0, wide: 1, deep: 2 };
+/** Search options for a profile. depth / wide: at least this deep (a manual "Search now" asks for deep). */
+export function searchOptions(p, { wide = false, depth } = {}) {
+  const want = [autoDepth(p.auto), depth, wide ? 'wide' : 'standard'].filter((d) => DEPTHS.includes(d));
   return buildOptions({
+    depth: want.reduce((a, b) => (DEPTH_RANK[b] > DEPTH_RANK[a] ? b : a), 'standard'),
     stack: p.skills, match: p.match, work: p.workTypes, country: p.country,
     salaryMin: p.salaryMin ?? undefined, salaryMax: p.salaryMax ?? undefined,
     days: p.days || undefined, exclude: p.exclude, platforms: p.platforms?.length ? p.platforms : undefined,

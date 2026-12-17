@@ -7,16 +7,25 @@
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<header class="top">
-  <div class="wrap">
-    <h1>Job Collector</h1>
-    <p class="sub">Job matches for your skills from company career sites and job boards, with an apply queue.</p>
-  </div>
-</header>
+<div class="auth">
+  <section class="auth-brand">
+    <a class="brand" href="/login.html"><span class="logo">JC</span><span>Job Collector</span></a>
+    <h1>Your job search, run as a workflow.</h1>
+    <p class="lead">Matches from company career sites, job boards, Google and your Gmail job alerts, ranked by how well they fit the resume.</p>
+    <ol class="auth-steps">
+      <li><span class="n">1</span><div><b>Profile &amp; resume</b><span>Upload a resume; skills and details are read from it.</span></div></li>
+      <li><span class="n">2</span><div><b>Find jobs</b><span>Search now or let autopilot search on a schedule.</span></div></li>
+      <li><span class="n">3</span><div><b>Review &amp; apply</b><span>Cover letter and answers ready; you apply on the job site.</span></div></li>
+      <li><span class="n">4</span><div><b>Track</b><span>Move applications from Applied to Interview to Offer.</span></div></li>
+    </ol>
+    <div class="foot">Applications are always sent by you. Job sites don't allow automated applying.</div>
+  </section>
 
-<main class="wrap narrow">
-  <div class="panel">
-    <div class="toggles single tabs" role="tablist">
+  <main class="auth-main">
+  <div class="auth-card">
+    <h2 id="authTitle">Welcome back</h2>
+    <p class="sub">Log in, or request access: new accounts are approved by the administrator.</p>
+    <div class="seg tabs" role="tablist">
       <button type="button" class="toggle on" data-tab="login" role="tab">Log in</button>
       <button type="button" class="toggle" data-tab="register" role="tab">Request access</button>
     </div>
@@ -47,9 +56,19 @@
       <button class="primary" type="submit">Request access</button>
     </form>
 
+    <div id="googleBox" class="google-box" hidden>
+      <div class="or"><span>or</span></div>
+      <a class="btn google-btn" id="googleBtn" href="/api/auth/google/start?mode=login">
+        <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9 3.6l6.7-6.7C35.6 2.4 30.2 0 24 0 14.6 0 6.6 5.4 2.6 13.3l7.8 6C12.3 13.6 17.6 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 3-2.3 5.5-4.8 7.2l7.5 5.8c4.4-4.1 7.1-10.1 7.1-17.5z"/><path fill="#FBBC05" d="M10.4 28.7c-.5-1.4-.8-3-.8-4.7s.3-3.2.8-4.7l-7.8-6C1 16.6 0 20.2 0 24s1 7.4 2.6 10.7l7.8-6z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.5-5.8c-2.1 1.4-4.9 2.3-8.4 2.3-6.4 0-11.7-4.1-13.6-9.8l-7.8 6C6.6 42.6 14.6 48 24 48z"/></svg>
+        <span id="googleLabel">Sign in with Google</span>
+      </a>
+      <p class="hint" id="googleHint">New here? Signing in with Google asks for access too; you can use it once approved.</p>
+    </div>
+
     <div id="msg" class="site-msg" role="status"></div>
   </div>
-</main>
+  </main>
+</div>
 <script src="/login.js"></script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-// Each source exports: { name, byKeyword?, needsKey?, enabled?(), keyHint?, cacheKey?(opts),
+// Each source exports: { name, byKeyword?, needsKey?, wideOnly?, enabled?(), keyHint?, cacheKey?(opts),
 //                        fetch(opts) -> raw[], map(raw) -> Job }
 // A Job is: { source, id, title, company, url, links?[{ url, via }], location, workType, tags[],
 //             salaryMin, salaryMax, salaryText, currency, postedAt, description }
@@ -9,8 +9,9 @@
 // without stopping the others.
 
 import { getJson, sleep } from './http.js';
-import { detectWorkType, parseSalary, relativeDate, toNum } from '../normalize.js';
+import { detectWorkType, parseSalary, relativeDate, toNum, countriesIn, countryCode } from '../normalize.js';
 import { boards } from './boards.js';
+import { websearch } from './websearch.js';
 
 const iso = (d) => {
   if (d == null || d === '') return null;
@@ -103,6 +104,9 @@ export const arbeitnow = {
       company: j.company_name,
       url: j.url,
       location: j.location || '',
+      // Arbeitnow is a European board (mostly Germany): a location that names no country is in Germany,
+      // so a "Berlin-Mitte" or "Remote" job doesn't show up in a United States search.
+      countries: countriesIn(j.location).length ? countriesIn(j.location) : ['de'],
       workType: detectWorkType({
         title: j.title, location: j.location, description: j.description,
         hint: j.remote ? 'remote' : undefined,
@@ -116,16 +120,23 @@ export const arbeitnow = {
 };
 
 // ---------------------------------------------------------------- Himalayas (remote)
+// Its search API (q, country, page; 20 a page, best match first) finds jobs for any skill; the plain
+// /jobs/api feed only has the newest few dozen of every kind.
 export const himalayas = {
   name: 'himalayas',
-  async fetch({ maxPages = 3 }) {
+  byKeyword: true,
+  async fetch({ stack, country, maxPages = 3 }) {
     const out = [];
-    for (let p = 0; p < maxPages; p++) {
-      const data = await getJson(`https://himalayas.app/jobs/api?limit=20&offset=${p * 20}`);
-      const jobs = data.jobs || [];
-      out.push(...jobs);
-      if (jobs.length < 20) break;
-      await sleep(500);
+    for (const term of stack) {
+      for (let page = 1; page <= maxPages; page++) {
+        const qs = new URLSearchParams({ q: term, page: String(page) });
+        if (country) qs.set('country', country.toUpperCase());
+        const data = await getJson(`https://himalayas.app/jobs/api/search?${qs}`);
+        const jobs = data.jobs || [];
+        out.push(...jobs);
+        if (jobs.length < 20 || page * 20 >= (data.totalCount ?? Infinity)) break;
+        await sleep(400);
+      }
     }
     return out;
   },
@@ -136,7 +147,9 @@ export const himalayas = {
       title: j.title,
       company: j.companyName,
       url: j.applicationLink || j.guid,
-      location: (j.locationRestrictions || []).join(', ') || 'Remote',
+      // "Remote (US, Canada)"; a long list of allowed countries is shortened, its countries kept for the filter
+      location: himalayasPlace(j.locationRestrictions),
+      ...((j.locationRestrictions || []).length && { countries: [...new Set(j.locationRestrictions.map(countryCode).filter(Boolean))] }),
       workType: 'remote',
       tags: [...(j.categories || []), ...(j.parentCategories || [])],
       ...salaryFrom(j.minSalary, j.maxSalary),
@@ -147,6 +160,13 @@ export const himalayas = {
     };
   },
 };
+
+function himalayasPlace(list = []) {
+  if (!list.length) return 'Remote';
+  if (list.length <= 3) return list.join(', ');
+  const us = list.includes('United States') ? 'United States + ' : '';
+  return `Remote (${us}${list.length - (us ? 1 : 0)} countries)`;
+}
 
 // ---------------------------------------------------------------- Jobicy (remote)
 export const jobicy = {
@@ -277,15 +297,17 @@ export const jsearch = {
   needsKey: true,
   enabled: () => Boolean(process.env.JSEARCH_API_KEY),
   keyHint: 'JSEARCH_API_KEY',
-  cacheKey: (o) => `${o.days || ''}|${remoteOnly(o) ? 'remote' : ''}`,
+  cacheKey: (o) => `${o.days || ''}|${remoteOnly(o) ? 'remote' : ''}|${o.deep ? 'deep' : ''}`,
   async fetch(opts) {
     const { stack, country = 'us', maxPages = 3, days } = opts;
+    // Deep searches also ask for "<skill> engineer": Google for Jobs matches titles, and many are "Engineer".
+    const queries = stack.flatMap((term) => (opts.deep ? [searchQuery(term), `${term} engineer`] : [searchQuery(term)]));
     const host = process.env.JSEARCH_HOST || 'jsearch.p.rapidapi.com';
     const datePosted = !days ? 'all' : days <= 1 ? 'today' : days <= 3 ? '3days' : days <= 7 ? 'week' : days <= 30 ? 'month' : 'all';
     const out = [];
-    for (const term of stack) {
+    for (const query of queries) {
       const qs = new URLSearchParams({
-        query: searchQuery(term), page: '1', num_pages: String(maxPages), country, date_posted: datePosted,
+        query, page: '1', num_pages: String(maxPages), country, date_posted: datePosted,
       });
       if (remoteOnly(opts)) qs.set('work_from_home', 'true');
       const data = await getJson(`https://${host}/search?${qs}`, {
@@ -428,7 +450,7 @@ export const ziprecruiter = {
   },
 };
 
-export const ALL_SOURCES = { boards, jsearch, serpapi, ziprecruiter, remotive, remoteok, arbeitnow, himalayas, jobicy, themuse, adzuna };
+export const ALL_SOURCES = { boards, jsearch, serpapi, websearch, ziprecruiter, remotive, remoteok, arbeitnow, himalayas, jobicy, themuse, adzuna };
 
 // Sources that only list remote jobs — skipped automatically when you ask for onsite/hybrid only.
 export const REMOTE_ONLY = new Set(['remotive', 'remoteok', 'himalayas', 'jobicy']);

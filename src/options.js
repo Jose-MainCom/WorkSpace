@@ -2,7 +2,8 @@
 import { ALL_SOURCES } from './sources/index.js';
 
 export const WORK_TYPES = ['remote', 'hybrid', 'onsite'];
-export const DEFAULT_PLATFORMS = 'ziprecruiter,indeed,jobright';
+export const DEFAULT_PLATFORMS = 'ziprecruiter,indeed,jobright,linkedin';
+export const DEPTHS = ['standard', 'wide', 'deep'];
 
 // Regions offered in the UI (any 2-letter country code works through the API).
 export const REGIONS = {
@@ -57,7 +58,17 @@ export function buildOptions(v) {
   const country = String(get('country') || 'us').toLowerCase();
   if (!/^([a-z]{2}|any)$/.test(country)) throw new UserError('Country must be a 2-letter code like us, gb, de (or "any").');
 
-  const maxPages = Math.min(Math.max(Number(get('pages') || 3), 1), 5);
+  // Search depth (costs more API credits the deeper it goes, so it's opt-in):
+  //   standard  job boards and APIs
+  //   wide      + Google web search (LinkedIn, Indeed, ZipRecruiter… job pages; company boards), more pages
+  //   deep      + one Google query per skill on each job site, more Google pages, JSearch title variants
+  // depth=standard|wide|deep, or the flags wide=1 / deep=1.
+  const depthIn = String(get('depth') || '').toLowerCase();
+  if (depthIn && !DEPTHS.includes(depthIn)) throw new UserError(`Depth must be one of: ${DEPTHS.join(', ')}.`);
+  const depth = depthIn || (bool(get('deep')) ? 'deep' : bool(get('wide')) ? 'wide' : 'standard');
+  const wide = depth !== 'standard';
+  const deep = depth === 'deep';
+  const maxPages = Math.min(Math.max(Number(get('pages') || (wide ? 5 : 3)), 1), 5);
 
   // Job sites whose links are preferred (ranked first), e.g. ziprecruiter,indeed,jobright. "none" = no preference.
   const platforms = list(get('platforms') || process.env.PREFERRED_PLATFORMS || DEFAULT_PLATFORMS)
@@ -89,6 +100,9 @@ export function buildOptions(v) {
     maxPages,
     platforms,
     platformsOnly: bool(get('platforms-only', 'platformsOnly')),
+    depth,
+    wide,
+    deep,
     fit,
     knownSkills: known,
     years,

@@ -1,0 +1,382 @@
+// Import job-alert emails (LinkedIn, Indeed, ZipRecruiter, Glassdoor, Dice) from a user's Gmail into
+// one of their profiles' apply queues.
+//
+// - Access: the user connects Gmail once (Google's consent screen, read-only scope). Only the refresh
+//   token is kept, encrypted (auth.js seal). Disconnecting revokes it at Google.
+// - Only alert emails are read: a Gmail search for those senders, and then each message must carry
+//   Gmail's own DMARC "pass" for that site's domain (fake "job alerts" are a common phishing trick).
+//   Email bodies are not stored; only the jobs found in them.
+// - Only links to the site itself count, and they are cleaned (LinkedIn / Indeed: the plain job link).
+// - Nothing is ever sent or changed in the mailbox.
+
+import { createHash } from 'node:crypto';
+import { getDb } from './store.js';
+import { seal, unseal, normEmail } from './auth.js';
+import { googlePost, GOOGLE_TOKEN_URL } from './google.js';
+import { decodeEntities, detectWorkType, parseSalary, platformOf } from './normalize.js';
+import { searchOptions, canAccess } from './profiles.js';
+import { jobFit, jobSkills, candidateFrom } from './skills.js';
+import { queueJobs } from './autopilot.js';
+
+export class GmailError extends Error {}
+
+const GMAIL_API = 'https://gmail.googleapis.com/gmail/v1/users/me';
+const FIRST_DAYS = () => Math.min(Math.max(Number(process.env.GMAIL_FIRST_DAYS) || 14, 1), 60);
+export const SYNC_HOURS = () => Math.min(Math.max(Number(process.env.GMAIL_SYNC_HOURS) || 3, 1), 48);
+const MAX_MESSAGES = 100; // per import
+const KEEP_SEEN = 1000;
+
+// Alert senders: their domain -> platform name
+export const ALERT_SITES = {
+  'linkedin.com': 'linkedin', 'indeed.com': 'indeed', 'ziprecruiter.com': 'ziprecruiter', 'glassdoor.com': 'glassdoor', 'dice.com': 'dice',
+};
+const siteDomain = (site) => Object.keys(ALERT_SITES).find((d) => ALERT_SITES[d] === site);
+const inDomain = (host, d) => host === d || host.endsWith(`.${d}`);
+
+// ---------------------------------------------------------------- connection
+
+export function connectGmail(user, tokens, claims) {
+  const { users, profiles } = getDb();
+  const email = normEmail(claims.email);
+  const prev = user.gmail?.email === email ? user.gmail : {};
+  const firstProfile = profiles.find((p) => p.userId === user.id);
+  users.update(user.id, {
+    gmail: {
+      email,
+      refresh: seal(tokens.refresh_token),
+      connectedAt: new Date().toISOString(),
+      status: 'ok',
+      error: '',
+      profileId: prev.profileId || user.gmail?.profileId || firstProfile?.id || null,
+      lastSyncAt: prev.lastSyncAt || null,
+      lastSync: prev.lastSync || null,
+      seen: prev.seen || [],
+    },
+  });
+  accessTokens.set(user.id, { token: tokens.access_token, exp: Date.now() + (Number(tokens.expires_in || 3600) - 60) * 1000 });
+}
+
+/** What the page shows. */
+export function gmailView(user) {
+  const g = user.gmail;
+  if (!g) return { connected: false };
+  const { email, status, error, profileId, lastSyncAt, lastSync, connectedAt } = g;
+  return { connected: true, email, status, error, profileId, lastSyncAt, lastSync, connectedAt, everyHours: SYNC_HOURS() };
+}
+
+export function setGmailProfile(user, profileId) {
+  const { users, profiles } = getDb();
+  if (!user.gmail) throw new GmailError('Connect Gmail first.');
+  const p = profiles.get(profileId);
+  if (!p || p.userId !== user.id) throw new GmailError('Pick one of your profiles.');
+  return users.update(user.id, { gmail: { ...user.gmail, profileId } });
+}
+
+const accessTokens = new Map(); // userId -> { token, exp }
+
+async function accessToken(user, { force = false } = {}) {
+  const cached = accessTokens.get(user.id);
+  if (!force && cached?.token && cached.exp > Date.now()) return cached.token;
+  const refresh = unseal(user.gmail?.refresh);
+  if (!refresh) {
+    markGmail(user.id, { status: 'expired', error: 'Connect Gmail again (the stored access could not be read).' });
+    throw new GmailError('Connect Gmail again.');
+  }
+  try {
+    const t = await googlePost(GOOGLE_TOKEN_URL, {
+      client_id: process.env.GOOGLE_CLIENT_ID, client_secret: process.env.GOOGLE_CLIENT_SECRET,
+      refresh_token: refresh, grant_type: 'refresh_token',
+    });
+    accessTokens.set(user.id, { token: t.access_token, exp: Date.now() + (Number(t.expires_in || 3600) - 60) * 1000 });
+    return t.access_token;
+  } catch (e) {
+    if (e.code === 'invalid_grant') {
+      // Revoked by the user, or (Google project in "Testing") older than 7 days.
+      markGmail(user.id, { status: 'expired', error: 'Gmail access ended. Click "Reconnect Gmail" (Google ends test-mode access after 7 days).' });
+      throw new GmailError('Gmail access ended: reconnect Gmail.');
+    }
+    throw e;
+  }
+}
+
+function markGmail(userId, patch) {
+  const { users } = getDb();
+  const u = users.get(userId);
+  if (u?.gmail) users.update(userId, { gmail: { ...u.gmail, ...patch } });
+}
+
+export async function disconnectGmail(user) {
+  const refresh = unseal(user.gmail?.refresh);
+  accessTokens.delete(user.id);
+  getDb().users.update(user.id, { gmail: null });
+  if (refresh) {
+    try { await googlePost('https://oauth2.googleapis.com/revoke', { token: refresh }); } catch { /* already gone */ }
+  }
+}
+
+async function gmailGet(user, path) {
+  for (let attempt = 0; ; attempt++) {
+    const token = await accessToken(user, { force: attempt > 0 });
+    const res = await fetch(`${GMAIL_API}${path}`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }, signal: AbortSignal.timeout(20000) });
+    if (res.status === 401 && attempt === 0) continue; // access token expired early: refresh once
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (res.status === 403 && /insufficient|scope/i.test(JSON.stringify(data))) {
+        markGmail(user.id, { status: 'expired', error: 'Gmail read access is missing: reconnect Gmail and allow reading email.' });
+      }
+      throw new GmailError(`Gmail: ${data.error?.message || `HTTP ${res.status}`}`);
+    }
+    return data;
+  }
+}
+
+// ---------------------------------------------------------------- reading alert emails
+
+const header = (msg, name) => (msg.payload?.headers || []).filter((h) => h.name.toLowerCase() === name.toLowerCase()).map((h) => h.value);
+
+/**
+ * The job site an email really comes from, or null. The From domain must be a job site's, and Gmail's
+ * own Authentication-Results (the first one, added by mx.google.com) must say DMARC passed for it.
+ */
+export function alertSite(msg) {
+  const from = header(msg, 'From')[0] || '';
+  const addr = (from.match(/<([^>]+)>/)?.[1] || from).trim().toLowerCase();
+  const domain = addr.split('@')[1] || '';
+  const base = Object.keys(ALERT_SITES).find((d) => inDomain(domain, d));
+  if (!base) return null;
+  const auth = header(msg, 'Authentication-Results')[0] || '';
+  if (!/^\s*mx\.google\.com\s*;/i.test(auth)) return null;
+  const m = auth.match(/\bdmarc=pass\b[^;]*?header\.from=([\w.-]+)/i);
+  if (!m || !inDomain(m[1].toLowerCase(), base) || !inDomain(domain, m[1].toLowerCase())) return null;
+  return ALERT_SITES[base];
+}
+
+/** The HTML (or plain-text) body of a Gmail API message. */
+export function messageBody(msg) {
+  let html = '';
+  let text = '';
+  const walk = (part) => {
+    if (!part) return;
+    const data = part.body?.data ? Buffer.from(part.body.data, 'base64url').toString('utf8') : '';
+    if (part.mimeType === 'text/html' && data && !html) html = data;
+    else if (part.mimeType === 'text/plain' && data && !text) text = data;
+    for (const p of part.parts || []) walk(p);
+  };
+  walk(msg.payload);
+  return html || text.replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/(https?:\/\/[^\s<>"]+)/g, '<a href="$1">$1</a>').replace(/\n/g, '<br>');
+}
+
+const NOT_A_JOB_PATH = /unsubscribe|settings|preferences|privacy|help|login|signin|sign-in|feedback|\/alerts?\/(manage|edit|delete)|jobs\/search|\/q-|\/jobs\/?$|mypreferences/i;
+
+/** A link to one job on `site`, cleaned: { key, url } or null. */
+export function jobLink(href, site) {
+  let u;
+  try { u = new URL(decodeEntities(href)); } catch { return null; }
+  const host = u.hostname.toLowerCase();
+  if (!/^https?:$/.test(u.protocol) || !inDomain(host, siteDomain(site))) return null;
+  if (NOT_A_JOB_PATH.test(u.pathname)) return null;
+  if (site === 'linkedin') {
+    const id = u.pathname.match(/\/jobs\/view\/(?:[^/]*?-)?(\d{6,})/)?.[1];
+    return id ? { key: `linkedin:${id}`, url: `https://www.linkedin.com/jobs/view/${id}` } : null;
+  }
+  if (site === 'indeed') {
+    const jk = u.searchParams.get('jk') || u.searchParams.get('vjk');
+    if (jk && /^[\w-]{6,40}$/.test(jk)) return { key: `indeed:${jk}`, url: `https://www.indeed.com/viewjob?jk=${jk}` };
+    // Click-tracking links (cts.indeed.com, engage.indeed.com…): kept as they are; they open the job.
+    if (/^(cts|engage|click|email)\./.test(host) && u.pathname.length > 8) return { key: `indeed:${hash(u.href)}`, url: u.href };
+    return null;
+  }
+  if (site === 'ziprecruiter') {
+    if (!/\/(k|km|ekm|c|jobs|job|ojob|ek|jz)\/|jid=|lvk=/i.test(u.pathname + u.search) && !/^(click|email|t)\./.test(host)) return null;
+    const jid = u.searchParams.get('jid') || u.searchParams.get('lvk');
+    return { key: `ziprecruiter:${jid || hash(u.origin + u.pathname)}`, url: u.href };
+  }
+  if (site === 'glassdoor' && /job-listing|joblisting|partner\/jobListing/i.test(u.pathname + u.search)) {
+    return { key: `glassdoor:${u.searchParams.get('jl') || hash(u.origin + u.pathname)}`, url: u.href };
+  }
+  if (site === 'dice' && /\/job-detail\/[\w-]+/.test(u.pathname)) {
+    return { key: `dice:${u.pathname.split('/')[2]}`, url: `https://www.dice.com${u.pathname}` };
+  }
+  return null;
+}
+const hash = (s) => createHash('sha256').update(s).digest('hex').slice(0, 16);
+
+const BLOCK = /<\/?(?:p|div|tr|td|th|table|li|ul|ol|h[1-6]|br|section|article|center)\b[^>]*>/gi;
+const textOf = (html) => decodeEntities(String(html).replace(BLOCK, '\n').replace(/<[^>]+>/g, ' '))
+  .split('\n').map((l) => l.replace(/[\s‌​ ]+/g, ' ').trim()).filter(Boolean);
+
+const NOT_TITLE = /^(view|apply|see|show|more|search|unsubscribe|manage|settings|help|privacy|learn|get the app|update|edit|save|easy apply|new|promoted|actively recruiting|be an early applicant|\d+ (new )?jobs?|jobs? (for|in|like|you)|view (all|job|jobs|more|similar)|see (all|more|jobs)|linkedin|indeed|ziprecruiter|glassdoor|dice)\b/i;
+const looksLikeTitle = (t) => t.length >= 3 && t.length <= 120 && /[a-z]/i.test(t) && !NOT_TITLE.test(t) && !/@|https?:/.test(t);
+const NOISE = /(\bago\b|^new$|easy apply|actively recruiting|promoted|applicants?|alum|connections?|^be an early|^view|^apply|^save|^\d+ (school|company)|^your (job )?alert|response insights|^★|^\d(\.\d)? ?★|^rating)/i;
+const looksLikePlace = (s) => /, ?[A-Z]{2}\b|\b(remote|hybrid|on-?site|united states|usa)\b/i.test(s);
+
+/**
+ * Jobs listed in one alert email: [{ title, company, location, url, key, salaryText }].
+ * Works on the common layout of these emails: a link with the job title, then the company and the
+ * place as text ("Acme · Austin, TX (Remote)", or one per line). Best effort: layouts change.
+ */
+export function jobsFromAlert(html, site) {
+  const clean = String(html || '').replace(/<(head|style|script|title)\b[\s\S]*?<\/\1>/gi, '').replace(/<!--[\s\S]*?-->/g, '');
+  const parts = [];
+  const re = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+  let last = 0;
+  let m;
+  while ((m = re.exec(clean))) {
+    for (const t of textOf(clean.slice(last, m.index))) parts.push({ text: t });
+    const href = m[1].match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    parts.push({ href: href ? (href[1] ?? href[2] ?? href[3]) : '', text: textOf(m[2]).join(' ') });
+    last = re.lastIndex;
+  }
+  for (const t of textOf(clean.slice(last))) parts.push({ text: t });
+
+  const jobs = new Map();
+  parts.forEach((part, i) => {
+    if (part.href === undefined) return;
+    const link = jobLink(part.href, site);
+    if (!link) return;
+    const job = jobs.get(link.key) || { key: link.key, url: link.url, title: '', company: '', location: '', salaryText: '' };
+    jobs.set(link.key, job);
+    if (job.title || !looksLikeTitle(part.text)) return;
+    job.title = part.text;
+    // The lines after the title, up to the next job: company, place, pay
+    const lines = [];
+    for (let k = i + 1; k < parts.length && lines.length < 5; k++) {
+      const p = parts[k];
+      if (p.href !== undefined) {
+        const other = jobLink(p.href, site);
+        if (other && other.key !== link.key) break;
+        if (!p.text || other) continue;
+      }
+      if (p.text) lines.push(p.text);
+    }
+    for (const line of lines) {
+      if (/[$£€]\s?\d/.test(line) && !job.salaryText) { job.salaryText = line; continue; }
+      if (NOISE.test(line) || line === job.title) continue;
+      const bits = line.split(/\s+[·•|]\s+/).map((x) => x.trim()).filter(Boolean);
+      if (bits.length >= 2 && !job.company) { [job.company, job.location] = [bits[0], bits.slice(1).join(', ')]; continue; }
+      if (!job.company && !looksLikePlace(line)) job.company = line;
+      else if (!job.location && looksLikePlace(line)) job.location = line;
+    }
+  });
+  return [...jobs.values()].filter((j) => j.title);
+}
+
+// ---------------------------------------------------------------- import
+
+const running = new Set();
+
+/**
+ * Read new alert emails and queue their jobs in the user's chosen profile.
+ * Returns { messages, alerts, jobs, added, at }.
+ */
+export async function syncGmail(userId, { reason = 'manual' } = {}) {
+  const { users, profiles } = getDb();
+  let user = users.get(userId);
+  if (!user?.gmail) throw new GmailError('Connect Gmail first.');
+  const profile = profiles.get(user.gmail.profileId);
+  if (!profile || !canAccess(user, profile) || profile.userId !== user.id) throw new GmailError('Pick the profile that gets your alert jobs.');
+  if (running.has(userId)) return { busy: true };
+  running.add(userId);
+  const startedAt = new Date().toISOString();
+  try {
+    const since = user.gmail.lastSyncAt
+      ? `after:${Math.floor(Date.parse(user.gmail.lastSyncAt) / 1000) - 2 * 3600}` // 2h overlap; seen ids stop repeats
+      : `newer_than:${FIRST_DAYS()}d`;
+    const q = `from:(${Object.keys(ALERT_SITES).join(' OR ')}) ${since}`;
+    const seen = new Set(user.gmail.seen || []);
+    const ids = [];
+    let pageToken = '';
+    do {
+      const qs = new URLSearchParams({ q, maxResults: '50', ...(pageToken && { pageToken }) });
+      const list = await gmailGet(user, `/messages?${qs}`);
+      for (const m of list.messages || []) if (!seen.has(m.id)) ids.push(m.id);
+      pageToken = list.nextPageToken || '';
+    } while (pageToken && ids.length < MAX_MESSAGES);
+
+    const opts = searchOptions(profile);
+    const candidate = candidateFrom(opts);
+    const exclude = opts.exclude.map((w) => new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i'));
+    const found = [];
+    let alerts = 0;
+    for (const id of ids.slice(0, MAX_MESSAGES)) {
+      const msg = await gmailGet(user, `/messages/${id}?format=full`);
+      seen.add(id);
+      const site = alertSite(msg);
+      if (!site) continue;
+      alerts++;
+      const postedAt = msg.internalDate ? new Date(Number(msg.internalDate)).toISOString() : startedAt;
+      for (const a of jobsFromAlert(messageBody(msg), site)) {
+        if (exclude.some((r) => r.test(a.title))) continue;
+        const pay = a.salaryText ? parseSalary(a.salaryText) : { min: null, max: null };
+        const job = {
+          source: 'gmail',
+          id: `gmail:${a.key}`,
+          title: a.title,
+          company: a.company,
+          url: a.url,
+          platform: platformOf(a.url) || site,
+          location: a.location,
+          workType: detectWorkType({ title: a.title, location: a.location }),
+          tags: [],
+          salaryMin: pay.min, salaryMax: pay.max, salaryText: a.salaryText,
+          postedAt,
+          description: '',
+          via: `${site} alert`,
+        };
+        // The site picked these for you; the title alone rarely names skills, so fit may be unknown.
+        if (jobSkills(job).size) Object.assign(job, (({ fit, matchedSkills, missingSkills, notes }) => ({ fit, matchedSkills, missingSkills, fitNotes: notes }))(jobFit(job, candidate)));
+        if (opts.minFit && job.fit != null && job.fit < opts.minFit) continue;
+        found.push(job);
+      }
+    }
+    // Newest emails first; within the same fit band, as the emails listed them.
+    found.sort((a, b) => Math.floor((b.fit ?? 50) / 10) - Math.floor((a.fit ?? 50) / 10) || b.postedAt.localeCompare(a.postedAt));
+    const { added } = queueJobs(profile, found, { runAt: startedAt, reason: 'gmail' });
+
+    const summary = { at: startedAt, reason, messages: ids.length, alerts, jobs: found.length, added: added.length, profileId: profile.id };
+    user = users.get(userId);
+    users.update(userId, {
+      gmail: { ...user.gmail, status: 'ok', error: '', lastSyncAt: startedAt, lastSync: summary, seen: [...seen].slice(-KEEP_SEEN) },
+    });
+    return summary;
+  } catch (e) {
+    const u = users.get(userId);
+    if (u?.gmail) users.update(userId, { gmail: { ...u.gmail, lastSync: { at: startedAt, reason, error: e.message } } });
+    throw e;
+  } finally {
+    running.delete(userId);
+  }
+}
+
+/** Users whose Gmail import is due (approved, connected and working, a profile chosen). */
+export function dueGmailUsers(now = Date.now()) {
+  return getDb().users.filter((u) => u.status === 'approved' && u.gmail?.status === 'ok' && u.gmail.profileId
+    && (!u.gmail.lastSyncAt || now - Date.parse(u.gmail.lastSyncAt) >= SYNC_HOURS() * 3600_000)
+    && !(u.gmail.lastSync?.error && now - Date.parse(u.gmail.lastSync.at) < 3600_000)); // failed: retry after an hour
+}
+
+/** Import due users' alerts every few minutes (each user every GMAIL_SYNC_HOURS). Returns a stop function. */
+export function startGmailSync({ everyMs = 10 * 60_000 } = {}) {
+  let busy = false;
+  const pass = async () => {
+    if (busy || !process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) return;
+    busy = true;
+    try {
+      for (const u of dueGmailUsers()) {
+        try {
+          const r = await syncGmail(u.id, { reason: 'schedule' });
+          if (!r.busy) console.log(`[gmail] ${u.email}: ${r.alerts} alert emails, ${r.jobs} jobs, ${r.added} new`);
+        } catch (e) {
+          console.error(`[gmail] ${u.email}: ${e.message}`);
+        }
+      }
+    } finally {
+      busy = false;
+    }
+  };
+  const timer = setInterval(() => { pass().catch(() => {}); }, everyMs);
+  timer.unref?.();
+  setTimeout(() => pass().catch(() => {}), 60_000).unref?.();
+  return () => clearInterval(timer);
+}

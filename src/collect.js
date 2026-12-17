@@ -114,6 +114,10 @@ export async function fetchAllDetailed(opts, cache = null, { waitMs = null } = {
         status.push({ source: s.name, skipped: `no API key (${s.keyHint || 'see .env.example'})` });
         return false;
       }
+      if (s.wideOnly && !opts.wide) {
+        status.push({ source: s.name, skipped: 'wider searches only (Search now / "Wider search")' });
+        return false;
+      }
       return true;
     });
 

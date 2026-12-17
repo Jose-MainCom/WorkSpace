@@ -3,192 +3,305 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Profiles &amp; queue · Job Collector</title>
+<title>Job Collector</title>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<header class="top">
-  <div class="wrap">
-    <nav id="nav" class="nav"></nav>
-    <h1>Job Collector</h1>
-    <p class="sub" id="hello"></p>
-  </div>
-</header>
+<div class="shell">
+<aside id="nav" class="side" aria-label="Main"></aside>
+<div class="main">
+  <header class="topbar">
+    <button type="button" class="menu-btn" id="menuBtn" aria-label="Menu">☰</button>
+    <div class="titles">
+      <div class="crumbs" id="crumbs"></div>
+      <h1 id="pageTitle">Overview</h1>
+      <p class="sub" id="hello"></p>
+    </div>
+    <div class="top-actions" id="topActions"></div>
+  </header>
 
-<main class="wrap">
+<main class="content">
   <div id="flash" class="site-msg" role="status"></div>
+
+  <!-- ============================================================ overview -->
+  <section id="view-overview" class="view" hidden>
+    <div class="kpis" id="kpis"></div>
+    <div class="section-title"><h2>Your workflow</h2><span class="meta">Each step feeds the next: set it up once, then work the queue.</span></div>
+    <div class="flow" id="flow"></div>
+    <div class="section-title"><h2>Pipeline by profile</h2>
+      <div class="legend"><span><i class="f-new"></i>New</span><span><i class="f-saved"></i>Saved</span><span><i class="f-applied"></i>Applied</span><span><i class="f-interview"></i>Interview</span><span><i class="f-offer"></i>Offer</span></div>
+    </div>
+    <div class="panel table-card"><div class="site-table-wrap"><table class="site-table">
+      <thead><tr><th>Profile</th><th>Autopilot</th><th>Last search</th><th>Pipeline</th><th class="num">New</th><th class="num">Applied</th><th class="num">Interviews</th><th></th></tr></thead>
+      <tbody id="profileTable"></tbody>
+    </table></div></div>
+  </section>
 
   <!-- ============================================================ profiles -->
   <section id="view-profiles" class="view" hidden>
     <div class="bar">
-      <h2>Profiles</h2>
-      <button type="button" class="primary" id="newProfile">New profile</button>
+      <p class="hint" style="margin:0;max-width:720px">Each profile is a candidate and the jobs they want. Upload a resume to fill it in;
+        with autopilot on, its search runs on a schedule and new matches land in its apply queue with a ready cover letter.
+        Applications are always sent by you: job sites don't allow automated applying.</p>
+      <button type="button" class="primary" id="newProfile">+ New profile</button>
     </div>
-    <p class="hint">Each profile is a candidate and the kind of job they want. With autopilot on, its search runs on a
-      schedule and new matches land in its apply queue with a ready cover letter and answers.
-      Applications are sent by you: job sites don't allow automated applying.</p>
-    <div id="profileList"></div>
+    <div id="profileList" class="profile-cards"></div>
   </section>
 
   <!-- ============================================================ profile editor -->
   <section id="view-edit" class="view" hidden>
-    <div class="bar"><h2 id="editTitle">New profile</h2><a href="#profiles" class="btn">Back</a></div>
-    <form id="profileForm" class="panel" autocomplete="off">
-      <div class="resume-box" id="pResumeBox">
-        <div class="resume-head">
-          <div>
-            <span class="label">Fill from resume</span>
-            <p class="hint">Upload the candidate's resume (PDF, .docx or text, up to 5 MB): skills, years of experience, contact
-              details and summary are filled in, and jobs are ranked by how well they fit it. Fields you already filled are kept.</p>
-          </div>
-          <div class="resume-actions">
-            <label class="btn" for="pResumeFile">Upload resume</label>
-            <input type="file" id="pResumeFile" accept=".pdf,.docx,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" hidden>
-          </div>
-        </div>
-        <div id="pResumeMsg" class="site-msg" role="status"></div>
-      </div>
-      <h3>Profile</h3>
-      <div class="row">
-        <div class="field"><label for="pLabel">Profile name <span class="req">required</span></label><input id="pLabel" maxlength="60" placeholder="e.g. Senior React roles"></div>
-        <div class="field"><label for="pFullName">Candidate full name <span class="req">required</span></label><input id="pFullName" maxlength="100"></div>
-      </div>
-      <div class="row">
-        <div class="field"><label for="pEmail">Contact email <span class="req">required</span></label><input id="pEmail" type="email"></div>
-        <div class="field"><label for="pPhone">Phone</label><input id="pPhone" maxlength="40"></div>
-        <div class="field"><label for="pLocation">Location</label><input id="pLocation" maxlength="100" placeholder="e.g. Austin, TX"></div>
-      </div>
-      <div class="row">
-        <div class="field"><label for="pHeadline">Headline</label><input id="pHeadline" maxlength="200" placeholder="e.g. Full-stack engineer who ships React + Node products end to end."></div>
-        <div class="field small"><label for="pYears">Years of experience</label><input id="pYears" type="number" min="0" max="60"></div>
-      </div>
-      <div class="field"><label for="pSummary">Summary</label><textarea id="pSummary" rows="3" maxlength="2000" placeholder="A few sentences about strengths and achievements; used in the cover letter."></textarea></div>
-      <div class="row">
-        <div class="field"><label for="pLinkedin">LinkedIn</label><input id="pLinkedin" placeholder="https://"></div>
-        <div class="field"><label for="pGithub">GitHub</label><input id="pGithub" placeholder="https://"></div>
-        <div class="field"><label for="pPortfolio">Portfolio</label><input id="pPortfolio" placeholder="https://"></div>
-        <div class="field"><label for="pResume">Resume link</label><input id="pResume" placeholder="https:// (PDF or Google Drive)"></div>
-      </div>
-
-      <h3>Jobs to look for</h3>
-      <div class="row">
-        <div class="field"><label for="pSkills">Skills <span class="req">required</span></label><input id="pSkills" placeholder="react, node, typescript (max 10)"></div>
-        <div class="field small"><label for="pMatch">Match</label><select id="pMatch"><option value="any">Any skill</option><option value="all">All skills</option></select></div>
-      </div>
-      <div class="row">
-        <div class="field"><label for="pKnown">Other skills <span class="opt">used to rank jobs by fit</span></label><input id="pKnown" placeholder="aws, graphql, postgresql, docker"></div>
-        <div class="field small"><label for="pMinFit">Queue jobs that fit at least</label>
-          <select id="pMinFit"><option value="0">any %</option><option value="30">30%</option><option value="50">50%</option><option value="70">70%</option></select></div>
-      </div>
-      <div class="row">
-        <div class="field">
-          <span class="label">Work type</span>
-          <div class="toggles" id="pWork">
-            <button type="button" class="toggle on" data-v="remote">Remote</button>
-            <button type="button" class="toggle on" data-v="hybrid">Hybrid</button>
-            <button type="button" class="toggle on" data-v="onsite">Onsite</button>
+    <h2 id="editTitle" hidden>New profile</h2>
+    <div class="editor">
+      <nav class="toc" aria-label="Sections">
+        <a href="#" data-sec="secResume"><span>1</span>Resume</a>
+        <a href="#" data-sec="secCandidate"><span>2</span>Candidate</a>
+        <a href="#" data-sec="secTarget"><span>3</span>Jobs to look for</a>
+        <a href="#" data-sec="secAnswers"><span>4</span>Standard answers</a>
+        <a href="#" data-sec="secCover"><span>5</span>Cover letter</a>
+        <a href="#" data-sec="secAuto"><span>6</span>Autopilot</a>
+      </nav>
+      <form id="profileForm" autocomplete="off">
+        <div class="panel form-section" id="secResume">
+          <div class="sec-head"><span class="n">1</span><div><h3>Start from the resume</h3>
+            <p>PDF, .docx or text, up to 5 MB. Skills, years, contact details and summary are filled in; fields you already filled are kept.</p></div></div>
+          <div class="resume-box" id="pResumeBox">
+            <div class="resume-head">
+              <div><span class="label">Upload the candidate's resume</span>
+                <p class="hint">Jobs are ranked by how well they fit it. The file itself is not stored.</p></div>
+              <div class="resume-actions">
+                <label class="btn" for="pResumeFile">Upload resume</label>
+                <input type="file" id="pResumeFile" accept=".pdf,.docx,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" hidden>
+              </div>
+            </div>
+            <div id="pResumeMsg" class="site-msg" role="status"></div>
           </div>
         </div>
-        <div class="field small"><label for="pCountry">Region</label><select id="pCountry"></select></div>
-        <div class="field small"><label for="pDays">Posted within</label>
-          <select id="pDays"><option value="1">24 hours</option><option value="3">3 days</option><option value="7" selected>7 days</option><option value="14">14 days</option><option value="30">30 days</option></select></div>
-      </div>
-      <div class="row">
-        <div class="field"><span class="label">Salary per year <span class="opt">optional</span></span>
-          <div class="salary"><input id="pSalMin" placeholder="Min, e.g. 90k"><span>–</span><input id="pSalMax" placeholder="Max"></div></div>
-        <div class="field"><label for="pExclude">Skip titles with</label><input id="pExclude" placeholder="e.g. principal, intern"></div>
-        <div class="field"><label for="pPlatforms">Prefer links from</label><input id="pPlatforms" placeholder="ziprecruiter, indeed, jobright"></div>
-      </div>
 
-      <h3>Standard answers</h3>
-      <div class="row">
-        <div class="field"><label for="aAuth">Work authorization</label><input id="aAuth" maxlength="200" placeholder="e.g. US citizen / Green card / H-1B"></div>
-        <div class="field small"><label for="aSponsor">Needs sponsorship</label><select id="aSponsor"><option value="">—</option><option>No</option><option>Yes</option></select></div>
-        <div class="field small"><label for="aRelocate">Willing to relocate</label><select id="aRelocate"><option value="">—</option><option>Yes</option><option>No</option><option>Maybe</option></select></div>
-      </div>
-      <div class="row">
-        <div class="field"><label for="aNotice">Notice period</label><input id="aNotice" maxlength="100" placeholder="e.g. 2 weeks"></div>
-        <div class="field"><label for="aSalary">Salary expectation</label><input id="aSalary" maxlength="100" placeholder="e.g. $140k–160k"></div>
-      </div>
-      <div class="field"><label for="aExtra">Other answers / notes</label><textarea id="aExtra" rows="2" maxlength="3000"></textarea></div>
+        <div class="panel form-section" id="secCandidate">
+          <div class="sec-head"><span class="n">2</span><div><h3>Candidate</h3><p>Used for the application details and the cover letter.</p></div></div>
+          <div class="row">
+            <div class="field"><label for="pLabel">Profile name <span class="req">required</span></label><input id="pLabel" maxlength="60" placeholder="e.g. Senior React roles"></div>
+            <div class="field"><label for="pFullName">Full name <span class="req">required</span></label><input id="pFullName" maxlength="100"></div>
+          </div>
+          <div class="row">
+            <div class="field"><label for="pEmail">Contact email <span class="req">required</span></label><input id="pEmail" type="email"></div>
+            <div class="field"><label for="pPhone">Phone</label><input id="pPhone" maxlength="40"></div>
+            <div class="field"><label for="pLocation">Location</label><input id="pLocation" maxlength="100" placeholder="e.g. Austin, TX"></div>
+          </div>
+          <div class="row">
+            <div class="field"><label for="pHeadline">Headline</label><input id="pHeadline" maxlength="200" placeholder="e.g. Full-stack engineer who ships React + Node products end to end."></div>
+            <div class="field small"><label for="pYears">Years of experience</label><input id="pYears" type="number" min="0" max="60"></div>
+          </div>
+          <div class="row"><div class="field"><label for="pSummary">Summary</label><textarea id="pSummary" rows="3" maxlength="2000" placeholder="A few sentences about strengths and achievements; used in the cover letter."></textarea></div></div>
+          <div class="row">
+            <div class="field"><label for="pLinkedin">LinkedIn</label><input id="pLinkedin" placeholder="https://"></div>
+            <div class="field"><label for="pGithub">GitHub</label><input id="pGithub" placeholder="https://"></div>
+          </div>
+          <div class="row">
+            <div class="field"><label for="pPortfolio">Portfolio</label><input id="pPortfolio" placeholder="https://"></div>
+            <div class="field"><label for="pResume">Resume link</label><input id="pResume" placeholder="https:// (PDF or Google Drive)"></div>
+          </div>
+        </div>
 
-      <h3>Cover letter template</h3>
-      <p class="hint">Placeholders: {company} {title} {matched} {skills} {headline} {summary} {years} {fullName} {email} {phone} {location} {links}</p>
-      <textarea id="pCover" rows="10" maxlength="5000"></textarea>
+        <div class="panel form-section" id="secTarget">
+          <div class="sec-head"><span class="n">3</span><div><h3>Jobs to look for</h3><p>What the searches and autopilot look for, and how matches are ranked.</p></div></div>
+          <div class="row">
+            <div class="field"><label for="pSkills">Skills to search for <span class="req">required</span></label><input id="pSkills" placeholder="react, node, typescript (max 10)"></div>
+            <div class="field small"><label for="pMatch">Match</label><select id="pMatch"><option value="any">Any skill</option><option value="all">All skills</option></select></div>
+          </div>
+          <div class="row">
+            <div class="field"><label for="pKnown">Other skills <span class="opt">used to rank jobs by fit</span></label><input id="pKnown" placeholder="aws, graphql, postgresql, docker"></div>
+            <div class="field small"><label for="pMinFit">Queue jobs that fit at least</label>
+              <select id="pMinFit"><option value="0">any %</option><option value="30">30%</option><option value="50">50%</option><option value="70">70%</option></select></div>
+          </div>
+          <div class="row">
+            <div class="field">
+              <span class="label">Work type</span>
+              <div class="toggles" id="pWork">
+                <button type="button" class="toggle on" data-v="remote">Remote</button>
+                <button type="button" class="toggle on" data-v="hybrid">Hybrid</button>
+                <button type="button" class="toggle on" data-v="onsite">Onsite</button>
+              </div>
+            </div>
+            <div class="field small"><label for="pCountry">Region</label><select id="pCountry"></select></div>
+            <div class="field small"><label for="pDays">Posted within</label>
+              <select id="pDays"><option value="1">24 hours</option><option value="3">3 days</option><option value="7" selected>7 days</option><option value="14">14 days</option><option value="30">30 days</option></select></div>
+          </div>
+          <div class="row">
+            <div class="field"><span class="label">Salary per year <span class="opt">optional</span></span>
+              <div class="salary"><input id="pSalMin" placeholder="Min, e.g. 90k"><span>–</span><input id="pSalMax" placeholder="Max"></div></div>
+            <div class="field"><label for="pExclude">Skip titles with</label><input id="pExclude" placeholder="e.g. principal, intern"></div>
+            <div class="field"><label for="pPlatforms">Prefer links from</label><input id="pPlatforms" placeholder="ziprecruiter, indeed, jobright"></div>
+          </div>
+        </div>
 
-      <h3>Autopilot</h3>
-      <div class="row">
-        <div class="field"><label class="check"><input type="checkbox" id="autoOn"> Search automatically and fill the apply queue</label></div>
-        <div class="field small"><label for="autoEvery">Every</label>
-          <select id="autoEvery"><option value="1">1 hour</option><option value="3">3 hours</option><option value="6" selected>6 hours</option><option value="12">12 hours</option><option value="24">24 hours</option></select></div>
-        <div class="field small"><label for="autoMax">New jobs per run (max)</label><input id="autoMax" type="number" min="1" max="100" value="25"></div>
-      </div>
+        <div class="panel form-section" id="secAnswers">
+          <div class="sec-head"><span class="n">4</span><div><h3>Standard answers</h3><p>Ready to copy into application forms.</p></div></div>
+          <div class="row">
+            <div class="field"><label for="aAuth">Work authorization</label><input id="aAuth" maxlength="200" placeholder="e.g. US citizen / Green card / H-1B"></div>
+            <div class="field small"><label for="aSponsor">Needs sponsorship</label><select id="aSponsor"><option value="">—</option><option>No</option><option>Yes</option></select></div>
+            <div class="field small"><label for="aRelocate">Willing to relocate</label><select id="aRelocate"><option value="">—</option><option>Yes</option><option>No</option><option>Maybe</option></select></div>
+          </div>
+          <div class="row">
+            <div class="field"><label for="aNotice">Notice period</label><input id="aNotice" maxlength="100" placeholder="e.g. 2 weeks"></div>
+            <div class="field"><label for="aSalary">Salary expectation</label><input id="aSalary" maxlength="100" placeholder="e.g. $140k–160k"></div>
+          </div>
+          <div class="row"><div class="field"><label for="aExtra">Other answers / notes</label><textarea id="aExtra" rows="2" maxlength="3000"></textarea></div></div>
+        </div>
 
-      <div class="actions">
-        <button class="primary" type="submit">Save profile</button>
-        <button type="button" class="btn danger" id="deleteProfile" hidden>Delete profile</button>
-        <span id="formError" class="error" role="alert"></span>
-      </div>
-    </form>
+        <div class="panel form-section" id="secCover">
+          <div class="sec-head"><span class="n">5</span><div><h3>Cover letter template</h3>
+            <p>Placeholders: {company} {title} {matched} {skills} {headline} {summary} {years} {fullName} {email} {phone} {location} {links}</p></div></div>
+          <textarea id="pCover" rows="10" maxlength="5000"></textarea>
+        </div>
+
+        <div class="panel form-section" id="secAuto">
+          <div class="sec-head"><span class="n">6</span><div><h3>Autopilot</h3><p>Search on a schedule and fill the apply queue. It never applies for you.</p></div></div>
+          <div class="row">
+            <div class="field"><label class="check"><input type="checkbox" id="autoOn"> Search automatically and fill the apply queue</label></div>
+            <div class="field small"><label for="autoEvery">Every</label>
+              <select id="autoEvery"><option value="1">1 hour</option><option value="3">3 hours</option><option value="6" selected>6 hours</option><option value="12">12 hours</option><option value="24">24 hours</option></select></div>
+            <div class="field small"><label for="autoMax">New jobs per run (max)</label><input id="autoMax" type="number" min="1" max="100" value="25"></div>
+          </div>
+          <div class="row">
+            <div class="field"><label for="autoDepth">Scheduled runs search</label>
+              <select id="autoDepth">
+                <option value="standard">Standard: job boards and career sites (no search credits)</option>
+                <option value="wide">Wider: + Google (LinkedIn, Indeed, ZipRecruiter…), about 10 credits a run</option>
+                <option value="deep">Deep: + every skill on each job site, up to 40 credits a run</option>
+              </select>
+              <p class="hint">"Search now" in the apply queue is always a deep search.</p></div>
+          </div>
+        </div>
+
+        <div class="actions sticky-actions">
+          <button class="primary" type="submit">Save profile</button>
+          <a href="#profiles" class="btn">Cancel</a>
+          <span id="formError" class="error" role="alert"></span>
+          <button type="button" class="btn danger" id="deleteProfile" style="margin-left:auto" hidden>Delete profile</button>
+        </div>
+      </form>
+    </div>
   </section>
 
-  <!-- ============================================================ queue -->
+  <!-- ============================================================ queue (review & apply) -->
   <section id="view-queue" class="view" hidden>
+    <h2 id="queueTitle" hidden>Apply queue</h2>
     <div class="bar">
-      <h2 id="queueTitle">Apply queue</h2>
       <div class="bar-right">
-        <button type="button" class="btn" id="runNow">Search now</button>
-        <a href="#profiles" class="btn">Back</a>
+        <label class="meta" for="queueProfileSel">Profile</label>
+        <select id="queueProfileSel"></select>
+      </div>
+      <div class="bar-right">
+        <a class="btn" id="queueCsv" href="#" download title="Download the job links in this stage as a spreadsheet (CSV)">⤓ Export CSV</a>
+        <a class="btn" id="queueEdit" href="#profiles">Edit profile</a>
+        <button type="button" class="primary" id="runNow" title="Deep search: job boards, then Google for every skill on ZipRecruiter, Indeed, LinkedIn and career sites, with more result pages">Search now</button>
       </div>
     </div>
-    <div class="meta" id="queueInfo"></div>
-    <div class="toggles single" id="queueTabs"></div>
+    <div class="meta spaced" id="queueInfo"></div>
+    <div id="queueTabs"></div>
     <div id="queueList"></div>
+  </section>
+
+  <!-- ============================================================ pipeline board -->
+  <section id="view-pipeline" class="view" hidden>
+    <div class="bar">
+      <div class="bar-right">
+        <label class="meta" for="boardProfile">Profile</label>
+        <select id="boardProfile"><option value="">All profiles</option></select>
+      </div>
+      <span class="meta">Drag a card to another column, or change its status, to move it along.</span>
+    </div>
+    <div class="board spaced" id="board"></div>
   </section>
 
   <!-- ============================================================ account -->
   <section id="view-account" class="view" hidden>
-    <h2>Account</h2>
-    <div class="panel">
-      <h3>API token</h3>
-      <p class="hint">For your own tools: send <code>Authorization: Bearer &lt;token&gt;</code> to
-        <code>/api/search</code>, <code>/api/profiles</code>, <code>/api/profiles/&lt;id&gt;/matches?status=new</code> and
-        <code>PATCH /api/matches/&lt;id&gt;</code>.</p>
-      <div id="tokenInfo" class="meta"></div>
-      <div class="actions"><button type="button" class="btn" id="newToken">Create new token</button><button type="button" class="btn" id="revokeToken">Revoke token</button></div>
-      <pre id="tokenOut" class="token" hidden></pre>
-    </div>
-    <form class="panel" id="pwForm" autocomplete="off">
-      <h3>Change password</h3>
-      <div class="row">
-        <div class="field"><label for="pwCur">Current password</label><input id="pwCur" type="password" autocomplete="current-password"></div>
-        <div class="field"><label for="pwNew">New password</label><input id="pwNew" type="password" autocomplete="new-password" minlength="10"></div>
+    <div class="settings-grid">
+      <div class="panel feature" id="gmailPanel">
+        <h3>Gmail job alerts</h3>
+        <p class="hint">Bring the job alerts that LinkedIn, Indeed, ZipRecruiter, Glassdoor and Dice email you into a
+          profile's apply queue. These are the jobs those sites picked for your own accounts there.</p>
+        <div id="gmailOff" hidden>
+          <p class="hint">Not set up on this server yet: the administrator needs to add <code>GOOGLE_CLIENT_ID</code> and
+            <code>GOOGLE_CLIENT_SECRET</code> (see the README, "Google sign-in and Gmail job alerts").</p>
+        </div>
+        <div id="gmailNew" hidden>
+          <ol class="gmail-steps">
+            <li>On LinkedIn, Indeed and ZipRecruiter, signed in with your Gmail account, turn on <b>job alerts</b> for the roles you want (sent by email).</li>
+            <li>Click <b>Connect Gmail</b> and allow <i>read</i> access. Only emails from those job sites are read, and only the jobs in them are kept. Nothing is ever sent or changed.</li>
+            <li>Pick the profile that gets the jobs. New alerts are imported every few hours, or click <b>Import now</b>.</li>
+          </ol>
+          <a class="primary" id="gmailConnect" href="/api/auth/google/start?mode=gmail">Connect Gmail</a>
+        </div>
+        <div id="gmailOn" hidden>
+          <div class="meta"><span id="gmailEmail"></span> · <span id="gmailState"></span></div>
+          <div class="row tight">
+            <label>Put the jobs in <select id="gmailProfile"></select></label>
+          </div>
+          <div class="actions">
+            <button type="button" class="btn" id="gmailSync">Import now</button>
+            <a class="btn" id="gmailReconnect" href="/api/auth/google/start?mode=gmail" hidden>Reconnect Gmail</a>
+            <button type="button" class="btn danger" id="gmailDisconnect">Disconnect</button>
+          </div>
+          <div class="meta spaced" id="gmailLast"></div>
+        </div>
       </div>
-      <div class="actions"><button class="btn" type="submit">Change password</button></div>
-    </form>
-    <div class="panel">
-      <h3>Sessions</h3>
-      <button type="button" class="btn" id="logoutAll">Log out on all devices</button>
+      <div class="stack-col">
+        <div class="panel" id="googlePanel" hidden>
+          <h3>Sign in with Google</h3>
+          <div id="googleInfo" class="meta"></div>
+          <div class="actions">
+            <a class="btn" id="googleLink" href="/api/auth/google/start?mode=link">Connect Google sign-in</a>
+            <button type="button" class="btn" id="googleUnlink" hidden>Stop signing in with Google</button>
+          </div>
+        </div>
+        <form class="panel" id="pwForm" autocomplete="off">
+          <h3 id="pwTitle">Change password</h3>
+          <div class="row">
+            <div class="field" id="pwCurField"><label for="pwCur">Current password</label><input id="pwCur" type="password" autocomplete="current-password"></div>
+            <div class="field"><label for="pwNew">New password</label><input id="pwNew" type="password" autocomplete="new-password" minlength="10"></div>
+          </div>
+          <div class="actions"><button class="btn" type="submit">Save password</button></div>
+        </form>
+      </div>
+      <div class="panel">
+        <h3>API token</h3>
+        <p class="hint">For your own tools: send <code>Authorization: Bearer &lt;token&gt;</code> to
+          <code>/api/search</code>, <code>/api/profiles</code>, <code>/api/profiles/&lt;id&gt;/matches?status=new</code> and
+          <code>PATCH /api/matches/&lt;id&gt;</code>.</p>
+        <div id="tokenInfo" class="meta"></div>
+        <div class="actions"><button type="button" class="btn" id="newToken">Create new token</button><button type="button" class="btn danger" id="revokeToken">Revoke token</button></div>
+        <pre id="tokenOut" class="token spaced" hidden></pre>
+      </div>
+      <div class="panel">
+        <h3>Sessions</h3>
+        <p class="hint">Signs you out on every browser and device, including this one.</p>
+        <button type="button" class="btn danger" id="logoutAll">Log out on all devices</button>
+      </div>
     </div>
   </section>
 
   <!-- ============================================================ admin -->
   <section id="view-admin" class="view" hidden>
-    <h2>Admin</h2>
-    <div class="meta" id="adminOverview"></div>
-    <div class="toggles single" id="adminTabs">
-      <button type="button" class="toggle on" data-v="pending">Waiting for approval</button>
-      <button type="button" class="toggle" data-v="approved">Approved</button>
-      <button type="button" class="toggle" data-v="suspended">Suspended</button>
-      <button type="button" class="toggle" data-v="rejected">Rejected</button>
-      <button type="button" class="toggle" data-v="">All</button>
+    <div class="kpis" id="adminOverview"></div>
+    <div class="section-title"><h2>Accounts</h2>
+      <div class="seg" id="adminTabs">
+        <button type="button" class="toggle on" data-v="pending">Waiting</button>
+        <button type="button" class="toggle" data-v="approved">Approved</button>
+        <button type="button" class="toggle" data-v="suspended">Suspended</button>
+        <button type="button" class="toggle" data-v="rejected">Rejected</button>
+        <button type="button" class="toggle" data-v="">All</button>
+      </div>
     </div>
-    <div class="site-table-wrap"><table class="site-table">
-      <thead><tr><th>Name</th><th>Email</th><th>Company / note</th><th>Profiles</th><th>Since</th><th>Status</th><th></th></tr></thead>
+    <div class="panel table-card"><div class="site-table-wrap"><table class="site-table">
+      <thead><tr><th>Name</th><th>Email</th><th>Company / note</th><th class="num">Profiles</th><th>Since</th><th>Status</th><th></th></tr></thead>
       <tbody id="userRows"></tbody>
-    </table></div>
+    </table></div></div>
   </section>
 </main>
+</div>
+</div>
 
 <script src="/nav.js"></script>
 <script src="/dashboard.js"></script>

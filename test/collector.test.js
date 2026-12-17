@@ -182,3 +182,45 @@ test('fetchAllDetailed: slow sources answer later from the cache (waitMs)', asyn
     if (prev === undefined) delete process.env.DISCOVER; else process.env.DISCOVER = prev;
   }
 });
+
+test('.NET and C# roles: matched in titles, not in look-alikes', () => {
+  const ex = expandStack(['.net', 'c#']);
+  const hits = (title) => matchStack({ title, tags: [], description: '' }, ex);
+  assert.deepEqual(hits('Software Engineer (C#/.NET)'), ['.net', 'c#']);
+  assert.deepEqual(hits('ASP.NET Core Engineer'), ['.net']);
+  assert.deepEqual(hits('Blazor Developer'), ['.net']);
+  assert.deepEqual(hits('Dotnet developer'), ['.net']);
+  for (const t of ['Network Engineer', 'Senior Engineer - Net Zero', 'C++ developer', 'Clinical Data Specialist']) assert.deepEqual(hits(t), [], t);
+});
+
+test('region filter knows local country names; Arbeitnow jobs without a country are German', () => {
+  const ar = (location) => ALL_SOURCES.arbeitnow.map({ slug: location, title: '.NET Developer', company_name: `Z ${location}`, url: `https://arbeitnow.com/${encodeURIComponent(location)}`, location, tags: [], created_at: 1765000000 });
+  assert.deepEqual(ar('Zwolle, Overijssel, Nederland').countries, ['nl']);
+  assert.deepEqual(ar('Berlin-Mitte').countries, ['de'], 'Arbeitnow names no country: Germany');
+  assert.deepEqual(ar('Wien, Österreich').countries, ['at']);
+  const jobs = ['Zwolle, Overijssel, Nederland', 'Berlin-Mitte', 'Remote'].map((l) => ({ ...ar(l), workType: 'onsite' }));
+  const kept = (country) => filterJobs(jobs, { stack: ['.net'], workTypes: ['onsite'], country, platforms: [] }).map((j) => j.location);
+  assert.deepEqual(kept('us'), [], 'no European jobs in a US search');
+  assert.deepEqual(kept('de').sort(), ['Berlin-Mitte', 'Remote']);
+  assert.deepEqual(kept('nl'), ['Zwolle, Overijssel, Nederland']);
+});
+
+test('Himalayas: keyword search in the wanted country; allowed countries kept for the filter', async () => {
+  const { installMockFetch, mockCalls } = await import('../dev/mock-fetch.js');
+  const real = globalThis.fetch;
+  installMockFetch();
+  try {
+    mockCalls.length = 0;
+    await ALL_SOURCES.himalayas.fetch({ stack: ['.net', 'c#'], country: 'us', maxPages: 2 });
+    const urls = mockCalls.filter((c) => c.host === 'himalayas.app').map((c) => new URL(c.url));
+    assert.deepEqual(urls.map((u) => [u.pathname, u.searchParams.get('q'), u.searchParams.get('country'), u.searchParams.get('page')]),
+      [['/jobs/api/search', '.net', 'US', '1'], ['/jobs/api/search', 'c#', 'US', '1']], 'one search per skill (a short page ends it)');
+  } finally { globalThis.fetch = real; }
+  assert.equal(ALL_SOURCES.himalayas.byKeyword, true);
+  const map = (locationRestrictions) => ALL_SOURCES.himalayas.map({ guid: 'g', title: '.NET Dev', companyName: 'H', applicationLink: 'https://himalayas.app/g', locationRestrictions, pubDate: 1765000000 });
+  assert.deepEqual([map(['United States']).location, map(['United States']).countries], ['United States', ['us']]);
+  const many = map(['Austria', 'Belgium', 'Germany', 'United States', 'Canada']);
+  assert.equal(many.location, 'Remote (United States + 4 countries)');
+  assert.deepEqual(many.countries.sort(), ['at', 'be', 'ca', 'de', 'us']);
+  assert.deepEqual([map([]).location, map([]).countries], ['Remote', undefined], 'worldwide');
+});

@@ -68,6 +68,19 @@
     b.onclick = () => { b.classList.toggle('on'); updatePlatformNote(); };
   });
   $('platformsOnly').addEventListener('change', () => updatePlatformNote());
+  // Search depth: standard / wide (+ Google) / deep (+ Google per skill and job site)
+  const DEPTH_HINT = {
+    standard: 'Job boards and company career sites.',
+    wide: '+ Google: LinkedIn, Indeed, ZipRecruiter, Dice, career sites.',
+    deep: '+ every skill searched on ZipRecruiter, Indeed and LinkedIn one by one. Most links, most credits.',
+  };
+  const depth = () => document.querySelector('#depth .toggle.on')?.dataset.v || 'standard';
+  function setDepth(d) {
+    document.querySelectorAll('#depth .toggle').forEach((b) => b.classList.toggle('on', b.dataset.v === d));
+    $('depthHint').textContent = DEPTH_HINT[d] || '';
+    updatePlatformNote();
+  }
+  document.querySelectorAll('#depth .toggle').forEach((b) => { b.onclick = () => setDepth(b.dataset.v); });
   document.querySelectorAll('#match .toggle').forEach((b) => {
     b.onclick = () => {
       document.querySelectorAll('#match .toggle').forEach((x) => x.classList.remove('on'));
@@ -166,6 +179,7 @@
     }
     if ($('strict').checked) p.set('strict', '1');
     if ($('platformsOnly').checked) p.set('platformsOnly', '1');
+    if (depth() !== 'standard') p.set('depth', depth());
     p.set('country', $('country').value || pendingCountry); // region list may still be loading
     const plats = [...document.querySelectorAll('#platforms .toggle.on')].map((b) => b.dataset.v);
     p.set('platforms', plats.length ? plats.join(',') : 'none');
@@ -187,10 +201,11 @@
     for (const id of ['salaryMin', 'salaryMax', 'days', 'exclude']) $(id).value = p.get(id) || '';
     $('strict').checked = p.get('strict') === '1';
     $('platformsOnly').checked = p.get('platformsOnly') === '1';
+    setDepth(['wide', 'deep'].includes(p.get('depth')) ? p.get('depth') : p.get('deep') === '1' ? 'deep' : p.get('wide') === '1' ? 'wide' : 'standard');
     pendingCountry = p.get('country') || 'us';
     $('country').value = pendingCountry;
     $('country').onchange = () => { pendingCountry = $('country').value; };
-    const plats = (p.get('platforms') || 'ziprecruiter,indeed,jobright').split(',');
+    const plats = (p.get('platforms') || 'ziprecruiter,indeed,jobright,linkedin').split(',');
     document.querySelectorAll('#platforms .toggle').forEach((b) => b.classList.toggle('on', plats.includes(b.dataset.v)));
     updatePlatformNote();
     // resume fit: from this browser's saved resume skills, or from a shared link's "known" list
@@ -219,13 +234,17 @@
   function updatePlatformNote() {
     if (!linkSources) return;
     const wanted = [...document.querySelectorAll('#platforms .toggle.on')].map((b) => b.dataset.v);
-    const missing = wanted.filter((p) => !linkSources.some((s) => s.enabled && s.linksTo.includes(p)));
+    const usable = (s) => s.enabled && (!s.wideOnly || depth() !== 'standard');
+    const missing = wanted.filter((p) => !linkSources.some((s) => usable(s) && s.linksTo.includes(p)));
+    const webReady = linkSources.some((s) => s.wideOnly && s.enabled);
     const note = $('platformNote');
     if (!missing.length) { note.hidden = true; return; }
     const names = missing.map((p) => PLATFORM_NAMES[p] || p).join(', ');
     note.hidden = false;
-    note.textContent = `${names} links need an API key on the server (JSEARCH_API_KEY or SERPAPI_KEY in .env; `
-      + `ZipRecruiter's own API needs ZIPRECRUITER_API_KEY). These sites don't allow scraping. `
+    note.textContent = (webReady && depth() === 'standard'
+      ? `Pick "Wider" or "Deep" search depth to get ${names} links through Google. `
+      : `${names} links need an API key on the server: SERPER_API_KEY, BRAVE_API_KEY or SERPAPI_KEY (Google search, `
+        + `used by the Wider and Deep search depths), or JSEARCH_API_KEY (Google for Jobs). These sites don't allow scraping. `)
       + ($('platformsOnly').checked
         ? 'With "Only show jobs…" on, you will get no results from them until a key is set.'
         : 'Until then you get company career sites and remote job boards.');
@@ -237,6 +256,10 @@
     if (!stack.length) { $('formError').textContent = 'Add at least one technology to your stack.'; return; }
     $('go').disabled = true;
     $('loading').hidden = false;
+    $('loadingText').textContent = {
+      deep: 'Deep search: job boards, then Google for every skill on ZipRecruiter, Indeed, LinkedIn and career sites… this can take up to a minute.',
+      wide: 'Wider search: job boards plus Google (LinkedIn, Indeed, ZipRecruiter, career sites)… this can take up to a minute.',
+    }[p.get('depth')] || 'Searching job boards… the first search can take up to 30 seconds. Repeat searches are cached.';
     $('results').hidden = true;
     history.replaceState(null, '', `?${p}`);
     try { localStorage.setItem(STORE_KEY, p.toString()); } catch { /* storage unavailable */ }
@@ -281,7 +304,7 @@
     return d <= 0 ? 'today' : d === 1 ? '1 day ago' : d < 60 ? `${d} days ago` : new Date(iso).toLocaleDateString();
   }
   const safeUrl = (u) => (/^https?:\/\//i.test(u || '') ? u : '#');
-  const PLATFORM_NAMES = { indeed: 'Indeed', ziprecruiter: 'ZipRecruiter', jobright: 'Jobright', linkedin: 'LinkedIn', glassdoor: 'Glassdoor', greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby', workable: 'Workable', smartrecruiters: 'SmartRecruiters', recruitee: 'Recruitee' };
+  const PLATFORM_NAMES = { indeed: 'Indeed', ziprecruiter: 'ZipRecruiter', jobright: 'Jobright', linkedin: 'LinkedIn', glassdoor: 'Glassdoor', dice: 'Dice', builtin: 'Built In', wellfound: 'Wellfound', greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby', workable: 'Workable', smartrecruiters: 'SmartRecruiters', recruitee: 'Recruitee' };
   const siteName = (j) => PLATFORM_NAMES[j.platform] || j.platform || j.source;
 
   function renderResults() {
@@ -301,10 +324,11 @@
     $('fetched').textContent = q ? `(of ${data.count} matching)` : `matched out of ${data.fetched} scanned`;
 
     $('sources').innerHTML = data.status.map((s) => {
+      if (s.skipped && s.source === 'websearch' && /wider/.test(s.skipped)) return `<span class="src" title="${esc(s.skipped)}">Google search: pick Wider or Deep</span>`;
       if (s.skipped) return `<span class="src" title="${esc(s.skipped)}">${esc(s.source)}: skipped</span>`;
       if (s.pending) return `<span class="src" title="${esc(s.error)}">${esc(s.source)}: loading…</span>`;
       if (!s.ok) return `<span class="src fail" title="${esc(s.error)}">${esc(s.source)}: failed</span>`;
-      const label = s.source === 'boards' ? 'company boards' : s.source;
+      const label = { boards: 'company boards', websearch: 'Google search' }[s.source] || s.source;
       return `<span class="src" title="${esc(s.note || '')}">${esc(label)}: ${s.count}${s.note ? ` · ${esc(s.note.split(' company')[0])}` : ''}${s.cached ? ' (cached)' : ''}</span>`;
     }).join('');
 

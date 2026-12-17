@@ -23,6 +23,8 @@ import { ALL_SOURCES, REMOTE_ONLY } from './sources/index.js';
 import { getStore, parseSiteRef, siteId } from './sites.js';
 import { checkBoard, guessCompany, warmBoards } from './sources/boards.js';
 import { handleApi } from './api.js';
+import { startGmailSync } from './gmail.js';
+import { googleConfigured } from './google.js';
 import { parseCookies, readSession, userFromToken, ensureAdmin, COOKIE } from './auth.js';
 import { startAutopilot } from './autopilot.js';
 
@@ -37,8 +39,11 @@ const LINKS_TO = {
   jsearch: ['ziprecruiter', 'indeed', 'jobright', 'linkedin', 'glassdoor'],
   serpapi: ['ziprecruiter', 'indeed', 'jobright', 'linkedin', 'glassdoor'],
   ziprecruiter: ['ziprecruiter'],
+  websearch: ['linkedin', 'indeed', 'ziprecruiter', 'dice', 'builtin', 'wellfound'],
 };
 const SEARCH_WAIT_SECONDS = Number(process.env.SEARCH_WAIT_SECONDS || 12);
+// Wider searches send many more API requests: wait longer before answering.
+const WIDE_WAIT_SECONDS = Number(process.env.WIDE_WAIT_SECONDS || 45);
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
@@ -203,7 +208,8 @@ async function search(opts) {
   if (!inflight.has(key)) {
     inflight.set(key, (async () => {
       try {
-        const { jobs: raw, status } = await fetchAllDetailed(opts, cache, { waitMs: SEARCH_WAIT_SECONDS * 1000 });
+        const waitMs = (opts.wide ? Math.max(WIDE_WAIT_SECONDS, SEARCH_WAIT_SECONDS) : SEARCH_WAIT_SECONDS) * 1000;
+        const { jobs: raw, status } = await fetchAllDetailed(opts, cache, { waitMs });
         const jobs = filterJobs(raw, opts).map(({ description, ...j }) => j); // keep responses small
         return { count: jobs.length, fetched: raw.length, status, jobs };
       } finally {
@@ -256,6 +262,7 @@ async function handle(req, res) {
       enabled: s.needsKey ? s.enabled() : true,
       ...(s.keyHint && { keyHint: s.keyHint }),
       ...(LINKS_TO[s.name] && { linksTo: LINKS_TO[s.name] }),
+      ...(s.wideOnly && { wideOnly: true }),
       ...(s.name === 'boards' && { sites: getStore().enabled().length }),
     })));
   }
@@ -312,6 +319,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     if (process.env.AUTOPILOT !== '0') {
       startAutopilot({ cache });
       console.log('Autopilot is on: profiles with autopilot enabled are searched on their schedule.');
+      startGmailSync();
     }
+    if (googleConfigured()) console.log(`Google sign-in and Gmail import: on (redirect URI ${process.env.PUBLIC_URL ? `${process.env.PUBLIC_URL.replace(/\/+$/, '')}/api/auth/google/callback` : 'http(s)://<this host>/api/auth/google/callback'})`);
   });
 }

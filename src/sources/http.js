@@ -1,11 +1,13 @@
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) job-collector/1.0';
 
-async function once(url, { timeoutMs, headers }) {
+async function once(url, { timeoutMs, headers, method = 'GET', body }) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetch(url, {
+      method,
       headers: { 'User-Agent': UA, Accept: 'application/json', ...headers },
+      ...(body !== undefined && { body }),
       signal: ctrl.signal,
     });
     if (!res.ok) {
@@ -26,11 +28,11 @@ async function once(url, { timeoutMs, headers }) {
   }
 }
 
-/** GET JSON. Network errors (not HTTP errors) are retried once. */
-export async function getJson(url, { timeoutMs = 20000, headers = {}, retries = 1 } = {}) {
+/** GET (or POST with `body`) JSON. Network errors (not HTTP errors) are retried once. */
+export async function getJson(url, { timeoutMs = 20000, headers = {}, retries = 1, method, body } = {}) {
   for (let i = 0; ; i++) {
     try {
-      return await once(url, { timeoutMs, headers });
+      return await once(url, { timeoutMs, headers, method: method || (body !== undefined ? 'POST' : 'GET'), body });
     } catch (e) {
       if (!e.network || i >= retries) throw e;
       await sleep(1000 + i * 1000);

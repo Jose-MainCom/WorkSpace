@@ -7,9 +7,11 @@ export const salaryLabel = (j) =>
     ? `${fmtMoney(j.salaryMin)}${j.salaryMax && j.salaryMax !== j.salaryMin ? `–${fmtMoney(j.salaryMax)}` : ''} ${j.currency || ''}`.trim()
     : (j.salaryText || 'not listed');
 
-const csvCell = (v) => {
-  const s = v == null ? '' : String(v);
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+// Text from job sites could start with = + - @ and run as a formula in Excel / Sheets: prefix it with '.
+export const csvCell = (v) => {
+  let s = v == null ? '' : String(v);
+  if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
@@ -24,6 +26,23 @@ export function jobsToCsv(jobs) {
     ...(withFit ? [j.fit, (j.missingSkills || []).join(' ')] : []),
   ].map(csvCell).join(','));
   return [cols.join(','), ...rows].join('\n');
+}
+
+/** Apply-queue items (matches) as CSV: one row per job link, with its status and dates. */
+export function matchesToCsv(matches, { profile } = {}) {
+  const cols = ['status', 'fit', 'title', 'company', 'location', 'workType', 'salary', 'platform', 'url',
+    'matchedSkills', 'missingSkills', 'postedAt', 'foundAt', 'foundBy', 'appliedAt', 'note', ...(profile ? ['profile'] : [])];
+  const rows = matches.map((m) => {
+    const j = m.job || {};
+    return [
+      m.status, j.fit, j.title, j.company, j.location, j.workType, salaryLabel(j), j.platform || j.source, j.url,
+      (j.matchedSkills || j.matched || []).join(' '), (j.missingSkills || []).join(' '),
+      j.postedAt?.slice(0, 10), m.createdAt?.slice(0, 10), m.foundBy || 'search', m.appliedAt?.slice(0, 10), m.note,
+      ...(profile ? [profile] : []),
+    ].map(csvCell).join(',');
+  });
+  // BOM so Excel reads it as UTF-8 (en dashes, accented company names)
+  return `\uFEFF${[cols.join(','), ...rows].join('\r\n')}\r\n`;
 }
 
 export async function writeOutputs(jobs, { outDir, formats, opts }) {

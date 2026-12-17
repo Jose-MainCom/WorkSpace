@@ -21,41 +21,20 @@ const running = new Set(); // profile ids being run right now
  * Returns { found, added, skippedKnown, sources }.
  */
 export async function runProfile(profileId, { cache = null, waitMs = 60_000, reason = 'schedule' } = {}) {
-  const { profiles, matches } = getDb();
+  const { profiles } = getDb();
   const profile = profiles.get(profileId);
   if (!profile) throw new Error('No such profile.');
   if (running.has(profileId)) return { busy: true };
   running.add(profileId);
   const startedAt = new Date().toISOString();
   try {
-    const opts = searchOptions(profile);
+    // "Search now" (manual) is a deep search: Google per skill and job site, more pages from the paid APIs.
+    // Scheduled runs go as deep as the profile's autopilot setting says.
+    const opts = searchOptions(profile, { depth: reason === 'manual' ? 'deep' : undefined });
     const { jobs: raw, status } = await fetchAllDetailed(opts, cache, { waitMs });
     const found = filterJobs(raw, opts);
 
-    const known = new Set();
-    for (const m of matches.filter((x) => x.profileId === profileId)) {
-      known.add(m.urlKey);
-      known.add(m.titleKey);
-    }
-    const fresh = found.filter((j) => !known.has(normalizeUrl(j.url)) && !known.has(titleKey(j)));
-    const limit = profile.auto?.maxPerRun || 25;
-    const added = [];
-    for (const [rank, job] of fresh.slice(0, limit).entries()) {
-      const { description, ...slim } = job;
-      added.push(matches.insert({
-        profileId,
-        runAt: startedAt, // jobs of one run share it; `rank` keeps the search's best-first order
-        rank,
-        userId: profile.userId,
-        status: 'new',
-        urlKey: normalizeUrl(job.url),
-        titleKey: titleKey(job),
-        job: { ...slim, snippet: String(description || '').slice(0, 400) },
-        packet: applicationPacket(profile, job),
-        foundBy: reason,
-      }));
-    }
-    trim(profileId);
+    const { added, fresh } = queueJobs(profile, found, { runAt: startedAt, reason, limit: profile.auto?.maxPerRun || 25 });
 
     const summary = {
       at: startedAt,
@@ -63,7 +42,11 @@ export async function runProfile(profileId, { cache = null, waitMs = 60_000, rea
       found: found.length,
       added: added.length,
       skippedKnown: found.length - fresh.length,
-      sources: status.map((s) => ({ source: s.source, ok: s.ok, count: s.count, skipped: s.skipped, pending: s.pending, error: s.error })),
+      wide: opts.wide,
+      depth: opts.depth,
+      // where the found jobs' links go, e.g. { ziprecruiter: 12, indeed: 8, greenhouse: 5 }
+      byPlatform: found.reduce((o, j) => { const k = j.platform || j.source; o[k] = (o[k] || 0) + 1; return o; }, {}),
+      sources: status.map((s) => ({ source: s.source, ok: s.ok, count: s.count, skipped: s.skipped, pending: s.pending, error: s.error, note: s.note })),
     };
     const everyMs = (profile.auto?.everyHours || 6) * 3600_000;
     profiles.update(profileId, {
@@ -82,6 +65,45 @@ export async function runProfile(profileId, { cache = null, waitMs = 60_000, rea
   } finally {
     running.delete(profileId);
   }
+}
+
+/**
+ * Put jobs (already filtered and in best-first order) into a profile's apply queue, skipping any it
+ * already has (same link, or same title + company). Used by searches and by the Gmail alert import.
+ * Returns { added: [match], fresh: [job] } (fresh = every job not queued before, even past `limit`).
+ */
+export function queueJobs(profile, jobs, { runAt = new Date().toISOString(), reason = 'schedule', limit = Infinity } = {}) {
+  const { matches } = getDb();
+  const known = new Set();
+  for (const m of matches.filter((x) => x.profileId === profile.id)) {
+    known.add(m.urlKey);
+    known.add(m.titleKey);
+  }
+  const fresh = [];
+  for (const j of jobs) {
+    const keys = [normalizeUrl(j.url), titleKey(j)];
+    if (keys.some((k) => known.has(k))) continue;
+    keys.forEach((k) => known.add(k)); // the same job twice in one batch counts once
+    fresh.push(j);
+  }
+  const added = [];
+  for (const [rank, job] of fresh.slice(0, limit).entries()) {
+    const { description, ...slim } = job;
+    added.push(matches.insert({
+      profileId: profile.id,
+      runAt, // jobs of one run share it; `rank` keeps the run's best-first order
+      rank,
+      userId: profile.userId,
+      status: 'new',
+      urlKey: normalizeUrl(job.url),
+      titleKey: titleKey(job),
+      job: { ...slim, snippet: String(description || '').slice(0, 400) },
+      packet: applicationPacket(profile, job),
+      foundBy: reason,
+    }));
+  }
+  trim(profile.id);
+  return { added, fresh };
 }
 
 /** Keep the queue bounded: drop the oldest new/skipped matches past KEEP_PER_PROFILE. */

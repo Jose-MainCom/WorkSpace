@@ -43,6 +43,56 @@ Scanned (image-only) PDFs have no text; paste the text instead. Old `.doc` files
 
 CLI: `npm run cli -- --resume my-cv.pdf --work remote`.
 
+## Google sign-in and Gmail job alerts
+
+Two optional Google features, both set up with one OAuth client:
+
+- **Sign in with Google** on the login page. A new person who signs in with Google gets an account
+  request that waits for your approval, like **Request access**. An existing account whose address is
+  a Gmail (or Google Workspace) address is linked automatically. Others connect Google under **Account**.
+- **Gmail job alerts** (**Account → Gmail job alerts**): each person can connect their Gmail. The service
+  then reads the **job-alert emails** that LinkedIn, Indeed, ZipRecruiter, Glassdoor and Dice send them,
+  and puts those jobs (with clean links, company, place, pay, fit %) into the profile they choose,
+  every `GMAIL_SYNC_HOURS` hours or with **Import now**. These are the jobs those sites picked for the
+  person's own accounts there; applying still happens on the site, where they're signed in.
+
+What the Gmail import reads, and what it keeps:
+
+- It searches only for emails from those sites, and uses a message only if Gmail confirms it really
+  came from that site (DMARC pass). Fake "job alerts" are a common phishing trick.
+- It keeps only the jobs found and the IDs of messages already read; never the emails.
+- Google's permission is "read" (`gmail.readonly`): the service never sends, deletes or changes mail.
+- The Google refresh token is stored encrypted. **Disconnect** revokes it at Google.
+
+The service can't log in to LinkedIn, Indeed or ZipRecruiter for anyone. Those sites forbid automated
+logins, and it would mean keeping people's passwords.
+
+### Setup (once, about 10 minutes)
+
+1. Go to [console.cloud.google.com](https://console.cloud.google.com) → create a project (e.g. "Job Collector").
+2. **APIs & Services → Library → Gmail API → Enable**. Skip this if you only want sign-in.
+3. **APIs & Services → OAuth consent screen** (Google Auth Platform):
+   - User type **External**. App name, your support email, and your developer email.
+   - **Data access / scopes:** add `openid`, `.../auth/userinfo.email`, `.../auth/userinfo.profile` and
+     `.../auth/gmail.readonly`.
+   - **Audience:** leave it in **Testing** and add every Gmail address that will connect Gmail as a
+     **test user**: yours, and each customer's. The limit is 100.
+4. **APIs & Services → Credentials → Create credentials → OAuth client ID → Web application**:
+   - Authorized redirect URI: `http://localhost:3000/api/auth/google/callback`, plus later
+     `https://your-domain/api/auth/google/callback` for the VPS.
+5. Put the client ID and secret in `.env` as `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`, set `PUBLIC_URL`
+   (e.g. `http://localhost:3000`), and restart with `npm start`.
+6. On LinkedIn / Indeed / ZipRecruiter, signed in with that Gmail, turn on **job alerts by email**.
+   Then in the app go to **Account → Connect Gmail**, pick the profile, and click **Import now**.
+
+What "Testing" means:
+- **Google's warning:** people see "Google hasn't verified this app". Click **Continue**: it's your own app.
+- **Weekly reconnect:** Google ends Gmail access after **7 days**. The Account page then says
+  **Reconnect Gmail**, which takes one click.
+- **Publishing the app:** that removes both limits, but because Gmail read access is a "restricted"
+  permission, Google then requires a verification and a paid security assessment.
+- **Sign-in only:** sign-in alone (without Gmail) has no such limits.
+
 ## Accounts, profiles and autopilot
 
 - **Getting access:** customers click **Request access** on the login page. They can't log in until
@@ -99,9 +149,12 @@ In the page: add your stack (type + Enter, or click a suggestion), pick work typ
 | `GET/POST /api/profiles`, `GET/PUT/DELETE /api/profiles/<id>` | Profiles |
 | `POST /api/profiles/<id>/run` | Run a profile's search now |
 | `GET /api/profiles/<id>/matches?status=new` | Its apply queue |
+| `GET /api/profiles/<id>/matches.csv?status=new` | The same queue as a CSV download (status may be a list, e.g. `applied,interview`; none = everything) |
 | `PATCH /api/matches/<id>` `{"status":"applied"}` | Update a queued job |
 | `GET /api/admin/users`, `PATCH /api/admin/users/<id>` | Approve / reject / suspend (admin) |
 | `POST /api/resume/parse` `{"filename":"cv.pdf","data":"<base64>"}` or `{"text":"..."}` | Skills, years, level, contact details and text of a resume (not stored) |
+| `GET /api/auth/google/start?mode=login\|link\|gmail` | Sign in with Google / connect Google sign-in / connect Gmail (browser redirects) |
+| `GET /api/gmail`, `PUT /api/gmail {"profileId"}`, `POST /api/gmail/sync`, `DELETE /api/gmail` | Gmail job-alert import: status, target profile, import now, disconnect |
 
 Every endpoint except health, regions and login/register needs an approved account: the browser
 session, or `Authorization: Bearer <API token>`. Changing the site list is admin-only.
@@ -119,7 +172,8 @@ Search parameters:
 | `exclude` | Skip titles containing these words, e.g. `senior,intern` |
 | `sources` | Limit to some sources |
 | `country` | Default `us`. Keeps jobs located in that country, or whose location doesn't say ("Remote", "Worldwide"). Also passed to Adzuna / JSearch / SerpApi. `any` = no filter |
-| `platforms` | Job sites whose links rank first, in order (default `ziprecruiter,indeed,jobright`, or env `PREFERRED_PLATFORMS`; `none` = no preference). Any site name works: `linkedin`, `glassdoor`, `greenhouse`, … |
+| `wide` | `1` = wider search: Google too (LinkedIn, Indeed, ZipRecruiter… job pages, career sites) and 5 pages per paid API. Uses search-API credits |
+| `platforms` | Job sites whose links rank first, in order (default `ziprecruiter,indeed,jobright,linkedin`, or env `PREFERRED_PLATFORMS`; `none` = no preference). Any site name works: `linkedin`, `glassdoor`, `greenhouse`, … |
 | `platformsOnly` | `1` = only jobs that have a link on one of those sites |
 | `pages` | Pages per source, 1–5 (default 3). Lower it to save JSearch / SerpApi quota |
 | `known` | Other skills you have (up to 60), e.g. from `/api/resume/parse`. Turns on fit ranking |
@@ -208,12 +262,60 @@ Set at least one key in `.env`:
 | `SERPAPI_KEY` | [SerpApi Google Jobs](https://serpapi.com/google-jobs-api) | ~100–250 searches/month | 1 search per stack item per page |
 
 For every job, the service picks the link on the most preferred site (`platforms`, default ZipRecruiter,
-then Indeed, then Jobright; pick them in the page under **Prefer links from**), and jobs with such a
+then Indeed, then Jobright, then LinkedIn; pick them in the page under **Prefer links from**), and jobs with such a
 link are listed first. The same job found by several sources is
 shown once, with the link on your preferred site. Each result has a `platform` field (`ziprecruiter`,
 `indeed`, `jobright`, `linkedin`, `greenhouse`, …). Add `platformsOnly=1` to drop everything else.
 
 Results are cached for `CACHE_MINUTES`; if your bot polls often, raise it (e.g. 120) to stay inside the free tiers.
+
+### Wider and deep search: Google, including LinkedIn and ZipRecruiter
+
+Pick the **Search depth** next to **Find jobs** (`depth=standard|wide|deep` in the API, `--wide` / `--deep` in the CLI):
+
+| Depth | Searches | Google queries |
+|---|---|---|
+| Standard | job APIs, company career boards | none |
+| Wider | + Google (below), 5 pages from the paid APIs | up to 10 |
+| **Deep** | + every skill on ZipRecruiter, Indeed and LinkedIn **one by one**, more Google pages, JSearch "developer" and "engineer" titles | up to `WEB_SEARCH_MAX_QUERIES` (40) |
+
+A deep search finds many more ZipRecruiter links: a wider search asks Google once per site for all your skills
+together and gets its ten best answers; a deep search asks per skill and per ZipRecruiter link type
+(`/c/…/Job/…` and `/jobs/…`), in your preferred-platform order, so ZipRecruiter goes first. A query stops
+reading pages when a page brings no new job link, and nothing new starts past the query budget.
+
+A **wider search** also searches Google for single job pages on **LinkedIn, Indeed, ZipRecruiter, Dice,
+Built In and Wellfound**, and on company career sites (**Greenhouse, Lever, Ashby, Workable**). It also
+reads 5 pages instead of 3 from JSearch / SerpApi / ZipRecruiter. It runs when you:
+
+- click **Search now** in a profile's apply queue (always **deep**);
+- pick **Wider** or **Deep** next to **Find jobs** on the search page;
+- set **Scheduled runs search** in a profile's Autopilot section (`auto.depth`; standard by default, to save credits).
+
+How it works: a few Google queries like
+`site:linkedin.com/jobs/view ("React" OR "Node.js" OR "TypeScript")`, limited to the last month (or your
+**Posted within**) and your region. Each result becomes a job: title, company and location come from the
+result's title and link, salary and work type from its snippet. Search and listing pages are skipped.
+The service never opens LinkedIn, Indeed or ZipRecruiter itself: it only lists the links Google returns.
+Company-board links (e.g. `boards.greenhouse.io/acme/...`) are also **added to the job-site DB**, so
+every later search reads that company's full job list for free.
+
+Google is reached through a search API. Set one key in `.env`:
+
+| Env var | Service | Free | Then |
+|---|---|---|---|
+| `SERPER_API_KEY` (recommended) | [Serper](https://serper.dev) | 2,500 queries | about $1 per 1,000 |
+| `BRAVE_API_KEY` | [Brave Search API](https://brave.com/search/api/) | about $5 credit a month (~1,000) | about $5 per 1,000 |
+| `SERPAPI_KEY` | [SerpApi](https://serpapi.com) `engine=google` | 250 searches a month, shared with Google Jobs | paid plans |
+
+Cost: one query per site group per page: 5 groups × `WEB_SEARCH_PAGES` (default 2) = **up to 10 queries
+per wider search** (fewer when Google has few results), and up to `WEB_SEARCH_MAX_QUERIES` (default 40; 15 with
+SerpApi) per deep search, about 60 deep searches from Serper's free 2,500. Results are cached for `CACHE_MINUTES`. Choose the
+groups with `WEB_SEARCH_SITES` (`linkedin,indeed,ziprecruiter,boards,more`). Google's own Custom Search
+JSON API is not used: it is closed to new users and shuts down on 2027-01-01.
+
+Web results are thinner than API results: no full description, and the salary only when the snippet
+shows it. A job Google still lists may have been filled already.
 
 ### All sources
 
@@ -223,6 +325,7 @@ Results are cached for `CACHE_MINUTES`; if your bot polls often, raise it (e.g. 
 | **JSearch** (key) | Google for Jobs: Indeed, ZipRecruiter, LinkedIn, … | All | Sometimes |
 | **SerpApi** (key) | Google for Jobs: Indeed, ZipRecruiter, LinkedIn, … | All | Sometimes |
 | **ZipRecruiter** (partner key) | US, Canada | All | Often |
+| **Google search** (key, wider searches) | LinkedIn, Indeed, ZipRecruiter, Dice, Built In, Wellfound, career sites | All | When the snippet shows it |
 | Remotive | Global | Remote | Sometimes |
 | RemoteOK | Global | Remote | Often |
 | Himalayas | Global | Remote | Often |
@@ -289,9 +392,11 @@ src/sources/boards.js Greenhouse/Lever/Ashby/Workable/SmartRecruiters/Recruitee 
 data/sites.seed.json  starter list of company boards
 src/normalize.js      stack matching, work type, salary parsing
 src/resume-text.js    text from PDF / .docx / .txt uploads (no dependencies, size-capped)
+src/google.js         Sign in with Google (OpenID Connect + PKCE), Gmail connection
+src/gmail.js          Gmail job-alert import: genuine alerts only (DMARC), jobs parsed from the emails
 src/skills.js         skill detection, years, contact details; job fit score
 src/skills-data.js    the skills catalog (one line per skill; add lines to teach it new ones)
-src/sources/          one adapter per job board
+src/sources/          one adapter per job board; websearch.js = Google web results (wider searches)
 public/               web UI (index.html, app.js, style.css)
 dev/                  offline demo with fake data
 test/                 npm test

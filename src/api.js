@@ -11,11 +11,19 @@
 //   GET|PUT|DELETE /api/profiles/:id
 //   POST   /api/profiles/:id/run                    -> run its search now
 //   GET    /api/profiles/:id/matches?status=new     -> its apply queue
+//   GET    /api/profiles/:id/matches.csv?status=new -> the same as a CSV download (status may be a list; none = all)
 //   PATCH  /api/matches/:id   {status, note?}       -> applied / skipped / interview …
 //   GET    /api/admin/users?status=pending          -> admin only
 //   PATCH  /api/admin/users/:id {status?, maxProfiles?}
 //   GET    /api/admin/overview
 //   POST   /api/resume/parse  {filename, data (base64)} or {text}  -> skills, years, contact (file not stored)
+//   GET    /api/auth/providers                      -> { google } (no login needed)
+//   GET    /api/auth/google/start?mode=login|link|gmail, /api/auth/google/callback   (see google.js)
+//   DELETE /api/me/google                           -> stop signing in with Google (needs a password)
+//   GET    /api/gmail                               -> Gmail job-alert import: status
+//   PUT    /api/gmail {profileId}                   -> which profile gets the alert jobs
+//   POST   /api/gmail/sync                          -> import now
+//   DELETE /api/gmail                               -> disconnect (revokes Google access)
 
 import {
   AuthError, register, login, createSession, sessionCookie, publicUser, changePassword,
@@ -27,6 +35,9 @@ import { validateProfile, profilesFor, canAccess, MAX_PROFILES } from './profile
 import { runProfile, MATCH_STATUSES } from './autopilot.js';
 import { resumeText, ResumeError, MAX_UPLOAD } from './resume-text.js';
 import { readResume } from './skills.js';
+import { handleGoogle, googleConfigured } from './google.js';
+import { gmailView, setGmailProfile, syncGmail, disconnectGmail, GmailError } from './gmail.js';
+import { matchesToCsv } from './output.js';
 
 export async function readJson(req, max = 64_000) {
   const body = await new Promise((resolve, reject) => {
@@ -65,6 +76,9 @@ export async function handleApi(req, res, url, ctx) {
   const seg = pathname.split('/').filter(Boolean); // ['api', ...]
 
   try {
+    // ------------------------------------------------------------ Google sign-in / Gmail connection (redirects)
+    if (await handleGoogle(req, res, url, ctx)) return true;
+
     // ------------------------------------------------------------ auth (no login needed)
     if (pathname === '/api/auth/register' && m === 'POST') {
       if (ctx.rateLimited(`register:${ctx.ip}`)) return json(res, 429, { error: 'Too many requests — wait a minute.' }), true;
@@ -85,7 +99,7 @@ export async function handleApi(req, res, url, ctx) {
     // ------------------------------------------------------------ everything below needs an approved account
     const isAccountRoute = pathname === '/api/me' || pathname.startsWith('/api/me/')
       || pathname.startsWith('/api/profiles') || pathname.startsWith('/api/matches/') || pathname.startsWith('/api/admin/')
-      || pathname === '/api/resume/parse';
+      || pathname === '/api/resume/parse' || pathname === '/api/gmail' || pathname.startsWith('/api/gmail/');
     if (!isAccountRoute) return false;
     if (!user) return json(res, 401, { error: 'Please log in.' }), true;
 
@@ -103,6 +117,31 @@ export async function handleApi(req, res, url, ctx) {
     }
     if (pathname === '/api/me/token' && m === 'DELETE') {
       getDb().users.update(user.id, { apiTokenHash: null, apiTokenCreatedAt: null });
+      return json(res, 200, { ok: true }), true;
+    }
+
+    if (pathname === '/api/me/google' && m === 'DELETE') {
+      if (!user.passwordHash) throw new UserError('Set a password first (Change password), or you could not log in any more.');
+      getDb().users.update(user.id, { googleSub: null, googleEmail: null });
+      return json(res, 200, { ok: true }), true;
+    }
+
+    // ------------------------------------------------------------ Gmail job-alert import
+    if (pathname === '/api/gmail' && m === 'GET') {
+      return json(res, 200, { configured: googleConfigured(), ...gmailView(user) }), true;
+    }
+    if (pathname === '/api/gmail' && m === 'PUT') {
+      const { profileId } = await readJson(req);
+      return json(res, 200, gmailView(setGmailProfile(user, String(profileId || '')))), true;
+    }
+    if (pathname === '/api/gmail/sync' && m === 'POST') {
+      if (ctx.rateLimited(`gmail:${user.id}`, 6)) return json(res, 429, { error: 'Too many imports — wait a minute.' }), true;
+      const r = await syncGmail(user.id, { reason: 'manual' });
+      if (r.busy) return json(res, 409, { error: 'An import is already running.' }), true;
+      return json(res, 200, { sync: r, gmail: gmailView(getDb().users.get(user.id)) }), true;
+    }
+    if (pathname === '/api/gmail' && m === 'DELETE') {
+      await disconnectGmail(user);
       return json(res, 200, { ok: true }), true;
     }
 
@@ -158,17 +197,28 @@ export async function handleApi(req, res, url, ctx) {
       }
       if (seg[3] === 'run' && m === 'POST') {
         if (ctx.rateLimited(`run:${user.id}`, 6)) return json(res, 429, { error: 'Too many manual runs — wait a minute.' }), true;
-        const r = await runProfile(p.id, { cache: ctx.cache, waitMs: 25_000, reason: 'manual' });
+        const r = await runProfile(p.id, { cache: ctx.cache, waitMs: 50_000, reason: 'manual' });
         if (r.busy) return json(res, 409, { error: 'This profile is already running.' }), true;
         return json(res, 200, { run: r }), true;
       }
-      if (seg[3] === 'matches' && m === 'GET') {
+      if ((seg[3] === 'matches' || seg[3] === 'matches.csv') && m === 'GET') {
+        const csv = seg[3] === 'matches.csv';
         const status = url.searchParams.get('status');
-        const limit = Math.min(Number(url.searchParams.get('limit')) || 200, 1000);
+        const limit = Math.min(Number(url.searchParams.get('limit')) || (csv ? 5000 : 200), csv ? 5000 : 1000);
         let list = matches.filter((x) => x.profileId === p.id && (!status || status.split(',').includes(x.status)));
         // Newest run first; within a run, the search's best-first order.
         list = list.sort((a, b) => (b.runAt || b.createdAt).localeCompare(a.runAt || a.createdAt) || (a.rank ?? 0) - (b.rank ?? 0))
           .slice(0, limit);
+        if (csv) {
+          const slug = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
+          const name = ['jobs', slug(p.label) || 'profile', status ? slug(status) : 'all', new Date().toISOString().slice(0, 10)].join('-');
+          res.writeHead(200, {
+            'Content-Type': 'text/csv; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store',
+            'Content-Disposition': `attachment; filename="${name}.csv"`,
+          });
+          res.end(matchesToCsv(list));
+          return true;
+        }
         return json(res, 200, { profile: { id: p.id, label: p.label }, count: list.length, matches: list }), true;
       }
     }
@@ -222,7 +272,7 @@ export async function handleApi(req, res, url, ctx) {
     return json(res, 404, { error: 'Unknown endpoint' }), true;
   } catch (e) {
     if (e instanceof AuthError) return json(res, e.status, { error: e.message }), true;
-    if (e instanceof UserError) return json(res, 400, { error: e.message }), true;
+    if (e instanceof UserError || e instanceof GmailError) return json(res, 400, { error: e.message }), true;
     throw e;
   }
 }

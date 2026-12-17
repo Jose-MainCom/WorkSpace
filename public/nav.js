@@ -1,21 +1,85 @@
-// Shared top navigation for logged-in pages. Redirects to the login page when not logged in.
-// Exposes window.currentUser (a promise of the user object).
-window.currentUser = (async () => {
-  const res = await fetch('/api/me').catch(() => null);
-  if (!res || res.status === 401) {
-    location.href = `/login.html?next=${encodeURIComponent(location.pathname + location.search + location.hash)}`;
-    return new Promise(() => {}); // never resolves; page is leaving
+// App shell for logged-in pages: the sidebar (workflow steps), the mobile menu and the badge counts.
+// Redirects to the login page when not logged in. Exposes window.currentUser (a promise of the user object)
+// and window.refreshNavCounts() (call after changing the queue).
+(() => {
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  // Which sidebar entry a URL belongs to.
+  function navKey() {
+    if (location.pathname !== '/app.html') return location.pathname === '/' || location.pathname === '/index.html' ? 'search' : '';
+    const view = location.hash.slice(1).split('/')[0] || 'overview';
+    return { edit: 'profiles' }[view] || view;
   }
-  const { user } = await res.json();
-  const nav = document.getElementById('nav');
-  if (nav) {
-    const here = location.pathname;
-    const link = (href, text) => `<a href="${href}" class="${here === href.split('#')[0] ? 'active' : ''}">${text}</a>`;
-    nav.innerHTML = `${link('/app.html', 'Profiles &amp; queue')}${link('/', 'Search')}${user.role === 'admin' ? link('/app.html#admin', 'Admin') : ''}${link('/app.html#account', 'Account')}<button type="button" id="logout" class="linkish">Log out</button>`;
+
+  function render(user) {
+    const nav = document.getElementById('nav');
+    if (!nav) return;
+    const item = (key, href, label, lead) => `<a class="side-link" data-key="${key}" href="${href}">${lead}<span>${label}</span><span class="count" data-count="${key}" hidden></span></a>`;
+    const num = (n) => `<span class="num">${n}</span>`;
+    const ico = (c) => `<span class="ico" aria-hidden="true">${c}</span>`;
+    nav.innerHTML = `
+      <a class="brand" href="/app.html#overview"><span class="logo">JC</span><span>Job Collector</span></a>
+      ${item('overview', '/app.html#overview', 'Overview', ico('▦'))}
+      <div class="side-group">Workflow</div>
+      ${item('profiles', '/app.html#profiles', 'Profiles &amp; resume', num(1))}
+      ${item('search', '/', 'Find jobs', num(2))}
+      ${item('queue', '/app.html#queue', 'Review &amp; apply', num(3))}
+      ${item('pipeline', '/app.html#pipeline', 'Track applications', num(4))}
+      <div class="side-group">Settings</div>
+      ${item('account', '/app.html#account', 'Gmail &amp; account', ico('⚙'))}
+      ${user.role === 'admin' ? item('admin', '/app.html#admin', 'Admin', ico('◆')) : ''}
+      <div class="side-user">
+        <div class="who">${esc(user.name)}${user.role === 'admin' ? '<span class="role-tag">admin</span>' : ''}</div>
+        <div class="mail">${esc(user.email)}</div>
+        <button type="button" id="logout" class="linkish">Log out</button>
+      </div>`;
     document.getElementById('logout').onclick = async () => {
       await fetch('/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
       location.href = '/login.html';
     };
+    nav.addEventListener('click', (e) => { if (e.target.closest('a')) document.body.classList.remove('nav-open'); });
+    const menu = document.getElementById('menuBtn');
+    if (menu) menu.onclick = () => document.body.classList.toggle('nav-open');
+    document.addEventListener('click', (e) => {
+      if (document.body.classList.contains('nav-open') && !e.target.closest('#nav, #menuBtn')) document.body.classList.remove('nav-open');
+    });
+    markActive();
+    window.addEventListener('hashchange', markActive);
   }
-  return user;
+
+  function markActive() {
+    const key = navKey();
+    document.querySelectorAll('#nav .side-link').forEach((a) => a.classList.toggle('active', a.dataset.key === key));
+  }
+
+  function setCount(key, n) {
+    const el = document.querySelector(`#nav [data-count="${key}"]`);
+    if (!el) return;
+    el.textContent = n > 99 ? '99+' : String(n);
+    el.hidden = !n;
+  }
+
+  window.refreshNavCounts = async (user) => {
+    try {
+      const { profiles } = await (await fetch('/api/profiles')).json();
+      setCount('queue', profiles.reduce((n, p) => n + (p.counts?.new || 0), 0));
+      setCount('pipeline', profiles.reduce((n, p) => n + (p.counts?.interview || 0) + (p.counts?.offer || 0), 0));
+      if ((user || await window.currentUser).role === 'admin') {
+        const o = await (await fetch('/api/admin/overview')).json();
+        setCount('admin', o.users?.pending || 0);
+      }
+    } catch { /* badges are optional */ }
+  };
+
+  window.currentUser = (async () => {
+    const res = await fetch('/api/me').catch(() => null);
+    if (!res || res.status === 401) {
+      location.href = `/login.html?next=${encodeURIComponent(location.pathname + location.search + location.hash)}`;
+      return new Promise(() => {}); // never resolves; page is leaving
+    }
+    const { user } = await res.json();
+    render(user);
+    window.refreshNavCounts(user);
+    return user;
+  })();
 })();

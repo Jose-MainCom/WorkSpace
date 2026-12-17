@@ -4,6 +4,7 @@ installMockFetch();
 // Fake keys so the demo also shows the Google-for-Jobs sources (Indeed / ZipRecruiter links).
 process.env.JSEARCH_API_KEY ||= 'demo';
 process.env.SERPAPI_KEY ||= 'demo';
+process.env.SERPER_API_KEY ||= 'demo'; // Google web search for wider searches (canned results)
 process.env.ZIPRECRUITER_API_KEY ||= 'demo';
 // Demo site list + a throwaway DB, so the demo never touches data/sites.json.
 const here = new URL('.', import.meta.url).pathname;

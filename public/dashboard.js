@@ -5,16 +5,37 @@
   const k = (n) => (n == null ? '' : `$${Math.round(n / 1000)}k`);
   const day = (iso) => (iso ? new Date(iso).toLocaleDateString() : '');
   const when = (iso) => (iso ? new Date(iso).toLocaleString() : 'never');
-  const PLATFORM = { indeed: 'Indeed', ziprecruiter: 'ZipRecruiter', jobright: 'Jobright', linkedin: 'LinkedIn', glassdoor: 'Glassdoor', greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby', workable: 'Workable', smartrecruiters: 'SmartRecruiters', recruitee: 'Recruitee' };
+  const PLATFORM = { indeed: 'Indeed', ziprecruiter: 'ZipRecruiter', jobright: 'Jobright', linkedin: 'LinkedIn', glassdoor: 'Glassdoor', dice: 'Dice', builtin: 'Built In', wellfound: 'Wellfound', greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby', workable: 'Workable', smartrecruiters: 'SmartRecruiters', recruitee: 'Recruitee' };
   const STATUS_LABEL = { new: 'New', saved: 'Saved', applied: 'Applied', interview: 'Interview', offer: 'Offer', rejected: 'Rejected', skipped: 'Skipped' };
 
-  const me = await window.currentUser;
-  $('hello').textContent = `Logged in as ${me.name} (${me.email})${me.role === 'admin' ? ' · administrator' : ''}`;
+  const STAGES = ['new', 'saved', 'applied', 'interview', 'offer'];
+  const initials = (name) => String(name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?';
+  const since = (iso) => {
+    if (!iso) return 'never';
+    const s = (Date.now() - Date.parse(iso)) / 1000;
+    if (s < 0) return `in ${Math.max(1, Math.round(-s / 3600))} h`;
+    if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min ago`;
+    if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+    return `${Math.round(s / 86400)} d ago`;
+  };
 
-  function flash(text, err = false) {
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+  const me = await window.currentUser;
+
+  // Page header (top bar): title, subtitle, breadcrumb links [[text, href]], extra buttons (HTML).
+  function header(title, sub = '', crumbs = [], actions = '') {
+    $('pageTitle').textContent = title;
+    $('hello').textContent = sub;
+    $('crumbs').innerHTML = crumbs.map(([t, h]) => (h ? `<a href="${esc(h)}">${esc(t)}</a>` : esc(t))).join(' / ');
+    $('topActions').innerHTML = actions;
+    document.title = `${title} · Job Collector`;
+  }
+
+  function flash(text, err = false, keepMs = 6000) {
     $('flash').textContent = text;
     $('flash').className = `site-msg${err ? ' err' : ''}`;
-    if (text && !err) setTimeout(() => { if ($('flash').textContent === text) flash(''); }, 6000);
+    if (text && !err && keepMs) setTimeout(() => { if ($('flash').textContent === text) flash(''); }, keepMs);
   }
 
   async function api(path, { method = 'GET', body } = {}) {
@@ -28,49 +49,128 @@
     if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
     return data;
   }
+  const counts = () => window.refreshNavCounts?.(me);
 
-  // ---------------------------------------------------------------- routing (#profiles, #edit/<id>, #queue/<id>, #account, #admin)
+  // ---------------------------------------------------------------- routing
+  // #overview, #profiles, #edit/<id>, #queue[/<id>], #pipeline, #account, #admin
+  let lastView = '';
   async function route() {
-    const [view, id] = (location.hash.slice(1) || 'profiles').split('/');
+    const [view, id] = (location.hash.slice(1) || 'overview').split('/');
     document.querySelectorAll('.view').forEach((v) => { v.hidden = true; });
-    flash('');
+    if (view !== lastView) flash('');
+    lastView = view;
     try {
       if (view === 'edit') { await showEditor(id); $('view-edit').hidden = false; }
       else if (view === 'queue') { $('view-queue').hidden = false; await showQueue(id); }
-      else if (view === 'account') { $('view-account').hidden = false; showAccount(); }
+      else if (view === 'pipeline') { $('view-pipeline').hidden = false; await showBoard(); }
+      else if (view === 'profiles') { $('view-profiles').hidden = false; await showProfiles(); }
+      else if (view === 'account') { $('view-account').hidden = false; header('Gmail & account', 'Job-alert import, sign-in, API token and password', [['Settings']]); await showAccount(); }
       else if (view === 'admin' && me.role === 'admin') { $('view-admin').hidden = false; await showAdmin(); }
-      else { $('view-profiles').hidden = false; await showProfiles(); }
+      else { $('view-overview').hidden = false; await showOverview(); }
     } catch (e) { flash(e.message, true); }
     window.scrollTo(0, 0);
   }
   window.addEventListener('hashchange', route);
+  // Messages sent back from Google (connect / sign-in), e.g. /app.html?notice=...#account
+  {
+    const q = new URLSearchParams(location.search);
+    if (q.get('error') || q.get('notice')) history.replaceState(null, '', `${location.pathname}${location.hash}`);
+    setTimeout(() => {
+      if (q.get('error')) flash(q.get('error'), true);
+      else if (q.get('notice')) flash(q.get('notice'), false, 15000);
+    }, 0);
+  }
+
+  const lastRunText = (run) => (!run ? 'Not searched yet'
+    : run.error ? `Failed ${since(run.at)}: ${run.error}`
+      : `${since(run.at)} · ${run.found} found, ${run.added} new`);
+  const DEPTH_NAME = { wide: ' + Google', deep: ' + deep Google' };
+  const autoDepth = (a) => a?.depth || (a?.wide ? 'wide' : 'standard');
+  const autoText = (p) => (p.auto?.enabled ? `Every ${p.auto.everyHours} h${DEPTH_NAME[autoDepth(p.auto)] || ''}` : 'Off');
+
+  // ---------------------------------------------------------------- overview
+  async function showOverview() {
+    header('Overview', `Welcome back, ${me.name.split(' ')[0]}. Here is where every profile stands.`, [['Workspace']],
+      '<a class="btn" href="/">Find jobs</a><a class="primary" href="#edit/new">+ New profile</a>');
+    const { profiles } = await api('/api/profiles');
+    const sum = (s) => profiles.reduce((n, p) => n + (p.counts?.[s] || 0), 0);
+    const auto = profiles.filter((p) => p.auto?.enabled).length;
+    const tile = (label, value, foot, href, cls = '') => `<a class="kpi ${cls}" href="${href}"><div class="k-label">${label}</div><div class="k-value">${value}</div><div class="k-foot">${foot}</div></a>`;
+    $('kpis').innerHTML = [
+      tile('Profiles', profiles.length, `${auto} on autopilot`, '#profiles'),
+      tile('To review', sum('new'), 'new matches in the queues', '#queue', 'accent'),
+      tile('Saved', sum('saved'), 'opened, not applied yet', '#queue'),
+      tile('Applied', sum('applied'), 'waiting for an answer', '#pipeline'),
+      tile('Interviews', sum('interview'), plural(sum('offer'), 'offer'), '#pipeline'),
+    ].join('');
+
+    // Workflow: the first step that isn't done is "current".
+    const hasResume = profiles.some((p) => p.resumeText || p.knownSkills?.length);
+    const searched = profiles.some((p) => p.lastRun && !p.lastRun.error);
+    const applied = sum('applied') + sum('interview') + sum('offer') > 0;
+    const steps = [
+      { done: profiles.length > 0 && hasResume, title: 'Profile & resume', text: 'Create a profile and upload the resume: skills and contact details are read from it.',
+        state: profiles.length ? `${profiles.length} profile${profiles.length === 1 ? '' : 's'}${hasResume ? ', resume read' : ', no resume yet'}` : 'Not started',
+        cta: profiles.length ? '<a class="btn" href="#profiles">Manage profiles</a>' : '<a class="primary" href="#edit/new">Create profile</a>' },
+      { done: searched, title: 'Find jobs', text: 'Search now, or let autopilot search on a schedule. Job boards, Google, LinkedIn, Indeed and Gmail alerts.',
+        state: searched ? `${auto} on autopilot` : 'No search yet',
+        cta: profiles.length ? `<a class="btn" href="#queue/${esc(profiles[0].id)}">Search now</a>` : '<a class="btn" href="/">Try a search</a>' },
+      { done: applied, title: 'Review & apply', text: 'Open each match, copy the cover letter and answers, apply on the job site, then mark it applied.',
+        state: `${sum('new')} waiting for review`, cta: '<a class="btn" href="#queue">Open queue</a>' },
+      { done: sum('interview') + sum('offer') > 0, title: 'Track applications', text: 'Move applications through interview and offer on the board.',
+        state: `${sum('applied')} applied · ${plural(sum('interview'), 'interview')}`, cta: '<a class="btn" href="#pipeline">Open board</a>' },
+    ];
+    const current = steps.findIndex((s) => !s.done);
+    $('flow').innerHTML = steps.map((s, i) => `<div class="flow-step ${s.done ? 'done' : i === current ? 'current' : ''}">
+        <span class="s-num">${s.done ? '✓' : i + 1}</span>
+        <div class="s-title">${s.title}</div>
+        <div class="s-text">${s.text}</div>
+        <div class="s-state">${esc(s.state)}</div>
+        ${s.cta}
+      </div>`).join('');
+
+    $('profileTable').innerHTML = profiles.map((p) => {
+      const c = p.counts || {};
+      const total = STAGES.reduce((n, s) => n + (c[s] || 0), 0);
+      const bar = total ? STAGES.map((s) => (c[s] ? `<span class="f-${s}" style="width:${(c[s] / total) * 100}%" title="${STATUS_LABEL[s]}: ${c[s]}"></span>` : '')).join('') : '';
+      return `<tr>
+        <td><a href="#queue/${esc(p.id)}"><b>${esc(p.label)}</b></a><div class="meta">${esc(p.fullName)}</div></td>
+        <td><span class="dot ${p.auto?.enabled ? 'on' : ''}"></span>${esc(autoText(p))}</td>
+        <td class="${p.lastRun?.error ? 'error' : 'meta'}">${esc(lastRunText(p.lastRun))}</td>
+        <td><div class="funnel">${bar}</div></td>
+        <td class="num">${c.new || 0}</td><td class="num">${c.applied || 0}</td><td class="num">${c.interview || 0}</td>
+        <td><a class="btn small" href="#queue/${esc(p.id)}">Queue</a></td>
+      </tr>`;
+    }).join('') || '<tr><td colspan="8" class="off">No profiles yet. <a href="#edit/new">Create the first one</a>: upload a resume and the rest is filled in.</td></tr>';
+  }
 
   // ---------------------------------------------------------------- profiles list
   async function showProfiles() {
+    header('Profiles & resume', 'Step 1: who you are searching for, and what they want', [['Workflow'], ['1 · Profiles']]);
     const { profiles } = await api('/api/profiles');
     if (!profiles.length) {
-      $('profileList').innerHTML = '<div class="empty">No profiles yet. Create one with the candidate\'s details and the skills to search for.</div>';
+      $('profileList').innerHTML = '<div class="empty" style="grid-column:1/-1"><strong>No profiles yet</strong>Create one with the candidate\'s resume and the skills to search for.<br><a class="primary" href="#edit/new">+ New profile</a></div>';
       return;
     }
     $('profileList').innerHTML = profiles.map((p) => {
       const c = p.counts || {};
-      const run = p.lastRun;
-      const runText = !run ? 'Not run yet'
-        : run.error ? `Last run failed: ${run.error}`
-          : `Last run ${when(run.at)}: ${run.found} matches, ${run.added} new`;
       const owner = me.role === 'admin' && p.userId !== me.id ? ' · customer profile' : '';
-      return `<article class="job profile-card">
-        <div>
-          <h3><a href="#queue/${esc(p.id)}">${esc(p.label)}</a></h3>
-          <div class="meta">${esc(p.fullName)} · ${esc(p.skills.join(', '))} · ${esc(p.workTypes.join('/'))} · ${esc(p.country.toUpperCase())}${owner}</div>
-          <div class="meta">${esc(runText)}${p.auto?.enabled ? ` · next run ${esc(when(p.nextRunAt))}` : ''}</div>
+      return `<article class="panel profile-card">
+        <div class="pc-head">
+          <span class="avatar">${esc(initials(p.fullName))}</span>
+          <div style="min-width:0">
+            <h3 style="margin:0"><a href="#queue/${esc(p.id)}" style="color:inherit;text-decoration:none">${esc(p.label)}</a></h3>
+            <div class="meta">${esc(p.fullName)} · ${esc(p.workTypes.join(' / '))} · ${esc(p.country.toUpperCase())}${owner}</div>
+          </div>
         </div>
-        <div class="right">
-          <div><span class="pill ${p.auto?.enabled ? 'remote' : 'stack'}">${p.auto?.enabled ? `Autopilot every ${p.auto.everyHours}h` : 'Autopilot off'}</span></div>
-          <div class="meta">${c.new || 0} new · ${c.applied || 0} applied · ${c.interview || 0} interviews</div>
+        <div class="pc-skills">${p.skills.map((s) => `<span class="pill stack">${esc(s)}</span>`).join('')}</div>
+        <div class="pc-stats">
+          <div><b>${c.new || 0}</b><span>New</span></div><div><b>${c.applied || 0}</b><span>Applied</span></div>
+          <div><b>${c.interview || 0}</b><span>Interview</span></div><div><b>${c.offer || 0}</b><span>Offer</span></div>
         </div>
-        <div class="tags">
-          <a class="btn" href="#queue/${esc(p.id)}">Open queue</a>
+        <div class="pc-foot">
+          <div class="meta"><span class="dot ${p.lastRun?.error ? 'bad' : p.auto?.enabled ? 'on' : ''}"></span>Autopilot ${esc(autoText(p).toLowerCase())} · last search ${esc(lastRunText(p.lastRun).toLowerCase())}</div>
+          <a class="primary" href="#queue/${esc(p.id)}">Open queue</a>
           <a class="btn" href="#edit/${esc(p.id)}">Edit</a>
         </div>
       </article>`;
@@ -103,6 +203,9 @@
     if (id && id !== 'new') p = (await api(`/api/profiles/${encodeURIComponent(id)}`)).profile;
     editing = id && id !== 'new' ? p.id : null;
     $('editTitle').textContent = editing ? `Edit: ${p.label}` : 'New profile';
+    header(editing ? p.label : 'New profile', editing ? 'Edit the candidate, what to search for and autopilot' : 'Start with the resume: most fields fill themselves in',
+      [['Workflow'], ['1 · Profiles', '#profiles'], [editing ? 'Edit' : 'New']],
+      editing ? `<a class="btn" href="#queue/${esc(p.id)}">Open queue</a>` : '');
     $('deleteProfile').hidden = !editing;
     const set = (el, v) => { $(el).value = v ?? ''; };
     set('pLabel', p.label); set('pFullName', p.fullName); set('pEmail', p.email); set('pPhone', p.phone);
@@ -118,6 +221,7 @@
     set('aNotice', p.answers?.noticePeriod); set('aSalary', p.answers?.salaryExpectation); set('aExtra', p.answers?.extra);
     set('pCover', p.coverLetter || '');
     $('autoOn').checked = Boolean(p.auto?.enabled);
+    $('autoDepth').value = autoDepth(p.auto);
     set('autoEvery', String(p.auto?.everyHours || 6)); set('autoMax', p.auto?.maxPerRun || 25);
     document.querySelectorAll('#pWork .toggle').forEach((b) => b.classList.toggle('on', (p.workTypes || []).includes(b.dataset.v)));
   }
@@ -137,7 +241,7 @@
         noticePeriod: v('aNotice'), salaryExpectation: v('aSalary'), extra: v('aExtra'),
       },
       coverLetter: $('pCover').value,
-      auto: { enabled: $('autoOn').checked, everyHours: Number(v('autoEvery')), maxPerRun: Number(v('autoMax')) },
+      auto: { enabled: $('autoOn').checked, everyHours: Number(v('autoEvery')), maxPerRun: Number(v('autoMax')), depth: $('autoDepth').value },
     };
   }
 
@@ -178,6 +282,10 @@
     fr.readAsDataURL(file);
   });
 
+  document.querySelectorAll('.toc a').forEach((a) => {
+    a.onclick = (e) => { e.preventDefault(); $(a.dataset.sec).scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+  });
+
   $('profileForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     $('formError').textContent = '';
@@ -200,31 +308,70 @@
     } catch (err) { flash(err.message, true); }
   };
 
-  // ---------------------------------------------------------------- apply queue
+  // ---------------------------------------------------------------- apply queue (review & apply)
   let queueProfile = null;
   let queueStatus = 'new';
+  let profileCache = [];
   async function showQueue(id) {
+    if (!id) {
+      // #queue with no profile: the last one opened, else the first.
+      profileCache = (await api('/api/profiles')).profiles;
+      if (!profileCache.length) {
+        header('Review & apply', 'Step 3: the jobs found for each profile', [['Workflow'], ['3 · Review & apply']]);
+        $('queueInfo').textContent = '';
+        $('queueTabs').innerHTML = '';
+        $('queueProfileSel').innerHTML = '';
+        $('queueCsv').hidden = true;
+        $('queueList').innerHTML = '<div class="empty"><strong>No profiles yet</strong>The apply queue fills up once a profile has searched.<br><a class="primary" href="#edit/new">+ New profile</a></div>';
+        return;
+      }
+      const last = localStorage.getItem('jc.queueProfile');
+      const pick = profileCache.find((x) => x.id === last) || profileCache[0];
+      history.replaceState(null, '', `#queue/${pick.id}`);
+      id = pick.id;
+    }
+    if (queueProfile?.id !== id) queueStatus = 'new';
     queueProfile = (await api(`/api/profiles/${encodeURIComponent(id)}`)).profile;
+    localStorage.setItem('jc.queueProfile', id);
     const p = queueProfile;
     $('queueTitle').textContent = `Apply queue: ${p.label}`;
+    header(p.label, `Step 3: review the matches for ${p.fullName}, apply on the job site, then mark them`, [['Workflow'], ['3 · Review & apply', '#queue'], [p.label]]);
+    if (!profileCache.some((x) => x.id === p.id)) profileCache = (await api('/api/profiles')).profiles;
+    $('queueProfileSel').innerHTML = profileCache.map((x) => `<option value="${esc(x.id)}">${esc(x.label)}</option>`).join('');
+    $('queueProfileSel').value = p.id;
+    $('queueEdit').href = `#edit/${p.id}`;
+    // Export follows the stage being viewed ("Everything" = all stages).
+    $('queueCsv').hidden = false;
+    $('queueCsv').href = `/api/profiles/${encodeURIComponent(p.id)}/matches.csv${queueStatus ? `?status=${encodeURIComponent(queueStatus)}` : ''}`;
+    $('queueCsv').title = `Download the ${queueStatus ? `"${STATUS_LABEL[queueStatus]}"` : 'whole queue\'s'} job links as a spreadsheet (CSV)`;
     const run = p.lastRun;
-    $('queueInfo').textContent = `${p.fullName} · ${p.skills.join(', ')} · ${p.workTypes.join('/')} · ${p.country.toUpperCase()} · `
-      + (p.auto?.enabled ? `autopilot every ${p.auto.everyHours}h, next ${when(p.nextRunAt)}` : 'autopilot off')
-      + (run ? ` · last run ${when(run.at)}${run.error ? ` (failed: ${run.error})` : `: ${run.added} new`}` : '');
+    $('queueInfo').innerHTML = `<span class="dot ${run?.error ? 'bad' : p.auto?.enabled ? 'on' : ''}"></span>`
+      + esc(`${p.skills.join(', ')} · ${p.workTypes.join('/')} · ${p.country.toUpperCase()} · `
+      + (p.auto?.enabled ? `autopilot every ${p.auto.everyHours} h, next ${when(p.nextRunAt)}` : 'autopilot off')
+      + (run ? ` · last search ${when(run.at)}${run.error ? ` (failed: ${run.error})` : `: ${run.added} new`}` : ''));
     const c = p.counts || {};
-    $('queueTabs').innerHTML = [...Object.keys(STATUS_LABEL), ''].map((s) =>
-      `<button type="button" class="toggle ${s === queueStatus ? 'on' : ''}" data-v="${s}">${s ? STATUS_LABEL[s] : 'All'}${s ? ` (${c[s] || 0})` : ''}</button>`).join('');
-    $('queueTabs').querySelectorAll('.toggle').forEach((b) => { b.onclick = () => { queueStatus = b.dataset.v; showQueue(p.id); }; });
+    $('queueTabs').innerHTML = `<div class="stages" role="tablist">${STAGES.map((s) =>
+      `<button type="button" class="stage ${s === queueStatus ? 'on' : ''}" data-v="${s}" role="tab"><span class="st-label">${STATUS_LABEL[s]}</span><span class="st-count">${c[s] || 0}</span></button>`).join('')}</div>
+      <div class="substages">${['skipped', 'rejected', ''].map((s) =>
+      `<button type="button" class="toggle ${s === queueStatus ? 'on' : ''}" data-v="${s}">${s ? `${STATUS_LABEL[s]} (${c[s] || 0})` : 'Everything'}</button>`).join('')}</div>`;
+    $('queueTabs').querySelectorAll('[data-v]').forEach((b) => { b.onclick = () => { queueStatus = b.dataset.v; showQueue(p.id); }; });
     await loadMatches();
   }
+  $('queueProfileSel').addEventListener('change', () => { location.hash = `queue/${$('queueProfileSel').value}`; });
 
+  const NEXT_STEP = { new: 'Open it, then apply on the job site', saved: 'Apply, then mark it applied', applied: 'Waiting for an answer', interview: 'Interviewing', offer: 'Offer received' };
   let matchesById = {};
   async function loadMatches() {
     const q = queueStatus ? `?status=${queueStatus}` : '';
     const { matches } = await api(`/api/profiles/${encodeURIComponent(queueProfile.id)}/matches${q}`);
     matchesById = Object.fromEntries(matches.map((m) => [m.id, m]));
     if (!matches.length) {
-      $('queueList').innerHTML = `<div class="empty">Nothing here. ${queueStatus === 'new' ? 'Click "Search now", or turn on autopilot in the profile.' : ''}</div>`;
+      const msg = {
+        new: '<strong>Nothing new to review</strong>Click "Search now" for a deep search, or turn on autopilot in the profile.',
+        saved: '<strong>No saved jobs</strong>Jobs you open from "New" move here until you mark them applied.',
+        applied: '<strong>No applications yet</strong>After applying on the job site, click "Mark applied".',
+      }[queueStatus] || '<strong>Nothing here</strong>';
+      $('queueList').innerHTML = `<div class="empty">${msg}</div>`;
       return;
     }
     $('queueList').innerHTML = matches.map((m) => {
@@ -232,7 +379,7 @@
       const sal = j.salaryMin || j.salaryMax ? `${k(j.salaryMin)}${j.salaryMax && j.salaryMax !== j.salaryMin ? `–${k(j.salaryMax)}` : ''}` : '';
       return `<article class="job" data-id="${esc(m.id)}">
         <div>
-          <h3><a href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer" data-act="open">${esc(j.title)}</a></h3>
+          <h3>${j.fit != null ? `<span class="fit ${j.fit >= 70 ? 'hi' : j.fit >= 40 ? 'mid' : 'lo'}" title="Share of the skills this job asks for that the profile has">${j.fit}% fit</span>` : ''}<a href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer" data-act="open">${esc(j.title)}</a></h3>
           <div class="meta">${esc(j.company || '')}${j.location ? ` · ${esc(j.location)}` : ''} · ${esc(PLATFORM[j.platform] || j.platform || j.source)} · found ${esc(day(m.createdAt))}</div>
         </div>
         <div class="right">
@@ -241,17 +388,18 @@
         </div>
         <div class="tags">
           <span class="pill ${esc(j.workType)}">${esc(j.workType)}</span>
-          ${j.fit != null ? `<span class="fit ${j.fit >= 70 ? 'hi' : j.fit >= 40 ? 'mid' : 'lo'}" title="Share of the skills this job asks for that the profile has">${j.fit}% fit</span>` : ''}
+          ${m.foundBy === 'gmail' ? `<span class="pill alert" title="From a job-alert email in your Gmail">${esc(PLATFORM[j.platform] || j.platform)} alert</span>` : ''}
           ${(j.matchedSkills || j.matched || []).map((s) => `<span class="pill stack">${esc(s)}</span>`).join('')}
           ${j.missingSkills?.length ? `<span class="muted">lacks ${esc(j.missingSkills.join(', '))}</span>` : ''}
         </div>
         <div class="tags actions-row">
-          <a class="btn" href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer" data-act="open">Open job</a>
+          <a class="btn" href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer" data-act="open">Open job ↗</a>
           <button type="button" class="btn" data-act="copy">Copy cover letter</button>
           <button type="button" class="btn" data-act="packet">Application details</button>
-          ${m.status !== 'applied' ? '<button type="button" class="btn good" data-act="applied">Mark applied</button>' : ''}
+          ${['new', 'saved'].includes(m.status) ? '<button type="button" class="btn good" data-act="applied">✓ Mark applied</button>' : ''}
+          ${m.status === 'new' ? '<button type="button" class="btn ghost" data-act="skip">Skip</button>' : ''}
+          <span class="meta">${esc(NEXT_STEP[m.status] || '')}</span>
           <select data-act="status" aria-label="Status">${Object.entries(STATUS_LABEL).map(([s, l]) => `<option value="${s}" ${s === m.status ? 'selected' : ''}>${l}</option>`).join('')}</select>
-          ${m.status === 'new' ? '<button type="button" class="btn" data-act="skip">Skip</button>' : ''}
         </div>
         <div class="packet" hidden></div>
       </article>`;
@@ -261,6 +409,7 @@
   async function setStatus(id, status) {
     await api(`/api/matches/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status } });
     flash(`Marked as ${STATUS_LABEL[status]}.`);
+    counts();
     await showQueue(queueProfile.id);
   }
 
@@ -308,22 +457,165 @@
 
   $('runNow').onclick = async () => {
     $('runNow').disabled = true;
-    flash('Searching… this can take up to half a minute.');
+    flash('Deep search: job boards, then Google for every skill on ZipRecruiter, Indeed, LinkedIn and career sites… this can take up to a minute.', false, 0);
     try {
       const { run } = await api(`/api/profiles/${encodeURIComponent(queueProfile.id)}/run`, { method: 'POST', body: {} });
-      flash(`Found ${run.found} matching jobs, ${run.added} new in the queue.`);
+      const web = run.sources?.find((x) => x.source === 'websearch');
+      const webText = !web ? ''
+        : web.ok ? ` Google search: ${web.count} job pages (${web.note}).`
+          : web.pending ? ' Google search is still loading: its jobs come with the next run.'
+            : /API key/.test(web.skipped || '') ? ' Google search is off: set SERPER_API_KEY (or BRAVE_API_KEY / SERPAPI_KEY) on the server.'
+              : web.error ? ` Google search failed: ${web.error}` : '';
+      const pending = (run.sources || []).filter((x) => x.pending && x.source !== 'websearch').map((x) => x.source);
+      const sites = Object.entries(run.byPlatform || {}).sort((a, b) => b[1] - a[1]).slice(0, 6)
+        .map(([k, n]) => `${PLATFORM[k] || k} ${n}`).join(', ');
+      flash(`Found ${run.found} matching jobs${sites ? ` (${sites})` : ''}, ${run.added} new in the queue.${webText}`
+        + (pending.length ? ` Still loading: ${pending.join(', ')} (next run picks them up).` : ''), false, 20000);
       queueStatus = 'new';
+      counts();
       await showQueue(queueProfile.id);
     } catch (err) { flash(err.message, true); } finally { $('runNow').disabled = false; }
   };
 
+  // ---------------------------------------------------------------- pipeline board (track applications)
+  const COLUMNS = [
+    { key: 'saved', label: 'Saved', color: '#38bdf8' },
+    { key: 'applied', label: 'Applied', color: '#a78bfa' },
+    { key: 'interview', label: 'Interview', color: '#facc15' },
+    { key: 'offer', label: 'Offer', color: '#22c55e' },
+    { key: 'rejected', label: 'Closed', color: '#94a3b8' },
+  ];
+  let boardItems = {};
+  async function showBoard() {
+    header('Track applications', 'Step 4: every application from Saved to Offer, across your profiles', [['Workflow'], ['4 · Track applications']]);
+    const { profiles } = await api('/api/profiles');
+    const sel = $('boardProfile');
+    const keep = sel.value;
+    sel.innerHTML = '<option value="">All profiles</option>' + profiles.map((p) => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join('');
+    sel.value = profiles.some((p) => p.id === keep) ? keep : '';
+    const shown = sel.value ? profiles.filter((p) => p.id === sel.value) : profiles;
+    const lists = await Promise.all(shown.map((p) =>
+      api(`/api/profiles/${encodeURIComponent(p.id)}/matches?status=${COLUMNS.map((c) => c.key).join(',')}&limit=500`)
+        .then((r) => r.matches.map((m) => ({ ...m, profileLabel: p.label })))));
+    const all = lists.flat().sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt));
+    boardItems = Object.fromEntries(all.map((m) => [m.id, m]));
+    $('board').innerHTML = COLUMNS.map((col) => {
+      const items = all.filter((m) => m.status === col.key);
+      return `<div class="col" data-status="${col.key}">
+        <div class="col-head"><span><i style="background:${col.color}"></i>${col.label}</span><span class="c-count">${items.length}</span></div>
+        ${items.map((m) => `<div class="card" draggable="true" data-id="${esc(m.id)}">
+            <a class="c-title" href="${esc(safeUrl(m.job.url))}" target="_blank" rel="noopener noreferrer">${esc(m.job.title)}</a>
+            <div class="c-meta">${esc(m.job.company || '')}${m.job.location ? ` · ${esc(m.job.location)}` : ''}</div>
+            <div class="c-meta">${esc(PLATFORM[m.job.platform] || m.job.platform || m.job.source || '')}${shown.length > 1 ? ` · ${esc(m.profileLabel)}` : ''}${m.appliedAt ? ` · applied ${esc(day(m.appliedAt))}` : ''}</div>
+            <div class="c-foot">
+              ${m.job.fit != null ? `<span class="fit ${m.job.fit >= 70 ? 'hi' : m.job.fit >= 40 ? 'mid' : 'lo'}">${m.job.fit}%</span>` : '<span></span>'}
+              <select data-board-status aria-label="Status">${Object.entries(STATUS_LABEL).map(([v, l]) => `<option value="${v}" ${v === m.status ? 'selected' : ''}>${l}</option>`).join('')}</select>
+            </div>
+          </div>`).join('') || `<div class="c-empty">${col.key === 'saved' ? 'Jobs you open from the queue' : 'Drop a card here'}</div>`}
+      </div>`;
+    }).join('');
+  }
+  $('boardProfile').addEventListener('change', () => showBoard().catch((e) => flash(e.message, true)));
+  async function moveCard(id, status) {
+    const m = boardItems[id];
+    if (!m || m.status === status) return;
+    try {
+      await api(`/api/matches/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status } });
+      flash(`"${m.job.title}" moved to ${STATUS_LABEL[status]}.`);
+      counts();
+    } catch (err) { flash(err.message, true); }
+    await showBoard();
+  }
+  $('board').addEventListener('change', (e) => {
+    if (e.target.matches('[data-board-status]')) moveCard(e.target.closest('.card').dataset.id, e.target.value);
+  });
+  $('board').addEventListener('dragstart', (e) => {
+    const card = e.target.closest('.card');
+    if (!card) return;
+    e.dataTransfer.setData('text/plain', card.dataset.id);
+    e.dataTransfer.effectAllowed = 'move';
+    card.classList.add('dragging');
+  });
+  $('board').addEventListener('dragend', (e) => e.target.closest('.card')?.classList.remove('dragging'));
+  $('board').addEventListener('dragover', (e) => {
+    const col = e.target.closest('.col');
+    if (!col) return;
+    e.preventDefault();
+    document.querySelectorAll('.col.drop').forEach((c) => c !== col && c.classList.remove('drop'));
+    col.classList.add('drop');
+  });
+  $('board').addEventListener('dragleave', (e) => {
+    const col = e.target.closest('.col');
+    if (col && !col.contains(e.relatedTarget)) col.classList.remove('drop');
+  });
+  $('board').addEventListener('drop', (e) => {
+    const col = e.target.closest('.col');
+    if (!col) return;
+    e.preventDefault();
+    col.classList.remove('drop');
+    moveCard(e.dataTransfer.getData('text/plain'), col.dataset.status);
+  });
+
   // ---------------------------------------------------------------- account
   async function showAccount() {
-    const { user } = await api('/api/me');
+    const [{ user }, gmail, { profiles }] = await Promise.all([api('/api/me'), api('/api/gmail'), api('/api/profiles')]);
     $('tokenInfo').textContent = user.hasApiToken ? `You have a token (created ${when(user.apiTokenCreatedAt)}).` : 'No token yet.';
     $('revokeToken').hidden = !user.hasApiToken;
     $('tokenOut').hidden = true;
+    // password: accounts made with Google have none until one is set
+    $('pwTitle').textContent = user.hasPassword ? 'Change password' : 'Set a password (to log in without Google too)';
+    $('pwCurField').hidden = !user.hasPassword;
+    // Google sign-in
+    $('googlePanel').hidden = !gmail.configured && !user.google;
+    $('googleInfo').textContent = user.google ? `On: you can sign in with Google (${user.google.email}).` : 'Off: you sign in with your email and password.';
+    $('googleLink').hidden = Boolean(user.google);
+    $('googleUnlink').hidden = !user.google;
+    renderGmail(gmail, profiles);
   }
+
+  // ---------------------------------------------------------------- Gmail job alerts
+  function renderGmail(g, profiles) {
+    $('gmailOff').hidden = g.configured || g.connected;
+    $('gmailNew').hidden = !g.configured || g.connected;
+    $('gmailOn').hidden = !g.connected;
+    if (!g.connected) return;
+    const mine = profiles.filter((p) => p.userId === me?.id);
+    $('gmailEmail').textContent = g.email;
+    const ok = g.status === 'ok';
+    $('gmailState').innerHTML = ok ? `<span class="status-ok">connected</span> · checked every ${g.everyHours} h`
+      : `<span class="status-bad">needs reconnecting</span> ${esc(g.error || '')}`;
+    $('gmailReconnect').hidden = ok;
+    $('gmailSync').disabled = !ok;
+    $('gmailProfile').innerHTML = (g.profileId ? '' : '<option value="">Choose a profile…</option>')
+      + mine.map((p) => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join('');
+    $('gmailProfile').value = g.profileId || '';
+    const l = g.lastSync;
+    $('gmailLast').textContent = !mine.length ? 'Create a profile first: alert jobs go into a profile\'s apply queue.'
+      : !l ? 'Not imported yet.'
+        : l.error ? `Last import ${when(l.at)} failed: ${l.error}`
+          : `Last import ${when(l.at)}: ${l.alerts} alert emails, ${l.jobs} jobs, ${l.added} new in the queue.`;
+  }
+  $('gmailProfile').addEventListener('change', async () => {
+    try { await api('/api/gmail', { method: 'PUT', body: { profileId: $('gmailProfile').value } }); flash('Saved: alert jobs go to this profile.'); } catch (err) { flash(err.message, true); }
+  });
+  $('gmailSync').onclick = async () => {
+    $('gmailSync').disabled = true;
+    flash('Reading your job-alert emails…', false, 0);
+    try {
+      const { sync } = await api('/api/gmail/sync', { method: 'POST', body: {} });
+      flash(`${sync.alerts} alert emails, ${sync.jobs} jobs, ${sync.added} new in the queue.`, false, 15000);
+    } catch (err) { flash(err.message, true); }
+    showAccount();
+  };
+  $('gmailDisconnect').onclick = async () => {
+    if (!confirm('Disconnect Gmail? The service stops reading your job alerts and Google access is revoked. Jobs already imported stay in the queue.')) return;
+    try { await api('/api/gmail', { method: 'DELETE' }); flash('Gmail disconnected.'); } catch (err) { flash(err.message, true); }
+    showAccount();
+  };
+  $('googleUnlink').onclick = async () => {
+    try { await api('/api/me/google', { method: 'DELETE' }); flash('Google sign-in removed.'); } catch (err) { flash(err.message, true); }
+    showAccount();
+  };
   $('newToken').onclick = async () => {
     if (!confirm('Create a new token? Any old token stops working.')) return;
     try {
@@ -353,9 +645,16 @@
   // ---------------------------------------------------------------- admin
   let adminStatus = 'pending';
   async function showAdmin() {
+    header('Admin', 'Approve accounts and see how the service is used', [['Settings'], ['Admin']]);
     const o = await api('/api/admin/overview');
-    $('adminOverview').textContent = `${o.users.total} accounts (${o.users.pending} waiting, ${o.users.approved} approved) · `
-      + `${o.profiles.total} profiles (${o.profiles.autopilot} on autopilot) · ${o.matches.new} new matches, ${o.matches.applied} applied, ${o.matches.interview} interviews`;
+    const tile = (label, value, foot, cls = '') => `<div class="kpi ${cls}"><div class="k-label">${label}</div><div class="k-value">${value}</div><div class="k-foot">${foot}</div></div>`;
+    $('adminOverview').innerHTML = [
+      tile('Waiting for approval', o.users.pending, `${plural(o.users.total, 'account')} in all`, o.users.pending ? 'accent' : ''),
+      tile('Approved accounts', o.users.approved, 'can use the service'),
+      tile('Profiles', o.profiles.total, `${o.profiles.autopilot} on autopilot`),
+      tile('New matches', o.matches.new || 0, 'waiting for review'),
+      tile('Applied', o.matches.applied || 0, `${plural(o.matches.interview || 0, 'interview')} · ${plural(o.matches.offer || 0, 'offer')}`),
+    ].join('');
     $('adminTabs').querySelectorAll('.toggle').forEach((b) => {
       b.classList.toggle('on', b.dataset.v === adminStatus);
       b.onclick = () => { adminStatus = b.dataset.v; showAdmin(); };
@@ -381,6 +680,7 @@
     try {
       const { user } = await api(`/api/admin/users/${encodeURIComponent(b.dataset.user)}`, { method: 'PATCH', body: { status: b.dataset.status } });
       flash(`${user.email}: ${user.status}`);
+      counts();
       showAdmin();
     } catch (err) { flash(err.message, true); }
   });

@@ -116,6 +116,13 @@ test('run a profile: queue fills with application packets, no duplicates', async
   assert.equal(r.status, 200, r.body);
   assert.ok(r.json.run.added > 0);
   const first = r.json.run.added;
+  // "Search now" is a deep search: Google results too (here through SerpApi's google engine)
+  assert.equal(r.json.run.wide, true);
+  assert.equal(r.json.run.depth, 'deep');
+  assert.ok(Object.values(r.json.run.byPlatform).reduce((a, b) => a + b, 0) === r.json.run.found, 'found jobs counted per site');
+  const web = r.json.run.sources.find((x) => x.source === 'websearch');
+  assert.equal(web.ok, true, JSON.stringify(web));
+  assert.match(web.note, /Google queries via serpapi \(deep\)/);
 
   const q = (await alice.get(`/api/profiles/${profileId}/matches?status=new`)).json;
   assert.equal(q.count, first);
@@ -142,6 +149,36 @@ test('run a profile: queue fills with application packets, no duplicates', async
   assert.equal((await alice.patch(`/api/matches/${m.id}`, { status: 'hired!' })).status, 400);
   const p = (await alice.get(`/api/profiles/${profileId}`)).json.profile;
   assert.equal(p.counts.applied, 1);
+});
+
+test('apply queue exports as CSV, following the chosen stage', async () => {
+  const all = (await alice.get(`/api/profiles/${profileId}/matches`)).json.matches;
+  let r = await alice.get(`/api/profiles/${profileId}/matches.csv`);
+  assert.equal(r.status, 200);
+  assert.match(r.headers['content-type'], /^text\/csv/);
+  assert.match(r.headers['content-disposition'], /^attachment; filename="jobs-[a-z0-9-]+-all-\d{4}-\d{2}-\d{2}\.csv"$/);
+  const lines = r.body.replace(/^\uFEFF/, '').trim().split('\r\n');
+  assert.equal(lines[0], 'status,fit,title,company,location,workType,salary,platform,url,matchedSkills,missingSkills,postedAt,foundAt,foundBy,appliedAt,note');
+  assert.equal(lines.length - 1, all.length, 'one row per job');
+  assert.ok(all.every((m) => r.body.includes(m.job.url)), 'every job link is in the file');
+
+  r = await alice.get(`/api/profiles/${profileId}/matches.csv?status=applied`);
+  const rows = r.body.replace(/^\uFEFF/, '').trim().split('\r\n').slice(1);
+  assert.equal(rows.length, 1);
+  assert.match(rows[0], /^applied,\d+,React Developer,Lumen Retail,.*,Sent via Indeed$/);
+  assert.match(r.headers['content-disposition'], /-applied-/);
+  assert.equal((await anon.get(`/api/profiles/${profileId}/matches.csv`)).status, 401);
+});
+
+test('CSV cells cannot run as spreadsheet formulas', async () => {
+  const { csvCell, matchesToCsv } = await import('../src/output.js');
+  assert.equal(csvCell('=HYPERLINK("http://x","y")'), `"'=HYPERLINK(""http://x"",""y"")"`);
+  assert.equal(csvCell('+1 555'), "'+1 555");
+  assert.equal(csvCell('@SUM(A1)'), "'@SUM(A1)");
+  assert.equal(csvCell('React, Node'), '"React, Node"');
+  assert.equal(csvCell(-5), '-5', 'numbers stay numbers');
+  const csv = matchesToCsv([{ status: 'new', job: { title: '-cmd|calc', url: 'https://x.test/j/1' } }]);
+  assert.match(csv, /\r\nnew,,'-cmd\|calc,/);
 });
 
 test('customers only see their own profiles and matches', async () => {
@@ -269,4 +306,24 @@ test('an account registered with the admin email only becomes admin with ADMIN_P
   // (another IP: earlier tests used up 127.0.0.1's failed-login allowance)
   assert.throws(() => login({ email: 'boss@example.com', password: 'squatter-pass-1' }, '10.0.0.9'), /password/i);
   assert.equal(login({ email: 'boss@example.com', password: 'the-real-admin-pass-1' }, '10.0.0.9').role, 'admin');
+});
+
+test('scheduled runs search Google only when the profile opts in', async () => {
+  const { searchOptions } = await import('../src/profiles.js');
+  const p = (await admin.get(`/api/profiles/${profileId}`)).json.profile;
+  assert.equal(p.auto.wide, false);
+  assert.equal(searchOptions(p).wide, false);
+  assert.equal(searchOptions(p, { wide: true }).wide, true);
+  const r = await admin.put(`/api/profiles/${profileId}`, { ...p, auto: { ...p.auto, wide: true } });
+  assert.equal(r.status, 200, r.body);
+  assert.equal(r.json.profile.auto.wide, true);
+  assert.equal(searchOptions(r.json.profile).wide, true);
+  assert.equal(r.json.profile.auto.depth, 'wide', 'old clients sending only wide: true still work');
+  assert.equal(searchOptions(r.json.profile).deep, false);
+  // depth: scheduled runs can go deep; a manual "Search now" is always deep
+  const d = await admin.put(`/api/profiles/${profileId}`, { ...p, auto: { ...p.auto, depth: 'deep' } });
+  assert.deepEqual([d.json.profile.auto.depth, d.json.profile.auto.wide, searchOptions(d.json.profile).depth], ['deep', true, 'deep']);
+  assert.equal(searchOptions(p, { depth: 'deep' }).depth, 'deep');
+  assert.equal(searchOptions(d.json.profile, { wide: true }).depth, 'deep', 'never shallower than the profile asks');
+  assert.equal((await admin.put(`/api/profiles/${profileId}`, { ...p, auto: { ...p.auto, depth: 'standard' } })).json.profile.auto.depth, 'standard');
 });

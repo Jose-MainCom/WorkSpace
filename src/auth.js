@@ -1,7 +1,7 @@
 // Accounts: passwords (scrypt), session cookies (HMAC-signed, no server-side session store),
 // API tokens (stored hashed), login throttling and admin bootstrap. No dependencies.
 
-import { scryptSync, randomBytes, timingSafeEqual, createHmac, createHash } from 'node:crypto';
+import { scryptSync, randomBytes, timingSafeEqual, createHmac, createHash, createCipheriv, createDecipheriv } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { getDb, dataDir } from './store.js';
@@ -81,6 +81,43 @@ export function readSession(value) {
   return user;
 }
 
+// ---------------------------------------------------------------- signed values and sealed secrets
+/** A tamper-proof value for a cookie (e.g. Google sign-in state): base64url(JSON).signature */
+export function signedValue(obj) {
+  const data = Buffer.from(JSON.stringify(obj)).toString('base64url');
+  return `${data}.${sign(`signed:${data}`)}`;
+}
+export function readSigned(value) {
+  const [data, sig, extra] = String(value || '').split('.');
+  if (!data || !sig || extra !== undefined) return null;
+  const want = Buffer.from(sign(`signed:${data}`));
+  const got = Buffer.from(sig);
+  if (got.length !== want.length || !timingSafeEqual(got, want)) return null;
+  try { return JSON.parse(Buffer.from(data, 'base64url').toString('utf8')); } catch { return null; }
+}
+
+// Secrets kept in the data files (Gmail refresh tokens) are encrypted with a key derived from the
+// session secret: AES-256-GCM, "v1.iv.tag.ciphertext". Changing SESSION_SECRET makes them unreadable
+// (the Gmail connection then has to be made again).
+const sealKey = () => createHash('sha256').update(`${getSecret()}:sealed-secrets`).digest();
+export function seal(text) {
+  const iv = randomBytes(12);
+  const c = createCipheriv('aes-256-gcm', sealKey(), iv);
+  const enc = Buffer.concat([c.update(String(text), 'utf8'), c.final()]);
+  return ['v1', iv, c.getAuthTag(), enc].map((x) => (typeof x === 'string' ? x : x.toString('base64url'))).join('.');
+}
+export function unseal(value) {
+  const [v, iv, tag, enc] = String(value || '').split('.');
+  if (v !== 'v1' || !iv || !tag || !enc) return null;
+  try {
+    const d = createDecipheriv('aes-256-gcm', sealKey(), Buffer.from(iv, 'base64url'));
+    d.setAuthTag(Buffer.from(tag, 'base64url'));
+    return Buffer.concat([d.update(Buffer.from(enc, 'base64url')), d.final()]).toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
 export function parseCookies(header) {
   const out = {};
   for (const part of String(header || '').split(';')) {
@@ -132,7 +169,11 @@ export function resetThrottle() { fails.clear(); }
 export function publicUser(u) {
   if (!u) return null;
   const { id, email, name, company, role, status, note, createdAt, approvedAt, maxProfiles, apiTokenCreatedAt, lastLoginAt } = u;
-  return { id, email, name, company, role, status, note, createdAt, approvedAt, maxProfiles, hasApiToken: Boolean(u.apiTokenHash), apiTokenCreatedAt, lastLoginAt };
+  return {
+    id, email, name, company, role, status, note, createdAt, approvedAt, maxProfiles, hasApiToken: Boolean(u.apiTokenHash), apiTokenCreatedAt, lastLoginAt,
+    hasPassword: Boolean(u.passwordHash), google: u.googleSub ? { email: u.googleEmail || '' } : null,
+    gmail: u.gmail ? { email: u.gmail.email, status: u.gmail.status } : null,
+  };
 }
 
 export function register({ email, password, name, company = '', note = '', agree }) {
@@ -150,6 +191,13 @@ export function register({ email, password, name, company = '', note = '', agree
   });
 }
 
+/** Throws the reason an account can't log in yet (pending / rejected / suspended). */
+export function assertCanLogin(user) {
+  if (user.status === 'pending') throw new AuthError('Your account is waiting for approval. You can log in once it is approved.', 403);
+  if (user.status === 'rejected') throw new AuthError('Your account request was not approved.', 403);
+  if (user.status === 'suspended') throw new AuthError('Your account is suspended. Contact the administrator.', 403);
+}
+
 /** Check email + password. Only approved accounts get in; others get a clear reason. */
 export function login({ email, password }, ip = '') {
   email = normEmail(email);
@@ -163,15 +211,14 @@ export function login({ email, password }, ip = '') {
     noteFail(`email:${email}`);
     throw new AuthError('Wrong email or password.');
   }
-  if (user.status === 'pending') throw new AuthError('Your account is waiting for approval. You can log in once it is approved.', 403);
-  if (user.status === 'rejected') throw new AuthError('Your account request was not approved.', 403);
-  if (user.status === 'suspended') throw new AuthError('Your account is suspended. Contact the administrator.', 403);
+  assertCanLogin(user);
   getDb().users.update(user.id, { lastLoginAt: new Date().toISOString() });
   return user;
 }
 
 export function changePassword(user, current, next) {
-  if (!verifyPassword(current, user.passwordHash)) throw new AuthError('Current password is wrong.', 400);
+  // Accounts made with "Sign in with Google" have no password until they set one here.
+  if (user.passwordHash && !verifyPassword(current, user.passwordHash)) throw new AuthError('Current password is wrong.', 400);
   checkPasswordRules(next);
   // Bumping sessionVersion logs out every other session.
   return getDb().users.update(user.id, { passwordHash: hashPassword(next), sessionVersion: (user.sessionVersion || 0) + 1 });
