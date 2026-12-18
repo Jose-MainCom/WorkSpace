@@ -205,7 +205,7 @@
     pendingCountry = p.get('country') || 'us';
     $('country').value = pendingCountry;
     $('country').onchange = () => { pendingCountry = $('country').value; };
-    const plats = (p.get('platforms') || 'ziprecruiter,indeed,jobright,linkedin').split(',');
+    const plats = (p.get('platforms') || 'ziprecruiter,indeed,jobright,linkedin,lensa').split(',');
     document.querySelectorAll('#platforms .toggle').forEach((b) => b.classList.toggle('on', plats.includes(b.dataset.v)));
     updatePlatformNote();
     // resume fit: from this browser's saved resume skills, or from a shared link's "known" list
@@ -304,7 +304,7 @@
     return d <= 0 ? 'today' : d === 1 ? '1 day ago' : d < 60 ? `${d} days ago` : new Date(iso).toLocaleDateString();
   }
   const safeUrl = (u) => (/^https?:\/\//i.test(u || '') ? u : '#');
-  const PLATFORM_NAMES = { indeed: 'Indeed', ziprecruiter: 'ZipRecruiter', jobright: 'Jobright', linkedin: 'LinkedIn', glassdoor: 'Glassdoor', dice: 'Dice', builtin: 'Built In', wellfound: 'Wellfound', greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby', workable: 'Workable', smartrecruiters: 'SmartRecruiters', recruitee: 'Recruitee' };
+  const PLATFORM_NAMES = { indeed: 'Indeed', ziprecruiter: 'ZipRecruiter', jobright: 'Jobright', linkedin: 'LinkedIn', lensa: 'Lensa', glassdoor: 'Glassdoor', dice: 'Dice', builtin: 'Built In', wellfound: 'Wellfound', greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby', workable: 'Workable', smartrecruiters: 'SmartRecruiters', recruitee: 'Recruitee' };
   const siteName = (j) => PLATFORM_NAMES[j.platform] || j.platform || j.source;
 
   function renderResults() {

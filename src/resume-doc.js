@@ -11,7 +11,9 @@ const BULLET = /^[•·▪◦*\-–]\s+/;
 /**
  * The resume as blocks, shared by the three renderers, in the usual order of a software engineer's resume:
  * Summary, Technical Skills, Experience, Projects, Education, then the other sections (Certifications, …).
- * Entry: { title, org, place, dates, label, text, bullets }.
+ * Entry: { head: [left, right], sub: [left, right], kind: 'job' | 'school', label, text, bullets }.
+ *   job:    Company (bold) ........ Location        school: School (bold) ........ Dates
+ *           Role (bold) ............ Dates                  Degree (italic)
  */
 function blocks(doc) {
   const out = [];
@@ -23,9 +25,11 @@ function blocks(doc) {
   if (doc.experience?.length) {
     out.push({
       heading: 'Experience',
-      entries: doc.experience.map((e) => ({
-        title: e.title || e.company, org: e.title ? e.company : '', place: e.location, dates: e.dates, bullets: e.bullets || [],
-      })),
+      entries: doc.experience.map((e) => {
+        const bullets = e.bullets || [];
+        if (e.company && e.title) return { kind: 'job', head: [e.company, e.location ? e.location : e.dates], sub: [e.title, e.location ? e.dates : ''], bullets };
+        return { kind: 'job', head: [e.title || e.company, e.dates], sub: [e.location, ''], bullets };
+      }),
     });
   }
   const extra = (doc.extra || []).filter((x) => x.items?.length).map((x) => {
@@ -37,7 +41,7 @@ function blocks(doc) {
   if (doc.education?.length) {
     out.push({
       heading: 'Education',
-      entries: doc.education.map((e) => ({ title: e.degree || e.school, org: e.degree ? e.school : '', dates: e.dates, text: e.details })),
+      entries: doc.education.map((e) => ({ kind: 'school', head: [e.school || e.degree, e.dates], sub: [e.school ? e.degree : '', ''], text: e.details })),
     });
   }
   out.push(...extra.filter((x) => !projects.includes(x)));
@@ -53,9 +57,9 @@ export function resumePlainText(doc) {
   for (const b of blocks(doc)) {
     lines.push('', b.heading.toUpperCase());
     for (const [i, e] of b.entries.entries()) {
-      if (e.title && i && b.heading === 'Experience') lines.push('');
-      if (e.title) lines.push(`${[e.title, e.org].filter(Boolean).join(' — ')}${e.dates ? ` (${e.dates})` : ''}`);
-      if (e.place) lines.push(e.place);
+      if (e.head && i) lines.push('');
+      if (e.head) lines.push(e.head.filter(Boolean).join(' | '));
+      if (e.sub?.some(Boolean)) lines.push(e.sub.filter(Boolean).join(' | '));
       if (e.label) lines.push(`${e.label}: ${e.text}`);
       else if (e.text) lines.push(e.text);
       for (const x of e.bullets || []) lines.push(`• ${x}`);
@@ -75,10 +79,11 @@ const run = (text, { bold = false, italic = false, size = 20, color = INK, spaci
 const MARGIN = 1008; // 0.7in
 const TEXT_WIDTH = 12240 - 2 * MARGIN;
 
-function para(runs, { after = 40, before = 0, align, indent, rule = false, tabRight = false, keepNext = false, line = 252 } = {}) {
+function para(runs, { after = 40, before = 0, align, indent, rule = false, divider = false, tabRight = false, keepNext = false, line = 252 } = {}) {
   const ppr = [
     keepNext ? '<w:keepNext/>' : '',
     rule ? `<w:pBdr><w:bottom w:val="single" w:sz="6" w:space="2" w:color="${SOFT}"/></w:pBdr>` : '',
+    divider ? '<w:pBdr><w:top w:val="single" w:sz="4" w:space="6" w:color="E5E7EB"/></w:pBdr>' : '',
     tabRight ? `<w:tabs><w:tab w:val="right" w:pos="${TEXT_WIDTH}"/></w:tabs>` : '',
     `<w:spacing w:before="${before}" w:after="${after}" w:line="${line}" w:lineRule="auto"/>`,
     indent ? `<w:ind w:left="${indent}" w:hanging="200"/>` : '',
@@ -96,15 +101,21 @@ function documentXml(doc) {
   for (const b of blocks(doc)) {
     body.push(para([run(b.heading.toUpperCase(), { bold: true, size: 21, spacing: 24 })], { before: 200, after: 80, rule: true, keepNext: true }));
     b.entries.forEach((e, i) => {
-      if (e.title) {
-        const runs = [run(e.title, { bold: true, size: 21 })];
-        if (e.dates) runs.push('<w:r><w:tab/></w:r>', run(e.dates, { size: 19, color: SOFT }));
-        body.push(para(runs, { before: i ? 120 : 20, after: 0, tabRight: Boolean(e.dates), keepNext: true }));
-        const org = [e.org, e.place].filter(Boolean).join(' — ');
-        if (org) body.push(para([run(org, { italic: true, size: 20, color: SOFT })], { after: 40, keepNext: true }));
+      if (e.head) {
+        // company (or school) and role on their own lines, both bold; place and dates on the right; a hairline between jobs
+        const [hl, hr] = e.head;
+        const runs = [run(hl, { bold: true, size: 22 })];
+        if (hr) runs.push('<w:r><w:tab/></w:r>', run(hr, { size: 19, color: SOFT }));
+        body.push(para(runs, { before: i ? 100 : 40, after: 0, tabRight: Boolean(hr), keepNext: true, divider: i > 0 && e.kind === 'job' }));
+        const [sl, sr] = e.sub || [];
+        if (sl || sr) {
+          const sruns = [run(sl || '', e.kind === 'job' ? { bold: true, size: 21, color: '1F2937' } : { italic: true, size: 20, color: SOFT })];
+          if (sr) sruns.push('<w:r><w:tab/></w:r>', run(sr, { italic: true, size: 19, color: SOFT }));
+          body.push(para(sruns, { after: 50, tabRight: Boolean(sr), keepNext: true }));
+        }
       }
       if (e.label) body.push(para([run(`${e.label}: `, { bold: true }), run(e.text)], { after: 30 }));
-      else if (e.text) body.push(para([run(e.text, { color: e.title ? SOFT : INK })], { after: 40 }));
+      else if (e.text) body.push(para([run(e.text, { color: e.head ? SOFT : INK })], { after: 40 }));
       for (const x of e.bullets || []) body.push(para([run('•'), '<w:r><w:tab/></w:r>', run(x)], { after: 20, indent: 300 }));
     });
   }
@@ -234,17 +245,27 @@ export function resumePdf(doc) {
     rule();
     y -= 1;
     b.entries.forEach((e, i) => {
-      if (e.title) {
-        need(e.bullets?.length ? 44 : 30);
-        y -= i ? 17 : 13.5;
-        const dateW = e.dates ? textWidth(winAnsi(e.dates), 9.5, false) + 14 : 0;
-        const [first, ...rest] = wrap(e.title, 10.5, true, MAX - dateW);
-        text(first || '', { size: 10.5, font: 'F2' });
-        if (e.dates) text(e.dates, { size: 9.5, color: SOFT, align: 'right' });
-        for (const r of rest) { need(13); y -= 13; text(r, { size: 10.5, font: 'F2' }); }
-        const org = [e.org, e.place].filter(Boolean).join(' \u2014 ');
-        if (org) lines(org, { size: 10, font: 'F3', color: SOFT, lead: 1.3 });
+      if (e.head) {
+        // company (or school) and role on their own lines, both bold; place and dates on the right; a hairline between jobs
+        need(e.bullets?.length ? 58 : 36);
+        if (i && e.kind === 'job') {
+          y -= 9;
+          rule('0.898 0.906 0.922', 0.5);
+          y -= 3;
+        }
+        const row = ([left, right], { size, font, color, rightFont = 'F1', rightSize = 9.5, gap = 14 }) => {
+          y -= gap;
+          const rw = right ? textWidth(winAnsi(right), rightSize, false) + 14 : 0;
+          const [first, ...rest] = wrap(left, size, font === 'F2', MAX - rw);
+          text(first || '', { size, font, color });
+          if (right) text(right, { size: rightSize, font: rightFont, color: SOFT, align: 'right' });
+          for (const r of rest) { need(size * 1.3); y -= size * 1.3; text(r, { size, font, color }); }
+        };
+        row(e.head, { size: 11, font: 'F2', color: INK, gap: i ? 14 : 14.5 });
+        const [sl, sr] = e.sub || [];
+        if (sl || sr) row([sl || '', sr], e.kind === 'job' ? { size: 10.5, font: 'F2', color: '0.122 0.161 0.216', rightFont: 'F3', gap: 13.5 } : { size: 10, font: 'F3', color: SOFT, gap: 13 });
         if (e.text) lines(e.text, { size: 9.5, color: SOFT });
+        y -= 1.5;
       } else if (e.label) {
         // "Languages:   C#, TypeScript, …": labels in bold, the lists in one column after the longest label
         const lw = Math.min(140, Math.max(...b.entries.filter((x) => x.label).map((x) => textWidth(winAnsi(`${x.label}:`), 10, true))) * 1.04 + 10);

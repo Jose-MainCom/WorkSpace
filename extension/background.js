@@ -3,7 +3,8 @@
 //
 // 🤖 Automatic applying: the Job Collector page (through bridge.js) hands over prepared jobs. One at a time, their
 // company application form opens in a background tab; content.js fills it, attaches the resume and clicks Submit after
-// a countdown, then reports back. Forms with a CAPTCHA or a question it can't answer are left open for the person.
+// a countdown, then reports back. A CAPTCHA pauses the run: its tab comes to the front, the person solves it (never
+// the extension) and content.js goes on by itself. Forms with a question it can't answer are left open for the person.
 // Never on LinkedIn, Indeed, ZipRecruiter, Glassdoor or Dice; only Greenhouse, Lever, Ashby and Workable forms
 // (fill.js applyFormUrl); at most `dailyLimit` applications a day.
 
@@ -14,6 +15,7 @@ const cfg = () => chrome.storage.sync.get(DEFAULTS);
 const PAUSE_MS = 6000; // between two applications
 const WATCHDOG = 'jc-run-watchdog';
 const JOB_MINUTES = 4; // a form that hasn't finished by then is left for the person
+const WAIT_MINUTES = 10; // how long a paused job (a CAPTCHA) waits for the person; content.js has the same number
 
 function base64(buf) {
   const bytes = new Uint8Array(buf);
@@ -84,6 +86,7 @@ chrome.runtime.onConnect.addListener((port) => {
       }
       if (m.cmd === 'start') return answer(true, await startRun(m.data?.jobs));
       if (m.cmd === 'stop') return answer(true, await stopRun());
+      if (m.cmd === 'focus') return answer(true, await focusCurrent());
       return answer(false, null, 'Unknown command.');
     } catch (e) { return answer(false, null, e.message); }
   });
@@ -109,6 +112,7 @@ async function view(run) {
   return {
     active: run.active, total: run.jobs.length, done: run.results.length, skipped: run.skipped, limitHit: Boolean(run.limitHit),
     current: cur ? { id: cur.id, title: cur.title, company: cur.company } : null,
+    waiting: run.waiting && run.waiting.id === run.current ? { reason: run.waiting.reason, since: run.waiting.since } : null,
     results: run.results, today: await appliedToday(), limit: c.dailyLimit,
   };
 }
@@ -144,10 +148,47 @@ async function stopRun() {
   }
   run.current = null;
   run.tabId = null;
+  run.waiting = null;
   await setRun(run);
   await chrome.alarms.clear(WATCHDOG);
+  setBadge('');
   await broadcast(run);
   return view(run);
+}
+
+// ---------------------------------------------------------------- ⏸ waiting for the person (a CAPTCHA)
+const setBadge = (text) => {
+  chrome.action.setBadgeText({ text }).catch(() => {});
+  if (text) chrome.action.setBadgeBackgroundColor({ color: '#d97706' }).catch(() => {});
+};
+/** Brings the run's current tab (and its window) to the front. */
+async function focusCurrent() {
+  const run = await getRun();
+  if (!run?.active || run.tabId == null) throw new Error('No job is open right now.');
+  const tab = await chrome.tabs.update(run.tabId, { active: true });
+  await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+  return view(run);
+}
+/** content.js found a CAPTCHA: the run waits (longer watchdog), the tab comes to the front, the badge says "!". */
+async function waitFor(id, reason, tabId) {
+  const run = await getRun();
+  if (!run?.active || run.current !== id || (tabId != null && tabId !== run.tabId)) return;
+  run.waiting = { id, reason: String(reason || '').slice(0, 200), since: Date.now() };
+  await setRun(run);
+  await chrome.alarms.create(WATCHDOG, { delayInMinutes: WAIT_MINUTES + 1 });
+  setBadge('!');
+  await focusCurrent().catch(() => {});
+  await broadcast(run);
+}
+/** The person solved it: back to the normal time limit. */
+async function resumed(id) {
+  const run = await getRun();
+  if (!run?.active || run.current !== id || !run.waiting) return;
+  run.waiting = null;
+  await setRun(run);
+  await chrome.alarms.create(WATCHDOG, { delayInMinutes: JOB_MINUTES });
+  setBadge('');
+  await broadcast(run);
 }
 
 async function next() {
@@ -160,6 +201,7 @@ async function next() {
     run.current = null;
     run.tabId = null;
     run.limitHit = run.i < run.jobs.length;
+    run.waiting = null;
     await setRun(run);
     await chrome.alarms.clear(WATCHDOG);
     await broadcast(run);
@@ -187,6 +229,7 @@ async function finishJob(id, status, reason = '', tabId = null) {
   }
   const wasCurrent = run.current === id;
   if (wasCurrent) { run.current = null; run.tabId = null; }
+  if (run.waiting?.id === id) { run.waiting = null; setBadge(''); }
   await setRun(run);
   await broadcast(run);
   if (wasCurrent && run.active) {
@@ -198,7 +241,10 @@ async function finishJob(id, status, reason = '', tabId = null) {
 chrome.alarms.onAlarm.addListener(async (a) => {
   if (a.name !== WATCHDOG) return;
   const run = await getRun();
-  if (run?.active && run.current) await finishJob(run.current, 'needs', `The form didn't finish within ${JOB_MINUTES} minutes: its tab is still open.`);
+  if (!run?.active || !run.current) return;
+  await finishJob(run.current, 'needs', run.waiting
+    ? `The CAPTCHA wasn't solved within ${WAIT_MINUTES} minutes: its tab is still open, finish it there.`
+    : `The form didn't finish within ${JOB_MINUTES} minutes: its tab is still open.`);
 });
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   const run = await getRun();
@@ -221,6 +267,8 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       case 'resume': return call(`/api/matches/${encodeURIComponent(msg.id)}/resume.pdf`, { raw: true });
       case 'learn': return call('/api/me/autofill/learn', { method: 'POST', body: { matchId: msg.id, answers: msg.answers } });
       case 'applied': return call(`/api/matches/${encodeURIComponent(msg.id)}`, { method: 'PATCH', body: { status: 'applied' } });
+      case 'auto-wait': await waitFor(msg.id, msg.reason, sender.tab?.id); return { ok: true };
+      case 'auto-resume': await resumed(msg.id); return { ok: true };
       case 'auto-result': await finishJob(msg.id, ['applied', 'needs', 'error'].includes(msg.status) ? msg.status : 'error', msg.reason, sender.tab?.id); return { ok: true };
       default: throw new Error('Unknown request.');
     }

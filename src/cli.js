@@ -35,7 +35,7 @@ Options:
       --sources <list>      Limit sources: ${Object.keys(ALL_SOURCES).join(',')}
       --country <cc>        Adzuna country code (default: us)
       --pages <n>           Max pages per paged source (default: 3)
-      --platforms <list>    Job sites whose links rank first (default: ziprecruiter,indeed,jobright,linkedin)
+      --platforms <list>    Job sites whose links rank first (default: ziprecruiter,indeed,jobright,linkedin,lensa)
       --platforms-only      Keep only jobs with a link on those sites
       --wide                Wider search: also Google (LinkedIn, Indeed, ZipRecruiter, Dice, career sites)
                             and 5 pages per paid API. Needs SERPER_API_KEY, BRAVE_API_KEY or SERPAPI_KEY

@@ -7,9 +7,10 @@
 // candidate's profile and filled in by itself the next time a form asks the same question.
 //
 // 🤖 In a run started from Job Collector (background.js opens this tab for a job): after filling, it checks that every
-// required question is answered, the resume is attached and there is no CAPTCHA, counts down (the person can stop it),
-// clicks Submit and reports the outcome. Anything it can't finish is left open with the reason. CAPTCHAs are never
-// solved or bypassed: the person does them.
+// required question is answered and the resume is attached, counts down (the person can stop it), clicks Submit and
+// reports the outcome. A CAPTCHA (before or after Submit) pauses the run: the tab comes to the front and waits for the
+// person to solve it, then it fills anything new and submits. CAPTCHAs are never solved or bypassed by the extension:
+// it only reads whether the person has solved one. Anything else it can't finish is left open with the reason.
 //
 // Runs by itself on company application forms (manifest content_scripts), or on any other page when the person
 // clicks "Fill this page" in the extension's popup. Never on LinkedIn, Indeed, ZipRecruiter or Glassdoor.
@@ -85,6 +86,7 @@
   async function act(what, btn) {
     if (what === 'fill') run(true);
     if (what === 'auto-now' || what === 'auto-stop') countdownDone?.(what === 'auto-now');
+    if (what === 'auto-skip') waitSkip?.();
     if (what === 'learn') {
       btn.disabled = true;
       const r = await learn();
@@ -148,7 +150,7 @@
         if (pdf.ok) files.resume = b64File(pdf.data.b64, look.data.match.resumeFile, 'application/pdf');
       }
       if (look.data.fields.coverLetter) {
-        files.coverLetter = new File([look.data.fields.coverLetter], look.data.match.resumeFile.replace(/-?Resume/, '-Cover-Letter').replace(/\.pdf$/, '.txt'), { type: 'text/plain' });
+        files.coverLetter = new File([look.data.fields.coverLetter], look.data.match.coverLetterFile || look.data.match.resumeFile.replace(/-?Resume/, '-Cover-Letter').replace(/\.pdf$/, '.txt'), { type: 'text/plain' });
       }
       state.report = JCFill.fillPage(document, look.data, files);
       showReport();
@@ -162,8 +164,13 @@
 
   // ------------------------------------------------------------ 🤖 submitting for the person (a run's job)
   const AUTO_FLAG = 'jc-auto-submitted';
-  const CAPTCHA = 'iframe[src*="recaptcha/api2/anchor"], iframe[src*="recaptcha/enterprise/anchor"], iframe[src*="hcaptcha.com"], iframe[src*="challenges.cloudflare.com"], .g-recaptcha:not([data-size="invisible"]), .h-captcha, .cf-turnstile';
-  const CHALLENGE = 'iframe[src*="recaptcha/api2/bframe"], iframe[src*="recaptcha/enterprise/bframe"], iframe[src*="hcaptcha.com"]';
+  // a CAPTCHA box on the form (invisible reCAPTCHA isn't one: it only shows a CHALLENGE, if any, after Submit)
+  const CAPTCHA = 'iframe[src*="recaptcha/api2/anchor"]:not([src*="size=invisible"]), iframe[src*="recaptcha/enterprise/anchor"]:not([src*="size=invisible"]), iframe[src*="hcaptcha.com"]:not([src*="frame=challenge"]):not([src*="size=invisible"]), iframe[src*="challenges.cloudflare.com"], .g-recaptcha:not([data-size="invisible"]), .h-captcha:not([data-size="invisible"]), .cf-turnstile';
+  const CHALLENGE = 'iframe[src*="recaptcha/api2/bframe"], iframe[src*="recaptcha/enterprise/bframe"], iframe[src*="hcaptcha.com"][src*="frame=challenge"]';
+  // where a CAPTCHA puts its answer once the person has solved it (read only: the extension never fills these)
+  const TOKEN = 'textarea[name="g-recaptcha-response"], input[name="g-recaptcha-response"], textarea[name="h-captcha-response"], input[name="h-captcha-response"], input[name="cf-turnstile-response"]';
+  const WAIT_MINUTES = 10; // as background.js
+  const solved = () => [...document.querySelectorAll(TOKEN)].some((t) => (t.value || '').length > 20);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const shown = (el) => {
     const r = el.getBoundingClientRect();
@@ -172,10 +179,42 @@
   };
   const anyShown = (sel) => [...document.querySelectorAll(sel)].some(shown);
   const report = (auto, status, reason = '') => send({ type: 'auto-result', id: auto.matchId, status, reason });
+  const say = (html) => (state.data ? showReport(html) : panel(html));
   function stopFor(auto, reason) {
-    const html = `<div class="bad"><b>🤖 Left for you:</b> ${esc(reason)}</div><div class="m">Finish this application here and click Submit. Job Collector goes on with the next job.</div>`;
-    if (state.data) showReport(html); else panel(html);
+    say(`<div class="bad"><b>🤖 Left for you:</b> ${esc(reason)}</div><div class="m">Finish this application here and click Submit. Job Collector goes on with the next job.</div>`);
     return report(auto, 'needs', reason);
+  }
+
+  // ⏸ the person's turn (a CAPTCHA): the run waits, background.js brings this tab to the front
+  let waitSkip = null;
+  /** Waits up to WAIT_MINUTES for `ready()`: 'ok', 'done' (the site confirmed: the person submitted), 'skip' or 'timeout'. */
+  async function waitForPerson(auto, reason, ready) {
+    let skipped = false;
+    waitSkip = () => { skipped = true; };
+    state.waiting = auto.matchId; // a Submit the person clicks meanwhile is followed up (watchButtons)
+    say(`<div class="warn"><b>⏸ Paused for you:</b> ${esc(reason)}</div>
+      <div class="m">Job Collector goes on by itself once it's solved: it fills anything new and submits. The other jobs wait.</div>
+      <div class="b"><button class="a" data-act="auto-skip">Skip: I'll finish this one myself</button></div>`);
+    send({ type: 'auto-wait', id: auto.matchId, reason });
+    let out = 'timeout';
+    for (const end = Date.now() + WAIT_MINUTES * 60000; Date.now() < end;) {
+      await sleep(1000);
+      if (skipped) { out = 'skip'; break; }
+      if (DONE_TEXT.test(document.body?.innerText || '')) { out = 'done'; break; }
+      if (ready()) { out = 'ok'; break; }
+    }
+    waitSkip = null;
+    state.waiting = null;
+    if (out === 'ok') send({ type: 'auto-resume', id: auto.matchId });
+    return out;
+  }
+  const waitStop = (auto, out) => (out === 'done' ? applied(auto) : stopFor(auto, out === 'skip'
+    ? 'You took over this one.'
+    : `The CAPTCHA wasn't solved within ${WAIT_MINUTES} minutes.`));
+  function applied(auto) {
+    sessionStorage.removeItem(AUTO_FLAG);
+    panel('<p class="ok">🤖 ✓ Application sent. Marked applied in Job Collector; going on with the next job.</p>');
+    return report(auto, 'applied');
   }
 
   // some job pages show the form only after their own "Apply" button
@@ -209,38 +248,61 @@
     });
   }
 
-  async function autoSubmit(auto, files) {
-    if (state.data.match.id !== auto.matchId || state.data.guess) return stopFor(auto, 'This page doesn\'t match the queued job.');
-    // questions that show up after the resume is attached, and the saved answers for them
-    await sleep(2000);
+  /** Fills again (questions that show up later, and the saved answers for them); the report adds up. */
+  function refill(files) {
     const more = JCFill.fillPage(document, state.data, { ...files, attached: state.report.files.length > 0 });
     state.report = { ...more, filled: [...state.report.filled, ...more.filled], learned: [...state.report.learned, ...more.learned], files: [...state.report.files, ...more.files] };
     showReport();
-    if (anyShown(CAPTCHA)) return stopFor(auto, 'This form has a CAPTCHA: solve it yourself, then click Submit.');
-    if (state.report.todo.length) return stopFor(auto, `${state.report.todo.length} required question${state.report.todo.length === 1 ? '' : 's'} it couldn't answer (orange outline). Your answers are remembered for next time.`);
+  }
+  /** Why the form can't be sent yet ('' = it can). */
+  function notReady() {
+    if (state.report.todo.length) return `${state.report.todo.length} required question${state.report.todo.length === 1 ? '' : 's'} it couldn't answer (orange outline). Your answers are remembered for next time.`;
     const resumeField = [...document.querySelectorAll('input[type="file"]')].find((i) => /resume|r[ée]sum[ée]|\bcv\b/i.test(JCFill.describe(i)));
-    if (resumeField && !resumeField.files?.length) return stopFor(auto, 'The resume couldn\'t be attached to this form.');
-    const btn = submitButton();
-    if (!btn) return stopFor(auto, 'No Submit button found.');
-    if (!(await countdown(auto.countdown))) return stopFor(auto, 'You stopped it.');
+    if (resumeField && !resumeField.files?.length) return 'The resume couldn\'t be attached to this form.';
+    if (!submitButton()) return 'No Submit button found.';
+    return '';
+  }
+
+  async function autoSubmit(auto, files) {
+    if (state.data.match.id !== auto.matchId || state.data.guess) return stopFor(auto, 'This page doesn\'t match the queued job.');
+    await sleep(2000); // questions that show up after the resume is attached
+    refill(files);
+    const why = notReady();
+    if (why) return stopFor(auto, why);
+    let secs = auto.countdown;
+    if (anyShown(CAPTCHA) && !solved()) {
+      const out = await waitForPerson(auto, 'This form has a CAPTCHA: solve it here (just the CAPTCHA, not Submit).', () => solved() || !anyShown(CAPTCHA));
+      if (out !== 'ok') return waitStop(auto, out);
+      refill(files); // anything the form added meanwhile
+      const still = notReady();
+      if (still) return stopFor(auto, still);
+      secs = Math.min(secs, 3); // a solved CAPTCHA expires after about 2 minutes
+    }
+    if (!(await countdown(secs))) return stopFor(auto, 'You stopped it.');
     sessionStorage.setItem(AUTO_FLAG, JSON.stringify({ id: auto.matchId }));
-    btn.click();
+    submitButton()?.click();
     return afterSubmit(auto);
   }
 
   /** After Submit (this page, or the next one if the site moved on): the site's confirmation, a CAPTCHA or errors. */
   async function afterSubmit(auto) {
-    const done = (status, reason) => { sessionStorage.removeItem(AUTO_FLAG); return status === 'applied' ? report(auto, 'applied') : stopFor(auto, reason); };
-    for (let t = 0; t < 30; t++) {
+    const needs = (reason) => { sessionStorage.removeItem(AUTO_FLAG); return stopFor(auto, reason); };
+    let limit = 30; // seconds for the site to confirm
+    for (let t = 0; t < limit; t++) {
       await sleep(1000);
-      if (DONE_TEXT.test(document.body?.innerText || '')) {
-        panel('<p class="ok">🤖 ✓ Application sent. Marked applied in Job Collector; going on with the next job.</p>');
-        return done('applied');
+      if (DONE_TEXT.test(document.body?.innerText || '')) return applied(auto);
+      if (anyShown(CHALLENGE) || (anyShown(CAPTCHA) && !solved() && !invalid().length && t >= 2)) {
+        const out = await waitForPerson(auto, 'A CAPTCHA appeared after Submit: solve it here.', () => !anyShown(CHALLENGE) && (solved() || !anyShown(CAPTCHA)));
+        if (out !== 'ok') { sessionStorage.removeItem(AUTO_FLAG); return waitStop(auto, out); }
+        // the site usually sends by itself now; if it doesn't, the person clicks Submit (never twice by the extension)
+        say('<div class="ok"><b>🤖 Thanks!</b> Waiting for the site to send the application…</div><div class="m">Nothing happening? Click the site\'s Submit button.</div>');
+        t = 0;
+        limit = 90; // time for the person's own click, too
+        continue;
       }
-      if (anyShown(CHALLENGE)) return done('needs', 'A CAPTCHA appeared after Submit: solve it in this tab to send the application.');
-      if (t >= 4 && invalid().length) return done('needs', 'The site flagged some answers after Submit: fix them in this tab and submit again.');
+      if (t >= 4 && invalid().length) return needs('The site flagged some answers after Submit: fix them in this tab and submit again.');
     }
-    return done('needs', 'No confirmation from the site after Submit: check this tab.');
+    return needs('No confirmation from the site after Submit: check this tab.');
   }
 
   // ------------------------------------------------------------ remembering the person's own answers
@@ -267,6 +329,8 @@
     const onStep = (isSubmit) => {
       if (!state.data) return;
       learn(); // before the page moves on (the extension's service worker finishes the request)
+      // 🤖 paused on a CAPTCHA and the person clicked Submit themselves: the next page is followed up like an automatic Submit
+      if (isSubmit && state.waiting) sessionStorage.setItem(AUTO_FLAG, JSON.stringify({ id: state.waiting }));
       if (isSubmit && state.cfg.markApplied && !state.cfg.auto) {
         sessionStorage.setItem(KEY(), state.data.match.id);
         setTimeout(confirmIfDone, 4000);

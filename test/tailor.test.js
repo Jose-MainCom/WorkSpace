@@ -366,7 +366,10 @@ test('resume files: PDF, Word and text', async () => {
 
   const txt = resumePlainText(doc);
   assert.match(txt, /^ALICE EXAMPLE\n/);
-  assert.match(txt, /EXPERIENCE\nEngineer — Birch \(2021 – present\)/);
+  assert.match(txt, /EXPERIENCE\nBirch \| Austin, TX\nEngineer \| 2021 – present\n• A long bullet/, 'company line, then role and dates');
+  assert.match(s, /\(Birch\) Tj/);
+  assert.match(x, /<w:b\/><w:color w:val="111827"\/><w:sz w:val="22"\/><\/w:rPr><w:t xml:space="preserve">Birch<\/w:t>/, 'the company in bold');
+  assert.match(x, /<w:b\/><w:color w:val="1F2937"\/><w:sz w:val="21"\/><\/w:rPr><w:t xml:space="preserve">Engineer<\/w:t>/, 'the role in bold');
 });
 
 test('Tailor the resume: rules and Claude, file downloads, auto bid', async () => {
@@ -425,6 +428,13 @@ test('Tailor the resume: rules and Claude, file downloads, auto bid', async () =
   assert.ok(r.body.startsWith('%PDF'));
   r = await alice.get(`/api/matches/${m.id}/resume.docx`);
   assert.match(r.headers['content-type'], /wordprocessingml/);
+  // the resume uploaded to the profile gives its name to the tailored files (unsafe characters dropped)
+  r = await alice.put(`/api/profiles/${pid}`, { resumeFileName: 'Alice "Example" Resume 2026.pdf' });
+  assert.equal(r.status, 200, r.body);
+  assert.match((await alice.get(`/api/matches/${m.id}/resume.pdf`)).headers['content-disposition'], /filename="Alice Example Resume 2026\.pdf"$/);
+  assert.match((await alice.get(`/api/matches/${m.id}/resume.docx`)).headers['content-disposition'], /filename="Alice Example Resume 2026\.docx"$/);
+  r = await alice.put(`/api/profiles/${pid}`, { label: 'Renamed' });
+  assert.equal(r.json.profile.resumeFileName, 'Alice Example Resume 2026', 'kept when the editor leaves it out');
   r = await alice.get(`/api/matches/${m.id}/resume.txt`);
   assert.match(r.body, /Birch Payments/);
   assert.equal((await bob.get(`/api/matches/${m.id}/resume.pdf`)).status, 404);
@@ -877,4 +887,16 @@ test('Missing skills: 1-3 added to the tailored resume (the person\'s setting), 
   const m = (await alice.post(`/api/profiles/${r0.json.profile.id}/jobs`, { title: 'Senior .NET Developer', company: 'Cobalt Rail', url: 'https://www.indeed.com/viewjob?jk=res9', description: INDEED, tailor: true })).json.match;
   assert.ok(m.resume && !m.resume.added, 'nothing added');
   await alice.put('/api/me/tailor', { addMissingSkills: true });
+});
+
+test('a resume made by older built-in rules is made again in the current layout', async () => {
+  const { refreshedRulesResume, RULES_RESUME_VERSION } = await import('../src/tailor.js');
+  const profile = { fullName: 'Alice Example', skills: ['c#'], knownSkills: ['Azure'], resumeText: RESUME };
+  const old = { engine: 'rules', doc: { skills: [], experience: [], education: [], extra: [{ heading: 'Experience', items: ['…'] }] }, added: ['SQL Server'] };
+  const fresh = refreshedRulesResume({ resume: old, job: { title: 'Senior .NET Developer', company: 'Cobalt', description: 'C#, Azure, SQL Server' } }, profile);
+  assert.equal(fresh.v, RULES_RESUME_VERSION);
+  assert.deepEqual(fresh.doc.experience.map((e) => e.company), ['Birch Payments']);
+  assert.deepEqual(fresh.added, ['SQL Server'], 'the same skills added');
+  assert.equal(refreshedRulesResume({ resume: fresh, job: {} }, profile), null, 'current: kept');
+  assert.equal(refreshedRulesResume({ resume: { ...old, engine: 'ai' }, job: {} }, profile), null, 'AI resumes: kept');
 });

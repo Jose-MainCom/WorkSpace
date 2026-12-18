@@ -54,7 +54,7 @@ import {
 } from './auth.js';
 import { getDb, storageMode } from './store.js';
 import { UserError } from './options.js';
-import { validateProfile, profilesFor, canAccess, MAX_PROFILES } from './profiles.js';
+import { validateProfile, profilesFor, canAccess, MAX_PROFILES, resumeFileName } from './profiles.js';
 import { applyCheck } from './apply-check.js';
 import { findMatchForUrl, autofillData, learnAnswers, cleanLearned } from './apply-lookup.js';
 import { runProfile, queueJobs, MATCH_STATUSES } from './autopilot.js';
@@ -66,7 +66,7 @@ import { matchesToCsv } from './output.js';
 import { setupWarnings } from './platform.js';
 import { keysView, saveKeys, testKey, refreshQuotas } from './user-keys.js';
 import { filterMatches, sortMatches, facets, hasFilters } from './queue-filter.js';
-import { parseJob, tailorMatch, saveTailored, tailorView, saveTailorSettings, testTailor, listModels, loadDescription, cleanDescription, jobFromFields, MAX_DESCRIPTION } from './tailor.js';
+import { parseJob, tailorMatch, saveTailored, tailorView, saveTailorSettings, testTailor, listModels, loadDescription, cleanDescription, jobFromFields, MAX_DESCRIPTION, refreshedRulesResume } from './tailor.js';
 import { resumePdf, resumeDocx } from './resume-doc.js';
 import { platformOf, normalizeUrl } from './normalize.js';
 import { hiddenMatch } from './blocked-sites.js';
@@ -401,13 +401,15 @@ export async function handleApi(req, res, url, ctx) {
     // the tailored resume as a file: /api/matches/:id/resume.pdf | .docx | .txt
     const resumeFile = seg[1] === 'matches' && seg[2] && seg.length === 4 && seg[3].match(/^resume\.(pdf|docx|txt)$/);
     if (resumeFile && m === 'GET') {
-      const item = matches.get(seg[2]);
+      let item = matches.get(seg[2]);
       if (!item || !canAccess(user, profiles.get(item.profileId))) return json(res, 404, { error: 'No such match.' }), true;
       if (!item.resume?.doc) return json(res, 404, { error: 'This job has no tailored resume yet: click ✨ Tailor on it.' }), true;
+      // made by older built-in rules: made again in the current layout (the same skills added)
+      const fresh = refreshedRulesResume(item, profiles.get(item.profileId));
+      if (fresh) item = matches.update(item.id, { resume: fresh });
       const kind = resumeFile[1];
       const doc = { name: profiles.get(item.profileId).fullName, ...item.resume.doc };
-      const slug = (t) => String(t || '').normalize('NFKD').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
-      const file = `${[slug(doc.name), 'Resume', slug(item.job.company)].filter(Boolean).join('-')}.${kind}`;
+      const file = resumeFileName(profiles.get(item.profileId), item, kind); // the name of the resume they uploaded
       const body = kind === 'pdf' ? resumePdf(doc) : kind === 'docx' ? resumeDocx(doc) : Buffer.from(`${item.resume.text}\n`);
       res.writeHead(200, {
         'Content-Type': { pdf: 'application/pdf', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', txt: 'text/plain; charset=utf-8' }[kind],

@@ -5,7 +5,7 @@
   const k = (n) => (n == null ? '' : `$${Math.round(n / 1000)}k`);
   const day = (iso) => (iso ? new Date(iso).toLocaleDateString() : '');
   const when = (iso) => (iso ? new Date(iso).toLocaleString() : 'never');
-  const PLATFORM = { indeed: 'Indeed', ziprecruiter: 'ZipRecruiter', jobright: 'Jobright', linkedin: 'LinkedIn', glassdoor: 'Glassdoor', dice: 'Dice', builtin: 'Built In', wellfound: 'Wellfound', greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby', workable: 'Workable', smartrecruiters: 'SmartRecruiters', recruitee: 'Recruitee' };
+  const PLATFORM = { indeed: 'Indeed', ziprecruiter: 'ZipRecruiter', jobright: 'Jobright', linkedin: 'LinkedIn', lensa: 'Lensa', glassdoor: 'Glassdoor', dice: 'Dice', builtin: 'Built In', wellfound: 'Wellfound', greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby', workable: 'Workable', smartrecruiters: 'SmartRecruiters', recruitee: 'Recruitee' };
   const STATUS_LABEL = { new: 'New', saved: 'Saved', applied: 'Applied', interview: 'Interview', offer: 'Offer', rejected: 'Rejected', skipped: 'Skipped' };
 
   const STAGES = ['new', 'saved', 'applied', 'interview', 'offer'];
@@ -260,6 +260,7 @@
     set('pSkills', (p.skills || []).join(', ')); set('pMatch', p.match || 'any'); set('pCountry', p.country || 'us');
     set('pKnown', (p.knownSkills || []).join(', ')); set('pMinFit', String(p.minFit || 0));
     editingResumeText = p.resumeText || '';
+    set('pResumeName', p.resumeFileName || '');
     editingLearned = (p.learnedAnswers || []).map((a) => ({ ...a }));
     learnedDirty = false;
     renderLearned();
@@ -283,7 +284,7 @@
       headline: v('pHeadline'), yearsExperience: v('pYears'), summary: v('pSummary'),
       links: { linkedin: v('pLinkedin'), github: v('pGithub'), portfolio: v('pPortfolio'), resume: v('pResume') },
       skills: v('pSkills'), match: v('pMatch'), country: v('pCountry'), days: Number(v('pDays')),
-      knownSkills: v('pKnown'), minFit: Number(v('pMinFit')), resumeText: editingResumeText,
+      knownSkills: v('pKnown'), minFit: Number(v('pMinFit')), resumeText: editingResumeText, resumeFileName: v('pResumeName'),
       workTypes: [...document.querySelectorAll('#pWork .toggle.on')].map((b) => b.dataset.v),
       salaryMin: v('pSalMin'), salaryMax: v('pSalMax'), exclude: v('pExclude'), platforms: v('pPlatforms'),
       answers: {
@@ -328,6 +329,7 @@
     fr.onload = async () => {
       try {
         fillFromResume(await api('/api/resume/parse', { method: 'POST', body: { filename: file.name, data: String(fr.result).replace(/^data:[^,]*,/, '') } }));
+        $('pResumeName').value = file.name.replace(/\.[^.]+$/, ''); // tailored resumes keep the uploaded file's name
       } catch (err) { msg(err.message, true); }
     };
     fr.onerror = () => msg('Could not read that file.', true);
@@ -875,9 +877,9 @@
 
   // ---- step 3: apply. The page talks to the extension through its bridge script (registered for this site in the
   // extension's Options): { jc: 'to-ext', id, cmd } out, { jc: 'from-ext', reply | event } back. The extension opens
-  // each company form in a background tab, fills it, attaches the tailored resume and submits it after a countdown;
-  // CAPTCHAs, questions it can't answer and errors are left open for the person. LinkedIn / Indeed / ZipRecruiter
-  // forms are never submitted.
+  // each company form in a background tab, fills it, attaches the tailored resume and submits it after a countdown.
+  // A CAPTCHA pauses the run until the person solves it in that tab (run.waiting); questions it can't answer and errors
+  // are left open for the person. LinkedIn / Indeed / ZipRecruiter forms are never submitted.
   const ext = { pending: new Map(), n: 0, run: null, info: null, view: 'choices', seenApplied: new Set() };
   window.addEventListener('message', (e) => {
     if (e.source !== window || e.origin !== location.origin || e.data?.jc !== 'from-ext') return;
@@ -968,6 +970,12 @@
     bar.setAttribute('aria-valuenow', String(run.done));
     bar.firstElementChild.style.width = `${run.total ? Math.round((run.done / run.total) * 100) : 0}%`;
     const left = n('needs') + n('error');
+    // ⏸ a CAPTCHA on the current job: the run waits for the person, then goes on by itself
+    const wait = run.active && run.waiting && run.current ? run.waiting : null;
+    $('aaAutoWait').hidden = !wait;
+    if (wait) {
+      $('aaAutoWaitText').textContent = `${wait.reason || 'Solve the CAPTCHA'} — ${run.current.title}${run.current.company ? ` at ${run.current.company}` : ''}, in its Chrome tab. Once it's solved, the extension fills anything new and submits by itself.`;
+    }
     $('aaAutoNow').textContent = run.active
       ? (run.current ? `Now: ${run.current.title}${run.current.company ? ` at ${run.current.company}` : ''} (keep Chrome open)` : 'Next job in a few seconds…')
       : `${run.done < run.total ? (run.limitHit ? 'Stopped at your daily limit.' : 'Stopped.') : 'Done.'}${left ? ' The jobs that need you are open in Chrome tabs.' : ''}`;
@@ -1000,7 +1008,7 @@
     const { eligible } = autoJobs();
     if (!eligible.length) return;
     const who = queueProfile?.fullName || 'the candidate';
-    if (!confirm(`Apply to ${plural(eligible.length, 'job')} automatically, as ${who}?\n\nThe extension opens each company form in a background tab, fills it, attaches the tailored resume and clicks Submit after a countdown (you can stop each one in its tab). Forms with a CAPTCHA or a question it can't answer are left open for you.`)) return;
+    if (!confirm(`Apply to ${plural(eligible.length, 'job')} automatically, as ${who}?\n\nThe extension opens each company form in a background tab, fills it, attaches the tailored resume and clicks Submit after a countdown (you can stop each one in its tab). On a CAPTCHA it pauses and brings that tab to the front: solve it and the extension submits by itself. Forms with a question it can't answer are left open for you.`)) return;
     $('aaAutoGo').disabled = true;
     try {
       ext.view = 'run';
@@ -1017,6 +1025,7 @@
     try { onAutoRun(await extCall('stop')); } catch (err) { flash(err.message, true); }
   };
   $('aaAutoBack').onclick = () => { ext.view = 'choices'; renderApply(); };
+  $('aaAutoFocus').onclick = () => extCall('focus').catch((err) => flash(err.message, true));
   $('aaGuide').onclick = () => startApplyMode(applyModeList());
 
   $('autoApplyBtn').onclick = () => openAutoApply().catch((err) => flash(err.message, true));

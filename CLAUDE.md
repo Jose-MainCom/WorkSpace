@@ -81,10 +81,14 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   rules: `resumeRules` = `src/resume-parse.js` parseExperience/parseEducation (common header layouts; unreadable ->
   kept raw in `extra`), `groupSkills` (Languages, Frontend, Backend, … from the catalog category; the job's first),
   `leadWith` (bullets naming the job's skills first)) from `profile.resumeText` -> `match.resume` {doc, text, changes};
-  RESUME_RULES has a senior-SWE style guide (headline, groups, verb-first bullets, no invented metrics). `addSkills`
-  puts each added skill in its group. Files from `src/resume-doc.js` in a senior engineer's resume layout (monochrome,
-  spaced headings + rule, title/dates line, italic company — place, skills column; PDF Helvetica/-Bold/-Oblique
-  WinAnsi, .docx = stored zip, text), `GET /api/matches/:id/resume.*`.
+  RESUME_RULES has a senior-SWE style guide (headline, groups, verb-first bullets, no invented metrics, NO page limit:
+  user 2026-12-18, keep 4-7 bullets for recent jobs). `addSkills` puts each added skill in its group. Parser handles
+  PDF text without bullet marks ("Title | Company", "Dates | Place", "(continued)" merged, wrapped lines joined).
+  Files from `src/resume-doc.js` (monochrome, spaced headings + rule, skills column; each job = bold company + place
+  right / bold role + italic dates right, hairline between jobs; PDF Helvetica/-Bold/-Oblique WinAnsi, .docx = stored
+  zip, text), `GET /api/matches/:id/resume.*`, named like the uploaded resume (profile `resumeFileName`, set on upload,
+  editable; profiles.js `resumeFileName()`, also the extension's attached file; else Name-Resume-Company). Rules resumes carry `v` (RULES_RESUME_VERSION); older ones are rebuilt
+  on download (`refreshedRulesResume`).
   Resume instructions: `settings.resumeInstructions` (≤3000 chars) appended to RESUME_RULES in <resume_instructions>.
   Full descriptions: `queueJobs` keeps `match.description` (≤8000) for the best QUEUE_DESCRIPTIONS (30) new matches of a
   run when the listing had >400 chars; `trim` drops untailored ones past the newest 300 (Redis loads the queue whole).
@@ -124,7 +128,11 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   server host; postMessage `jc:'to-ext'|'from-ext'` <-> port 'jc-bridge', origin checked) -> background run in
   `chrome.storage.session`: one background tab per job (`JCFill.applyFormUrl`: Greenhouse/Lever/Ashby/Workable only,
   https), content.js auto mode fills twice, then countdown (Options, 10 s) -> clicks Submit -> waits for the
-  confirmation. Stops and leaves the tab on CAPTCHA/challenge, unanswered required fields, no resume, errors.
+  confirmation. CAPTCHA (box before Submit, challenge after) = pause (2026-12-18 user request): content.js
+  `waitForPerson` -> 'auto-wait' (background `run.waiting`, tab focused, badge "!", watchdog WAIT_MINUTES 10) and
+  polls the CAPTCHA's response field (TOKEN, read only; fill.js `isCaptcha` never touches it) -> 'auto-resume',
+  refill, 3 s countdown, Submit; dashboard "⏸ Waiting for you" + Show the tab (port cmd 'focus'). Never clicks
+  Submit twice. Stops and leaves the tab on unanswered required fields, no resume, errors, 10 min unsolved.
   Daily limit (Options, 25), 4-min watchdog alarm, default only jobs with soft warnings (skills/shortdesc).
   NEVER on LinkedIn/Indeed/ZipRecruiter/Glassdoor/Dice; NEVER solve or bypass a CAPTCHA.
   Learned answers: content.js records fields the person touched (trusted input/change events only), `collectAnswers`
@@ -164,7 +172,7 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
 - ZipRecruiter / Jobright (researched 2026-12-15): no open API, scraping forbidden/blocked. Routes:
   Google for Jobs (JSearch/SerpApi apply links, `jobright.ai` → platform `jobright`), and the
   `ziprecruiter` source = official publisher API (`ZIPRECRUITER_API_KEY`, partner-only, untested).
-  Default platforms: `ziprecruiter,indeed,jobright,linkedin`. Region = `country` (UI select, default us).
+  Default platforms: `ziprecruiter,indeed,jobright,linkedin,lensa`. Region = `country` (UI select, default us).
   NOT yet tested against the real endpoints either.
 - Adzuna needs `ADZUNA_APP_ID` / `ADZUNA_APP_KEY` in `.env` (free key); extra onsite/hybrid jobs.
 - Service model (2026-12-15): customers register → admin approves → they manage candidate profiles;
@@ -175,6 +183,8 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   same Origin (CSRF guard in server.js `sameOriginWrite`). Tests log in (see `test/helpers.js`).
 - Resume upload (2026-12-16): `POST /api/resume/parse` reads the file and returns skills; the upload is never stored
   (profiles keep `resumeText` only when saved from the editor). Fixtures: `test/fixtures/` (made-up resumes).
+- Lensa (researched 2026-12-18): no public/official job-search API (only third-party scrapers, against its terms: don't
+  use). Lensa links come from Google for Jobs via JSearch/SerpApi apply options; 'lensa' is a default platform.
 - Wider search (2026-12-17): Google Custom Search JSON API is closed to new users and ends 2027-01-01 — don't use it.
   Serper/Brave/SerpApi formats from their docs; NOT yet tested against the live APIs (no key here). Mind credits:
   up to 5 groups × WEB_SEARCH_PAGES queries per wider search. Default platforms now include linkedin.

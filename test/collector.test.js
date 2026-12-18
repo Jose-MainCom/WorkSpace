@@ -104,6 +104,10 @@ test('platformOf / pickLink / relativeDate', () => {
   assert.deepEqual(pickLink(job, ['indeed', 'ziprecruiter']), { url: 'https://www.indeed.com/viewjob?jk=1', platform: 'indeed' });
   assert.deepEqual(pickLink(job, ['ziprecruiter', 'indeed']), { url: 'https://www.ziprecruiter.com/j/1', platform: 'ziprecruiter' });
   assert.deepEqual(pickLink(job, []), { url: 'https://www.linkedin.com/jobs/view/1', platform: 'linkedin' });
+  // Lensa has no API: its links come from Google for Jobs (JSearch / SerpApi apply options)
+  const lensa = { url: 'https://www.example-company.com/careers/1', links: [{ url: 'https://lensa.com/job-v1/acme/remote/software-engineer/abc123' }] };
+  assert.equal(platformOf(lensa.links[0].url), 'lensa');
+  assert.deepEqual(pickLink(lensa, ['ziprecruiter', 'indeed', 'lensa']), { url: lensa.links[0].url, platform: 'lensa' });
 
   const t = Date.parse('2026-12-15T12:00:00Z');
   assert.equal(relativeDate('3 days ago', t), '2026-12-12T12:00:00.000Z');

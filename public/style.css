@@ -337,6 +337,7 @@ a.kpi:hover { border-color: var(--accent-line); }
 .resume-head .hint { margin: 2px 0 0; max-width: 640px; }
 .resume-actions { display: flex; align-items: center; gap: 10px; }
 .resume-actions label.btn { cursor: pointer; margin: 0; }
+.resume-name { margin: 12px 0 0; max-width: 520px; }
 #resumePaste { margin-top: 10px; }
 #resumePaste .btn { margin-top: 6px; }
 .resume-info { margin-top: 8px; font-size: 14px; }
@@ -629,6 +630,9 @@ body.am-open { overflow: hidden; }
 .aa-bar { flex: 1; height: 12px; border-radius: 999px; background: var(--line); overflow: hidden; }
 .aa-bar span { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #6366f1, var(--accent)); transition: width .4s; border-radius: 999px; }
 .aa-now { margin: 10px 0; font-weight: 500; color: var(--text-2); }
+.aa-wait { display: flex; gap: 14px; align-items: center; justify-content: space-between; margin: 10px 0; padding: 12px 14px; border: 1px solid #fde68a; border-left: 4px solid #d97706; border-radius: var(--radius-sm); background: #fffbeb; }
+.aa-wait[hidden] { display: none; }
+.aa-wait b { color: #92400e; } .aa-wait p { margin: 4px 0 0; font-size: 13px; color: #78350f; }
 
 /* count tiles (step 2 filter, progress) */
 .aa-tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px; }

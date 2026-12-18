@@ -61,8 +61,10 @@
 
   // ------------------------------------------------------------ reading the page
   const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  // a CAPTCHA's answer field (reCAPTCHA, hCaptcha, Turnstile): never filled, counted or remembered
+  const isCaptcha = (el) => /captcha|turnstile/i.test(`${el.name || ''} ${el.id || ''}`);
   const visible = (el) => {
-    if (el.type === 'hidden') return false;
+    if (el.type === 'hidden' || isCaptcha(el)) return false;
     const r = el.getBoundingClientRect();
     const st = getComputedStyle(el);
     return st.visibility !== 'hidden' && st.display !== 'none' && (r.width > 0 || r.height > 0);
@@ -248,7 +250,7 @@
     for (const el of touched) {
       if (!el.isConnected || el.disabled) continue;
       const type = (el.getAttribute('type') || '').toLowerCase();
-      if (['hidden', 'submit', 'button', 'checkbox', 'file', 'password', 'search', 'image', 'reset'].includes(type)) continue;
+      if (['hidden', 'submit', 'button', 'checkbox', 'file', 'password', 'search', 'image', 'reset'].includes(type) || isCaptcha(el)) continue;
       if (el.tagName !== 'SELECT' && el.getAttribute('role') === 'combobox') continue;
       const label = questionText(el);
       const all = `${label} | ${describe(el)}`.toLowerCase();

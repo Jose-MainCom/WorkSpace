@@ -162,8 +162,10 @@ What "Testing" means:
   - **🤖 Start applying** (in the Auto apply panel, needs the extension below): the extension opens each prepared job's
     company application form in a background tab, fills it, attaches the tailored resume, shows a countdown (Stop /
     Submit now) and clicks **Submit**. Only Greenhouse, Lever, Ashby and Workable forms, never LinkedIn, Indeed,
-    ZipRecruiter, Glassdoor or Dice. It stops on a job and leaves the tab for you when the form has a CAPTCHA, a
-    required question it can't answer, no resume or an error after Submit. By default only jobs with no restriction
+    ZipRecruiter, Glassdoor or Dice. **On a CAPTCHA it pauses:** that job's tab comes to the front (the page shows
+    "⏸ Waiting for you" and a **Show the tab** button), you solve the CAPTCHA, and the extension fills anything new,
+    submits and goes on with the next job; after 10 minutes it leaves the tab for you. It stops on a job and leaves
+    the tab for you when the form has a required question it can't answer, no resume or an error after Submit. By default only jobs with no restriction
     but skills are sent; a checkbox includes the others. A daily limit (25 by default) and the countdown are set in
     the extension's Options. Jobs sent are marked applied.
   - **▶ Apply one by one** (in the Auto apply panel): a guided screen that goes through the prepared jobs, best first.
@@ -183,8 +185,12 @@ What "Testing" means:
     rewords them where true. Download it as **PDF**, **Word (.docx)** or text from the job card, then upload it
     with your application. It's laid out like a senior software engineer's resume: name, headline ("Senior
     Software Engineer | React · Node.js · AWS") and contact line; Summary; Technical Skills by group (Languages,
-    Frontend, Backend, Databases, Cloud & DevOps, Testing, Tools & Practices); Experience with title and dates on one
-    line, company and place in italics, short bullets that start with a verb; Projects; Education; Certifications.
+    Frontend, Backend, Databases, Cloud & DevOps, Testing, Tools & Practices); Experience with each job as its own
+    entry: **company** in bold with the place on the right, the **role** in bold with the dates on the right, short
+    bullets that start with a verb, a thin line between jobs; Projects; Education; Certifications. No page limit: it
+    keeps your jobs and bullets instead of cutting them to fit one page. Resumes made earlier by the built-in rules
+    are laid out again when you download them. The files keep the name of the resume you uploaded to the profile
+    (e.g. "Jane Doe Resume.pdf"); change it in the profile's "Tailored resume file name" field.
     The AI is told to write it that way and never to invent numbers. With the built-in rules (no AI) the resume
     text is read into the same layout: each job's title, company, place and dates, the bullets that name the job's
     skills first, and the job's skills first in each skill group.
@@ -264,7 +270,7 @@ Search parameters:
 | `sources` | Limit to some sources |
 | `country` | Default `us`. Keeps jobs located in that country, or whose location doesn't say ("Remote", "Worldwide"). Also passed to Adzuna / JSearch / SerpApi. `any` = no filter |
 | `wide` | `1` = wider search: Google too (LinkedIn, Indeed, ZipRecruiter… job pages, career sites) and 5 pages per paid API. Uses search-API credits |
-| `platforms` | Job sites whose links rank first, in order (default `ziprecruiter,indeed,jobright,linkedin`, or env `PREFERRED_PLATFORMS`; `none` = no preference). Any site name works: `linkedin`, `glassdoor`, `greenhouse`, … |
+| `platforms` | Job sites whose links rank first, in order (default `ziprecruiter,indeed,jobright,linkedin,lensa`, or env `PREFERRED_PLATFORMS`; `none` = no preference). Any site name works: `linkedin`, `glassdoor`, `greenhouse`, … |
 | `platformsOnly` | `1` = only jobs that have a link on one of those sites |
 | `pages` | Pages per source, 1–5 (default 3). Lower it to save JSearch / SerpApi quota |
 | `known` | Other skills you have (up to 60), e.g. from `/api/resume/parse`. Turns on fit ranking |

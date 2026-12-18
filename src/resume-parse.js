@@ -20,6 +20,21 @@ const isLocation = (p) => /^(remote|hybrid|on-?site)( \(.*\))?$/i.test(p) || CIT
 
 const clean = (s) => String(s || '').replace(/\s+/g, ' ').replace(/^[\s,|·•—–-]+|[\s,|·•—–-]+$/g, '').trim();
 const titleish = (s) => TITLE_WORDS.test(s);
+const CONTINUED = /\s*[([]?\b(?:continued|cont'?d|cont\.)[)\]]?\s*/i;
+// a line that ends mid-sentence: the next line continues it
+const WRAPPED = /(?:[,;:/&+–-]|\b(?:and|or|of|to|with|for|the|a|an|in|on|at|by|from|using|via|across|into))$/i;
+const TITLE_WORD = /\b(engineer|developer|programmer|architect|lead|manager|director|head of|cto|vp|consultant|analyst|scientist|designer|intern|specialist|administrator|sre|founder|co-founder|owner|contractor|freelancer?)s?\b/i;
+/** A job's header line (title, company, dates, place), not a sentence. */
+function isHeaderLine(line) {
+  const sentence = /[;!?]$/.test(line) || (/\.$/.test(line) && !/\b(inc|co|corp|ltd|llc|plc|gmbh|jr|sr|st|univ|dept)\.$/i.test(line));
+  if (line.length > 110 || sentence) return false;
+  if (RANGE.test(line) && line.length <= 80) return true; // "Jan 2020 – Present | Austin, TX"
+  if (isLocation(line)) return true; // "Austin, TX" on its own line
+  if (CONTINUED.test(line) && line.length <= 110) return true;
+  // a title word, and it doesn't read like a sentence ("Mentored 3 junior engineers…", "Led the …")
+  if (TITLE_WORD.test(line) && line.length <= 90 && !/^[A-Z][a-z]+(ed|ing)\b|^(led|built|own|owns|work|works|help|helped)\b/i.test(line)) return true;
+  return /\s[|@]\s/.test(line) && line.length <= 90;
+}
 
 /** "May 2021 - present" -> "May 2021 – Present" */
 export function tidyDates(s) {
@@ -74,8 +89,16 @@ export function parseExperience(text) {
   const jobs = [];
   let head = [];
   let bullets = null;
+  let stray = 0;
   const flush = () => {
-    if (head.length) jobs.push(toJob(head, bullets || []));
+    if (head.length) {
+      // "Software Engineer | Acme (continued)" after a page break: more bullets of a job already read
+      const cont = head.some((l) => CONTINUED.test(l));
+      const job = toJob(head.map((l) => l.replace(CONTINUED, ' ')), bullets || []);
+      const same = cont && jobs.findLast((j) => j.title === job.title && (!job.company || j.company === job.company));
+      if (same) same.bullets.push(...job.bullets);
+      else jobs.push(job);
+    }
     head = [];
     bullets = null;
   };
@@ -83,27 +106,31 @@ export function parseExperience(text) {
     const line = raw.trim();
     if (!line) continue;
     if (BULLET.test(line)) {
-      if (!head.length) head = jobs.length ? [] : ['']; // bullets before any header: an untitled job
+      if (!head.length && !jobs.length) head = ['']; // bullets before any header: an untitled job
+      else if (!head.length) { jobs.at(-1).bullets.push(clean(line.replace(BULLET, ''))); continue; }
       (bullets ||= []).push(clean(line.replace(BULLET, '')));
       continue;
     }
-    const looksHeader = RANGE.test(line) || (titleish(line) && line.length <= 90) || /\s[|@]\s/.test(line);
+    if (isHeaderLine(line)) {
+      if (bullets?.length) flush();
+      head.push(line);
+      continue;
+    }
+    // a sentence: a bullet written without a mark (PDF text often loses them), or the rest of a wrapped one
     if (bullets?.length) {
-      if (looksHeader) { flush(); head.push(line); continue; }
-      // a wrapped bullet, or a bullet written without a mark
       const last = bullets.length - 1;
-      if (/^[a-z(]/.test(line) || !/[.!?;:]$/.test(bullets[last])) bullets[last] = `${bullets[last]} ${line}`;
+      if (/^[a-z(&]/.test(line) || WRAPPED.test(bullets[last])) bullets[last] = `${bullets[last]} ${line}`;
       else bullets.push(clean(line));
-      continue;
-    }
-    if (head.length >= 3 || (head.length && RANGE.test(head.join(' ')) && !looksHeader && (line.length > 40 || /[.!]$/.test(line)))) {
-      // a sentence under a header: the resume writes bullets without a mark
+    } else if (head.length) {
       (bullets ||= []).push(clean(line));
-      continue;
+    } else if (jobs.length) {
+      jobs.at(-1).bullets.push(clean(line));
+    } else {
+      stray += 1; // a sentence before any job: this layout can't be read job by job
     }
-    head.push(line);
   }
   flush();
+  if (stray) return [];
   const good = jobs.filter((j) => (j.title || j.company) && (j.bullets.length || j.dates));
   return good.length && good.length >= jobs.length / 2 ? good.map((j) => ({ ...j, bullets: j.bullets.filter(Boolean) })) : [];
 }

@@ -28,6 +28,28 @@ Senior Software Engineer, Birch Payments (2021 – present)
   ]);
   assert.equal(jobs[0].bullets[1], 'Cut page load time by 45% by moving rendering to Next.js and adding a CDN cache in front of the API');
   assert.deepEqual(parseExperience('Did many things at many places.\nAnd more.'), [], 'unreadable: kept as written by the caller');
+
+  // PDF text without bullet marks, "Title | Company" + "Dates | Place", and a job continued after a page break
+  const pdf = parseExperience(`Senior Software Engineer (.NET) | Northwind
+September 2024 – Present | Lynn, MA
+Own the billing platform built on ASP.NET Core and Azure, used by 300 customers.
+Designed 20+ REST APIs and microservices for the payments team
+Software Engineer (.NET) | Contoso Systems, Inc.
+January 2022 – August 2024 | Flower Mound, TX
+Built web applications with C#, .NET and SQL Server.
+Optimized queries, reducing average response time by 30%.
+
+Software Engineer (.NET) | Contoso Systems, Inc. (continued)
+Investigated defects across UI, API, and database layers; wrote unit tests.
+Mentored two junior engineers on code reviews
+Junior .NET Developer | Fabrikam Software
+May 2019 – December 2021 | Houston, TX
+Implemented 20+ features and resolved 15 defects.`);
+  assert.deepEqual(pdf.map((j) => [j.title, j.company, j.location, j.dates, j.bullets.length]), [
+    ['Senior Software Engineer (.NET)', 'Northwind', 'Lynn, MA', 'September 2024 – Present', 2],
+    ['Software Engineer (.NET)', 'Contoso Systems, Inc.', 'Flower Mound, TX', 'January 2022 – August 2024', 4],
+    ['Junior .NET Developer', 'Fabrikam Software', 'Houston, TX', 'May 2019 – December 2021', 1],
+  ]);
 });
 
 test('education, skill groups, bullets first, dates', () => {

@@ -50,13 +50,18 @@ Rules it keeps:
 
 - Only **Greenhouse, Lever, Ashby and Workable** forms. Jobs elsewhere are skipped (apply to those yourself).
   Never LinkedIn, Indeed, ZipRecruiter, Glassdoor or Dice.
-- It **stops on a job and leaves its tab open for you** when the form has a CAPTCHA or a "verify you are human"
-  check (never solved or bypassed), a required question it can't answer, no resume attached, no Submit button, or
-  errors after Submit. Required consent checkboxes are left for you, so those forms stop too.
+- **CAPTCHA = pause, not stop.** When a form (or the page after Submit) shows a CAPTCHA or a "verify you are human"
+  check, the run waits on that job: its tab comes to the front, the panel says "⏸ Paused for you", the extension
+  icon shows **!** and Job Collector shows "⏸ Waiting for you" with a **Show the tab** button. Solve the CAPTCHA
+  (just the CAPTCHA); the extension sees it solved, fills anything new, submits after a 3-second countdown and goes
+  on. You can also click Submit yourself, or **Skip** to finish that one alone. After 10 minutes unsolved, the tab is
+  left for you. The extension never solves or bypasses a CAPTCHA: it only reads whether you have solved it.
+- It **stops on a job and leaves its tab open for you** when the form has a required question it can't answer, no
+  resume attached, no Submit button, or errors after Submit. Required consent checkboxes are left for you, so those forms stop too.
 - By default only jobs whose only restrictions are skills are sent. Tick "Include jobs with other restrictions"
   to send the rest.
 - **Daily limit** (25 by default) and the **countdown** are in the extension's Options. **■ Stop** in Job Collector
-  stops the run; closing a job's tab skips that job; a job that takes over 4 minutes is skipped.
+  stops the run; closing a job's tab skips that job; a job that takes over 4 minutes is skipped (10 more minutes while it waits on a CAPTCHA).
 - Keep Chrome open while it runs. You can use other tabs.
 
 Setup, after updating: open `chrome://extensions` and click the extension's reload button, open its **Options** and

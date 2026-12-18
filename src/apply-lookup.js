@@ -7,7 +7,7 @@
 
 import { normalizeUrl } from './normalize.js';
 import { getDb } from './store.js';
-import { profilesFor } from './profiles.js';
+import { profilesFor, resumeFileName, coverLetterFileName } from './profiles.js';
 import { UserError } from './options.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -124,7 +124,7 @@ export function autofillData(profile, match, guess = false) {
     match: {
       id: match.id, title: match.job.title, company: match.job.company || '', url: match.job.url, status: match.status,
       check: match.check || null, hasResume: Boolean(match.resume?.doc), tailored: Boolean(match.tailored),
-      resumeFile: `${String(profile.fullName || 'Resume').replace(/[^\w]+/g, '-')}-Resume${match.job.company ? `-${match.job.company.replace(/[^\w]+/g, '-')}` : ''}.pdf`,
+      resumeFile: resumeFileName(profile, match, 'pdf'), coverLetterFile: coverLetterFileName(profile, match),
     },
     fields: {
       fullName: profile.fullName || '',

@@ -2,7 +2,7 @@
 import { ALL_SOURCES } from './sources/index.js';
 
 export const WORK_TYPES = ['remote', 'hybrid', 'onsite'];
-export const DEFAULT_PLATFORMS = 'ziprecruiter,indeed,jobright,linkedin';
+export const DEFAULT_PLATFORMS = 'ziprecruiter,indeed,jobright,linkedin,lensa';
 export const DEPTHS = ['standard', 'wide', 'deep'];
 
 // Regions offered in the UI (any 2-letter country code works through the API).

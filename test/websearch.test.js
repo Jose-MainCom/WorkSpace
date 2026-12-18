@@ -128,8 +128,8 @@ test('only wider searches use Google; their board links grow the site DB', async
   assert.ok(getStore().has('greenhouse', 'orbit'), 'board found through Google was recorded');
 
   const jobs = filterJobs(r.jobs, buildOptions({ stack: 'react', country: 'any' }));
-  // LinkedIn is now a preferred site (after ZipRecruiter, Indeed, Jobright)
-  assert.deepEqual(buildOptions({ stack: 'x' }).platforms, ['ziprecruiter', 'indeed', 'jobright', 'linkedin']);
+  // LinkedIn is a preferred site (after ZipRecruiter, Indeed, Jobright); then Lensa (links from Google for Jobs)
+  assert.deepEqual(buildOptions({ stack: 'x' }).platforms, ['ziprecruiter', 'indeed', 'jobright', 'linkedin', 'lensa']);
   assert.ok(jobs.some((j) => j.platform === 'linkedin' && j.company === 'Lumen Retail'));
 });
 

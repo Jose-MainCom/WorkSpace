@@ -76,6 +76,8 @@
               </div>
             </div>
             <div id="pResumeMsg" class="site-msg" role="status"></div>
+            <div class="field resume-name"><label for="pResumeName">Tailored resume file name <span class="opt">the uploaded resume's name; .pdf / .docx is added</span></label>
+              <input id="pResumeName" maxlength="80" placeholder="e.g. Jane Doe Resume (empty = Jane-Doe-Resume-Company)"></div>
           </div>
         </div>
 
@@ -133,7 +135,7 @@
             <div class="field"><span class="label">Salary per year <span class="opt">optional</span></span>
               <div class="salary"><input id="pSalMin" placeholder="Min, e.g. 90k"><span>–</span><input id="pSalMax" placeholder="Max"></div></div>
             <div class="field"><label for="pExclude">Skip titles with</label><input id="pExclude" placeholder="e.g. principal, intern"></div>
-            <div class="field"><label for="pPlatforms">Prefer links from</label><input id="pPlatforms" placeholder="ziprecruiter, indeed, jobright"></div>
+            <div class="field"><label for="pPlatforms">Prefer links from</label><input id="pPlatforms" placeholder="ziprecruiter, indeed, jobright, lensa"></div>
           </div>
         </div>
 
@@ -280,7 +282,7 @@
             <div class="aa-ext" id="aaExt"></div>
             <label class="check"><input type="checkbox" id="aaAutoWarn"> Also jobs marked "check first"</label>
             <button type="button" class="primary big" id="aaAutoGo">Apply to <span id="aaAutoN">0</span> jobs</button>
-            <p class="meta">Only Greenhouse, Lever, Ashby and Workable forms. Never LinkedIn, Indeed or ZipRecruiter. A CAPTCHA or a question it can't answer is left open for you.</p>
+            <p class="meta">Only Greenhouse, Lever, Ashby and Workable forms. Never LinkedIn, Indeed or ZipRecruiter. On a CAPTCHA it pauses and shows you the tab: solve it and it finishes by itself.</p>
           </div>
           <div class="aa-choice">
             <div class="aa-choice-ico">▶</div>
@@ -297,6 +299,8 @@
             <button type="button" class="btn small" id="aaAutoStop">Stop</button>
             <button type="button" class="btn small" id="aaAutoBack" hidden>← Back</button></div>
           <p class="aa-now" id="aaAutoNow" aria-live="polite"></p>
+          <div class="aa-wait" id="aaAutoWait" role="alert" hidden><div><b>⏸ Waiting for you</b><p id="aaAutoWaitText"></p></div>
+            <button type="button" class="btn primary" id="aaAutoFocus">Show the tab</button></div>
           <div class="aa-tiles small" id="aaAutoTiles"></div>
           <ol class="aa-list" id="aaAutoList"></ol>
         </div>

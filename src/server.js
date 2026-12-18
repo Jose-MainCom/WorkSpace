@@ -42,8 +42,8 @@ const AUTH_USER = process.env.AUTH_USER || '';
 const AUTH_PASS = process.env.AUTH_PASS || '';
 // Which big job sites' links each source can return (used by the UI to explain missing keys).
 const LINKS_TO = {
-  jsearch: ['ziprecruiter', 'indeed', 'jobright', 'linkedin', 'glassdoor'],
-  serpapi: ['ziprecruiter', 'indeed', 'jobright', 'linkedin', 'glassdoor'],
+  jsearch: ['ziprecruiter', 'indeed', 'jobright', 'linkedin', 'glassdoor', 'lensa'],
+  serpapi: ['ziprecruiter', 'indeed', 'jobright', 'linkedin', 'glassdoor', 'lensa'],
   ziprecruiter: ['ziprecruiter'],
   websearch: ['linkedin', 'indeed', 'ziprecruiter', 'dice', 'builtin', 'wellfound'],
 };

@@ -19,6 +19,22 @@ Best regards,
 {links}`;
 
 const str = (v, max = 200) => String(v ?? '').trim().slice(0, max);
+/** An uploaded file's name without its extension, safe in a download header ('' if nothing is left). */
+const fileBase = (v) => String(v ?? '').replace(/\.[A-Za-z0-9]{1,5}$/, '').replace(/[^\w .()-]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 80);
+const slug = (t) => String(t || '').normalize('NFKD').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
+
+/**
+ * The tailored resume's file name: the name of the resume the person uploaded to the profile ("Jane Doe Resume" ->
+ * "Jane Doe Resume.pdf"), else "Jane-Doe-Resume-Acme". `kind` = pdf | docx | txt.
+ */
+export function resumeFileName(profile, match, kind = 'pdf') {
+  const base = fileBase(profile?.resumeFileName) || [slug(profile?.fullName), 'Resume', slug(match?.job?.company)].filter(Boolean).join('-');
+  return `${base}.${kind}`;
+}
+/** The cover letter's file name: "Jane-Doe-Cover-Letter-Acme.txt". */
+export function coverLetterFileName(profile, match) {
+  return `${[slug(profile?.fullName), 'Cover-Letter', slug(match?.job?.company)].filter(Boolean).join('-')}.txt`;
+}
 const httpUrl = (v) => {
   const s = str(v, 500);
   if (!s) return '';
@@ -74,6 +90,7 @@ export function validateProfile(input = {}, old = {}) {
       resume: httpUrl(v.links?.resume),
     },
     resumeText: str(v.resumeText, 20000),
+    resumeFileName: fileBase(v.resumeFileName), // the uploaded resume's name: tailored resumes keep it
     // what to search for
     skills,
     match: v.match === 'all' ? 'all' : 'any',
