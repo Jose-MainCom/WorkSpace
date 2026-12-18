@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { urlKeys, yesNo, normQuestion, cleanLearned } from '../src/apply-lookup.js';
 
 await import('../extension/fill.js');
-const { keyFor, normQuestion: extNorm, NEVER_LEARN } = globalThis.JCFill;
+const { keyFor, normQuestion: extNorm, NEVER_LEARN, applyFormUrl } = globalThis.JCFill;
 
 test('form labels -> profile fields', () => {
   const cases = {
@@ -61,4 +61,24 @@ test('learned answers: the extension and the server word questions the same way'
   // the server keeps the newest answer per question, drops empty and personal ones
   const kept = cleanLearned([{ label: 'Gender', value: 'x' }, { label: 'Notice?', value: '' }, { label: 'Team size?', value: '5', at: '2026-01-01T00:00:00Z' }]);
   assert.deepEqual(kept.map((a) => [a.q, a.value, a.kind]), [['team size', '5', 'text']]);
+});
+
+test('🤖 automatic applying: only one-page company forms (Greenhouse, Lever, Ashby, Workable), at their form address', () => {
+  const lever = 'https://jobs.lever.co/acme/0a1b2c3d-1111-4222-8333-444455556666';
+  const ashby = 'https://jobs.ashbyhq.com/orbitly/0a1b2c3d-1111-4222-8333-444455556666';
+  const cases = {
+    'https://boards.greenhouse.io/acme/jobs/4411223?gh_src=x#app': 'https://boards.greenhouse.io/acme/jobs/4411223?gh_src=x',
+    'https://job-boards.greenhouse.io/acmecloud/jobs/9001': 'https://job-boards.greenhouse.io/acmecloud/jobs/9001',
+    'https://boards.greenhouse.io/embed/job_app?for=acme&token=4411223': 'https://boards.greenhouse.io/embed/job_app?for=acme&token=4411223',
+    [lever]: `${lever}/apply`, [`${lever}/apply`]: `${lever}/apply`,
+    [ashby]: `${ashby}/application`,
+    'https://apply.workable.com/nimbusdata/j/AB12CD34EF/': 'https://apply.workable.com/nimbusdata/j/AB12CD34EF/apply/',
+    'https://apply.workable.com/j/NB1234': 'https://apply.workable.com/j/NB1234/apply/',
+  };
+  for (const [u, want] of Object.entries(cases)) assert.equal(applyFormUrl(u), want, u);
+  for (const u of ['https://www.linkedin.com/jobs/view/4001', 'https://www.indeed.com/viewjob?jk=1', 'https://boards.greenhouse.io/acme',
+    'https://acme.wd5.myworkdayjobs.com/en-US/careers/job/123', 'http://jobs.lever.co/acme/0a1b2c3d-1111-4222-8333-444455556666',
+    'https://jobs.lever.co.evil.example/acme/0a1b2c3d-1111-4222-8333-444455556666', 'not a url']) {
+    assert.equal(applyFormUrl(u), '', u);
+  }
 });

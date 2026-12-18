@@ -308,19 +308,25 @@ function jobIdInUrl(u) {
  * Works for jobs found on a board and for board links found elsewhere (Google results). '' when the job isn't on
  * a Greenhouse / Lever / Ashby / Workable / SmartRecruiters / Recruitee board, or is gone.
  */
-export async function boardDescription(job) {
-  const ref = (job.board && parseSiteRef(job.board)) || parseBoardUrl(job.url);
-  if (!ref) return '';
-  const id = siteId(ref.ats, ref.token);
-  const site = getStore().get(id) || { id, ats: ref.ats, token: ref.token, company: job.company || '' };
+/** A board's jobs (tech roles), from the cache or fetched now when stale. */
+export async function boardJobs(site) {
   let e = cache.get(site.id);
   if (!e?.jobs || Date.now() - e.at > REFRESH_MS()) {
     await refresh(site);
     e = cache.get(site.id);
   }
+  return e?.jobs || [];
+}
+
+export async function boardDescription(job) {
+  const ref = (job.board && parseSiteRef(job.board)) || parseBoardUrl(job.url);
+  if (!ref) return '';
+  const id = siteId(ref.ats, ref.token);
+  const site = getStore().get(id) || { id, ats: ref.ats, token: ref.token, company: job.company || '' };
+  const list = await boardJobs(site);
   const want = normalizeUrl(job.url);
   const tail = jobIdInUrl(job.url);
-  const hit = (e?.jobs || []).find((j) => j.id === job.id || normalizeUrl(j.url) === want
+  const hit = list.find((j) => j.id === job.id || normalizeUrl(j.url) === want
     || (tail && (j.id.endsWith(`:${tail}`) || String(j.url).includes(tail))));
   if (hit?.description) return hit.description;
   if (site.ats === 'smartrecruiters' && (hit || tail)) {

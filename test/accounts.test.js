@@ -185,6 +185,15 @@ test('apply queue search and filters (list and CSV agree)', async () => {
   assert.match(csv.headers['content-disposition'], /-all-filtered-/);
   const none = await alice.get(`/api/profiles/${profileId}/matches?q=nothing-like-this-anywhere`);
   assert.deepEqual([none.json.matched, none.json.matches.length, none.json.total], [0, 0, all.total]);
+  // pages: 5 a page, every job once, a page past the end gives the last page
+  const per = 5;
+  const p1 = (await alice.get(`/api/profiles/${profileId}/matches?page=1&perPage=${per}`)).json;
+  assert.deepEqual([p1.page, p1.pages, p1.perPage, p1.matches.length], [1, Math.ceil(all.total / per), per, Math.min(per, all.total)]);
+  const seen = [];
+  for (let n = 1; n <= p1.pages; n++) seen.push(...(await alice.get(`/api/profiles/${profileId}/matches?page=${n}&perPage=${per}`)).json.matches.map((m) => m.id));
+  assert.deepEqual(seen, all.matches.map((m) => m.id), 'the pages, in order, are the whole list');
+  const past = (await alice.get(`/api/profiles/${profileId}/matches?page=999&perPage=${per}`)).json;
+  assert.equal(past.page, p1.pages);
 });
 
 test('CSV cells cannot run as spreadsheet formulas', async () => {

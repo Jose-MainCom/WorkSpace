@@ -19,7 +19,11 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   `:rev` counter, `syncDb()` at request start, `persistDb()` before `res.end`; session secret shared in Redis.
   `src/platform.js` `setupWarnings()` -> admin overview `setup` (shown on Overview/Admin)
 - `src/server.js` — http server: `/api/search`, `/api/search.csv`, `/api/sources`, `/api/health`; TTL cache, per-IP rate limit, optional basic auth (env `AUTH_USER`/`AUTH_PASS`)
-- `src/collect.js` — `fetchAllDetailed` (parallel fetch, per-source errors, cache) and `filterJobs` (pure)
+- `src/collect.js` — `fetchAllDetailed` (parallel fetch, per-source errors, cache) and `filterJobs` (pure; drops
+  blocked sites first)
+- `src/blocked-sites.js` — never Jobgether (user request 2026-12-18) + env `BLOCKED_SITES`: `withoutBlocked` (company /
+  publisher / "posted by" / links / url), used by filterJobs, `queueJobs` (Gmail), `hiddenMatch` (queued ones hidden
+  from New/Saved in the list + counts), JSearch `exclude_job_publishers`, LinkedIn web queries ` -jobgether`
 - `src/options.js` — validates input for both API and CLI (`UserError` → HTTP 400)
 - `src/normalize.js` — stack aliases/matching, work-type detection, salary parsing
 - `src/sources/index.js` — one adapter per job board: `{ name, byKeyword?, needsKey?, noCache?, cacheKey?, fetch(opts), map(raw) }`
@@ -35,7 +39,9 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
 - `src/auth.js` — scrypt passwords, HMAC-signed session cookie (no session store), hashed API tokens, login throttling, `ensureAdmin` (ADMIN_EMAIL/ADMIN_PASSWORD)
 - `src/api.js` — auth, profile, queue (`matches`) and admin routes; `src/profiles.js` — validation, profile→search options, cover letter/packet
 - `src/queue-filter.js` — Review & apply search/filter/sort (q with "phrases" and -exclude, platform, work, minFit,
-  salary, since, sort) for `GET /api/profiles/:id/matches[.csv]` (+ `facets`, `matched`, `total`); UI toolbar in dashboard.js
+  salary, since, sort) for `GET /api/profiles/:id/matches[.csv]` (+ `facets`, `matched`, `total`; `page`/`perPage` ->
+  `page`, `pages`); UI toolbar + pager (`pg`, `renderPager`, per page in localStorage `jc.perPage`) in dashboard.js.
+  ⚡ Auto apply works on the whole filtered stage (`loadPool`, limit 1000), not the page
 - `src/autopilot.js` — scheduler: runs due profiles, queues new matches (deduped); NEVER submits applications
 - `src/resume-text.js` — PDF (objects, ObjStm, Flate/ASCII85, ToUnicode CMaps) / DOCX (mini zip) / txt → text; all inflates capped
 - `src/skills.js` + `src/skills-data.js` — skills catalog, `readResume`, `jobFit` (title 3 / tags 2 / description 1;
@@ -55,8 +61,8 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   in JSON or cache keys); server search + autopilot `runProfile` attach them; the customer's key beats the server's.
   Adapters with `userKey: true` take `enabled(opts)` and pass `usage(opts, ENV)` to getJson (`onHeaders`) ->
   `user.apiUsage[service]` {calls, quota}. Credits left: SerpApi Account API (free), RapidAPI / Brave headers
-- `src/tailor.js` — Tailor: `parseJob` (pasted job description -> job fields + fit, for "+ Add job" ->
-  `POST /api/profiles/:id/jobs`) and `tailorMatch` (one queued job -> cover letter, highlights, matched/missing
+- `src/tailor.js` — Tailor: `parseJob` (pasted job description -> job fields + fit, `POST /api/profiles/:id/jobs`;
+  the "+ Add job" UI was removed 2026-12-18, the route stays) and `tailorMatch` (one queued job -> cover letter, highlights, matched/missing
   skills, keywords, missing fields; saved as `match.tailored` + `packet.coverLetter`, the description as
   `match.description`). Raw HTTP (no SDKs: no deps). Per-user settings `user.tailor`
   (Settings → Tailor (AI), `#tailor`, `GET|PUT /api/me/tailor`): mode auto|ai|rules (old 'claude' = ai), provider
@@ -72,21 +78,39 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   to `parseJobRules` on any `AiError`. Free tiers researched 2026-12-17 (Gemini, Groq, OpenRouter :free; Grok/OpenAI
   none). Mocked in dev/mock-fetch.js; NONE tested against the live APIs.
   Tailored resume (`settings.resume`, `{resume}` on the tailor call): a second Claude call in parallel (RESUME_SCHEMA;
-  rules: `resumeRules` = matched skills first) from `profile.resumeText` -> `match.resume` {doc, text, changes};
-  files from `src/resume-doc.js` (PDF with Helvetica/WinAnsi, .docx = stored zip, text), `GET /api/matches/:id/resume.*`.
+  rules: `resumeRules` = `src/resume-parse.js` parseExperience/parseEducation (common header layouts; unreadable ->
+  kept raw in `extra`), `groupSkills` (Languages, Frontend, Backend, … from the catalog category; the job's first),
+  `leadWith` (bullets naming the job's skills first)) from `profile.resumeText` -> `match.resume` {doc, text, changes};
+  RESUME_RULES has a senior-SWE style guide (headline, groups, verb-first bullets, no invented metrics). `addSkills`
+  puts each added skill in its group. Files from `src/resume-doc.js` in a senior engineer's resume layout (monochrome,
+  spaced headings + rule, title/dates line, italic company — place, skills column; PDF Helvetica/-Bold/-Oblique
+  WinAnsi, .docx = stored zip, text), `GET /api/matches/:id/resume.*`.
   Resume instructions: `settings.resumeInstructions` (≤3000 chars) appended to RESUME_RULES in <resume_instructions>.
   Full descriptions: `queueJobs` keeps `match.description` (≤8000) for the best QUEUE_DESCRIPTIONS (30) new matches of a
   run when the listing had >400 chars; `trim` drops untailored ones past the newest 300 (Redis loads the queue whole).
   `loadDescription` (+ `POST /api/matches/:id/description`, auto-run when the Tailor box opens and inside tailorMatch):
   stored, else boards.js `boardDescription` (the board's cached list by job id / URL / id in the URL; SmartRecruiters'
-  single-posting API). LinkedIn/Indeed/ZipRecruiter/… pages are NEVER read: the user pastes (message says why).
+  single-posting API), else `src/find-description.js`: `companyBoardPosting` (site DB by company name, else
+  `guessCompany`; `sameTitle` = equal word sets minus filler/locations/company, Sr=Senior, II=2; `sameCompany`) and
+  `googleJobsPosting` (customer's/server's JSEARCH_API_KEY: job-details by id for jsearch jobs, else search "title
+  company"; else SERPAPI_KEY google_jobs; one request). Found -> saved (`description`, `descFrom`, `job.companyUrl`
+  = the company's own posting, shown as "Company site ↗", matched by the extension lookup); a paid miss ->
+  `descLookup` (not repeated for 7 days). Prepare looks first when the description is short (`descWhy` -> check).
+  LinkedIn/Indeed/ZipRecruiter/… pages are NEVER read (ToS, browser add-ons included): else the user pastes.
+  Missing skills (`missingSkillsOf` = tailored ∪ job missingSkills): ≥ `SKILL_GAP` (4) -> apply-check blocker
+  'skillgap'; 1–3 and `settings.addMissingSkills` (default on) -> `addSkills` puts up to `MAX_ADDED_SKILLS` (3) in
+  the tailored resume's skills (`resume.added`, a changes line, check warning "Added to your tailored resume").
     Auto bid = profile `auto.tailor` off|letter|all + `auto.tailorMax`: `queueJobs` marks the best new matches
   `tailorPending` (+ keeps `description`), `tick()` runs `tailorPendingMatches({deadline})`. Never submits anything
 - `src/apply-check.js` — ⚡ Auto apply (Review & apply): `applyCheck(profile, match)` -> `match.check` {level ready|review|
   blocked, blockers, warnings (skills, years, worktype, location, salary, clearance, citizenship, sponsorship, degree,
   certification, travel, language, shift, drug), study, how (where/how to apply per site)}. `POST /api/matches/:id/prepare`
   = description + tailor (letter, resume) if needed + check; the page loops over the listed jobs with a progress bar
-  (waits on 429), then shows the restrictions across the batch. It NEVER submits: the person applies on each site
+  (waits on 429). UI (dashboard.js `aaGo`): stepper 1 Prepare (count chips, live tiles) · 2 Review (`preparedJobs()` =
+  listed jobs with `check`, so it survives reloads; tiles filter; `aaRow` fit ring + skill chips + KIND_LABEL tags) ·
+  3 Apply (split bar, 🤖 card with extension status via ping, ▶ card; run view `ext.view`). ↻ Refresh re-checks
+  'blocked' jobs and failed ones.
+  The server never submits; the extension may (🤖 below). Manual path:
   "▶ Apply one by one" (dashboard.js `am`, overlay #applyMode): guided screen per job: open (new -> saved), resume
   downloads, editable letter (saved on move), packet answers with Copy, paste-a-description -> prepare
   `{description}`; "I applied — next" / Skip / Not now; keys O C A S ← → Esc. Never submits
@@ -95,7 +119,14 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   manifest; refuses LinkedIn/Indeed/ZipRecruiter/Glassdoor/Dice; panel; marks applied on a confirmation page),
   `background.js` (Bearer API token, server origin as an optional host permission). Server: `src/apply-lookup.js`
   `findMatchForUrl` (URL/id keys, else the job opened (`PATCH {opened:true}` -> openedAt) in the last 30 min) +
-  `autofillData` -> `GET /api/me/autofill?url=`. NEVER clicks Submit. Checked in headless Chrome on a fake form only.
+  `autofillData` -> `GET /api/me/autofill?url=[&match=]`. Checked in headless Chrome on a fake form only.
+  🤖 Auto-submit (user decision 2026-12-18): page "🤖 Start applying" -> `bridge.js` (registered by background for the
+  server host; postMessage `jc:'to-ext'|'from-ext'` <-> port 'jc-bridge', origin checked) -> background run in
+  `chrome.storage.session`: one background tab per job (`JCFill.applyFormUrl`: Greenhouse/Lever/Ashby/Workable only,
+  https), content.js auto mode fills twice, then countdown (Options, 10 s) -> clicks Submit -> waits for the
+  confirmation. Stops and leaves the tab on CAPTCHA/challenge, unanswered required fields, no resume, errors.
+  Daily limit (Options, 25), 4-min watchdog alarm, default only jobs with soft warnings (skills/shortdesc).
+  NEVER on LinkedIn/Indeed/ZipRecruiter/Glassdoor/Dice; NEVER solve or bypass a CAPTCHA.
   Learned answers: content.js records fields the person touched (trusted input/change events only), `collectAnswers`
   on Submit/Next/Continue/Save clicks or "Remember" -> `POST /api/me/autofill/learn` -> `profile.learnedAnswers`
   [{q, label, kind text|select|radio, value, company, at}] (`learnAnswers`/`cleanLearned`, newest per q, ≤200).
@@ -105,7 +136,8 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
 - `src/users-cli.js` — `npm run users -- list|approve|reject|suspend|make-admin|reset-password`
 - `public/` — vanilla JS UI as a workflow: `nav.js` builds the sidebar shell (Overview · 1 Profiles & resume · 2 Find jobs ·
   3 Review & apply · 4 Track · Settings). `app.html`+`dashboard.js` hash views `#overview` (default) `#profiles` `#edit/<id>`
-  `#queue[/<id>]` `#pipeline` (drag-and-drop board) `#account` `#admin`; `index.html`+`app.js` = Find jobs; `login.html` split layout
+  `#queue[/<id>]` `#pipeline` (drag-and-drop board) `#account` `#admin`; `index.html`+`app.js` = Find jobs; `login.html` split layout;
+  `favicon.svg` (light bulb) linked from all three pages. No CSV/"+ Add job" buttons in Review & apply (endpoints remain)
 - `dev/mock-fetch.js` — canned API responses used by tests and the demo
 
 ## Status / next steps
@@ -136,8 +168,9 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   NOT yet tested against the real endpoints either.
 - Adzuna needs `ADZUNA_APP_ID` / `ADZUNA_APP_KEY` in `.env` (free key); extra onsite/hybrid jobs.
 - Service model (2026-12-15): customers register → admin approves → they manage candidate profiles;
-  autopilot fills each profile's apply queue. Decision: no automated application submission (job
-  sites forbid it; career sites use CAPTCHAs) — people apply from the queue. Bots use API tokens.
+  autopilot fills each profile's apply queue. The server never submits applications (job sites forbid it).
+  2026-12-18 the user asked for full automation: the browser extension may submit company ATS forms
+  (Greenhouse/Lever/Ashby/Workable) with the guardrails above; job boards stay manual. Bots use API tokens.
 - All `/api/*` except health/regions/auth need an approved account. Cookie-auth writes must be JSON +
   same Origin (CSRF guard in server.js `sameOriginWrite`). Tests log in (see `test/helpers.js`).
 - Resume upload (2026-12-16): `POST /api/resume/parse` reads the file and returns skills; the upload is never stored

@@ -1,0 +1,45 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { parseExperience, parseEducation, groupSkills, leadWith, tidyDates } from '../src/resume-parse.js';
+
+test('experience: the usual header layouts, wrapped bullets, bullets without a mark', () => {
+  const jobs = parseExperience(`Acme Corp — Austin, TX                      Jan 2019 - Mar 2021
+Senior Software Engineer
+- Led a team of 5 engineers building a React and Node.js platform used by 2M users
+- Cut page load time by 45% by moving rendering to Next.js and adding a CDN
+  cache in front of the API
+
+Software Engineer | Globex | Remote | 06/2016 – 12/2018
+• Wrote Python services
+• Owned the PostgreSQL schema
+
+Frontend Developer at Initech
+2014 - 2016
+Built the customer portal in Angular.
+Maintained CI pipelines in Jenkins.
+
+Senior Software Engineer, Birch Payments (2021 – present)
+• Built ASP.NET Core APIs used by 40 teams`);
+  assert.deepEqual(jobs.map((j) => [j.title, j.company, j.location, j.dates, j.bullets.length]), [
+    ['Senior Software Engineer', 'Acme Corp', 'Austin, TX', 'Jan 2019 – Mar 2021', 2],
+    ['Software Engineer', 'Globex', 'Remote', '06/2016 – 12/2018', 2],
+    ['Frontend Developer', 'Initech', '', '2014 – 2016', 2],
+    ['Senior Software Engineer', 'Birch Payments', '', '2021 – Present', 1],
+  ]);
+  assert.equal(jobs[0].bullets[1], 'Cut page load time by 45% by moving rendering to Next.js and adding a CDN cache in front of the API');
+  assert.deepEqual(parseExperience('Did many things at many places.\nAnd more.'), [], 'unreadable: kept as written by the caller');
+});
+
+test('education, skill groups, bullets first, dates', () => {
+  assert.deepEqual(parseEducation('B.S. Computer Science, Texas State University, 2018'),
+    [{ degree: 'B.S. Computer Science', school: 'Texas State University', dates: '2018', details: '' }]);
+  assert.deepEqual(parseEducation('University of Texas at Austin — Austin, TX\nMaster of Science in Computer Science, 2014 – 2016\nGPA 3.8'),
+    [{ degree: 'Master of Science in Computer Science', school: 'University of Texas at Austin', dates: '2014 – 2016', details: 'GPA 3.8' }]);
+  assert.deepEqual(groupSkills(['C#', 'React', 'Azure', 'Docker', 'PostgreSQL', 'Git', 'SQL'], ['Docker', 'SQL']), [
+    { group: 'Languages', items: ['SQL', 'C#'] }, { group: 'Frontend', items: ['React'] }, { group: 'Databases', items: ['PostgreSQL'] },
+    { group: 'Cloud & DevOps', items: ['Docker', 'Azure'] }, { group: 'Tools & Practices', items: ['Git'] },
+  ]);
+  assert.deepEqual(leadWith(['Wrote docs', 'Built a React app', 'Ran the Azure and SQL migration'], ['Azure', 'SQL']),
+    ['Ran the Azure and SQL migration', 'Wrote docs', 'Built a React app']);
+  assert.equal(tidyDates('jan 2020 to present'), 'Jan 2020 – Present');
+});

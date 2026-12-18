@@ -373,11 +373,9 @@
         $('queueInfo').textContent = '';
         $('queueTabs').innerHTML = '';
         $('queueProfileSel').innerHTML = '';
-        $('queueCsv').hidden = true;
-        $('addJobBtn').hidden = true;
         $('autoApplyBtn').hidden = true;
-        $('addJob').hidden = true;
         $('queueFilters').hidden = true;
+        $('queuePager').hidden = true;
         $('queueList').innerHTML = '<div class="empty"><strong>No profiles yet</strong>The apply queue fills up once a profile has searched.<br><a class="primary" href="#edit/new">+ New profile</a></div>';
         return;
       }
@@ -388,7 +386,7 @@
     }
     if (queueProfile?.id !== id) {
       queueStatus = 'new';
-      if (queueProfile) resetAddJob();
+      matchesById = {};
       if (!aa.running) { $('autoApply').hidden = true; aa.results = []; }
     }
     queueProfile = (await api(`/api/profiles/${encodeURIComponent(id)}`)).profile;
@@ -400,11 +398,8 @@
     $('queueProfileSel').innerHTML = profileCache.map((x) => `<option value="${esc(x.id)}">${esc(x.label)}</option>`).join('');
     $('queueProfileSel').value = p.id;
     $('queueEdit').href = `#edit/${p.id}`;
-    $('queueCsv').hidden = false;
-    $('addJobBtn').hidden = false;
     $('autoApplyBtn').hidden = false;
     $('queueFilters').hidden = false;
-    updateCsvLink();
     const run = p.lastRun;
     $('queueInfo').innerHTML = `<span class="dot ${run?.error ? 'bad' : p.auto?.enabled ? 'on' : ''}"></span>`
       + esc(`${p.skills.join(', ')} · ${p.workTypes.join('/')} · ${p.country.toUpperCase()} · `
@@ -437,12 +432,6 @@
     for (const key of ['minFit', 'salary', 'since']) if (qf[key]) ps.set(key, qf[key]);
     if (qf.sort !== 'best') ps.set('sort', qf.sort);
     return ps;
-  }
-  function updateCsvLink() {
-    const ps = queueParams();
-    $('queueCsv').href = `/api/profiles/${encodeURIComponent(queueProfile.id)}/matches.csv${String(ps) ? `?${ps}` : ''}`;
-    $('queueCsv').title = filtersOn() ? 'Download the jobs listed below (with your filters) as a spreadsheet (CSV)'
-      : `Download the ${queueStatus ? `"${STATUS_LABEL[queueStatus]}"` : 'whole queue\'s'} job links as a spreadsheet (CSV)`;
   }
 
   // The search words, highlighted in titles, companies, places and skills (escaped piece by piece).
@@ -479,7 +468,7 @@
   let loadSeq = 0;
   const reload = (delay = 0) => {
     clearTimeout(qfTimer);
-    qfTimer = setTimeout(() => { updateCsvLink(); loadMatches().catch((err) => flash(err.message, true)); }, delay);
+    qfTimer = setTimeout(() => { loadMatches().catch((err) => flash(err.message, true)); }, delay);
   };
   $('qfText').addEventListener('input', () => { qf.q = $('qfText').value; reload(250); });
   $('qfText').addEventListener('keydown', (e) => {
@@ -510,16 +499,57 @@
     $('qfText').focus();
   });
 
-  let matchesById = {};
+  // ‹ Previous  1 … 4 [5] 6 … 12  Next ›   ·  41–60 of 233 jobs  ·  20 per page
+  function renderPager({ page = 1, pages = 1, perPage = pg.perPage, matched = 0 }) {
+    const el = $('queuePager');
+    if (!matched) { el.hidden = true; return; }
+    el.hidden = false;
+    const nums = [...new Set([1, page - 1, page, page + 1, pages].filter((n) => n >= 1 && n <= pages))].sort((a, b) => a - b);
+    const btns = [];
+    nums.forEach((n, i) => {
+      if (i && n - nums[i - 1] > 1) btns.push('<span class="pg-gap" aria-hidden="true">…</span>');
+      btns.push(`<button type="button" class="pg-num ${n === page ? 'on' : ''}" data-page="${n}" ${n === page ? 'aria-current="page"' : ''} aria-label="Page ${n}">${n}</button>`);
+    });
+    const from = (page - 1) * perPage + 1;
+    const to = Math.min(page * perPage, matched);
+    el.innerHTML = `<span class="pg-info">${from}–${to} of ${plural(matched, 'job')}</span>
+      <div class="pg-nav">${pages > 1 ? `<button type="button" class="pg-step" data-page="${page - 1}" ${page <= 1 ? 'disabled' : ''}>‹ Previous</button>${btns.join('')}<button type="button" class="pg-step" data-page="${page + 1}" ${page >= pages ? 'disabled' : ''}>Next ›</button>` : ''}</div>
+      <label class="pg-per">Show <select id="pgPer" aria-label="Jobs per page">${[10, 20, 50, 100].map((n) => `<option value="${n}" ${n === perPage ? 'selected' : ''}>${n}</option>`).join('')}</select> a page</label>`;
+  }
+  $('queuePager').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-page]');
+    if (!b || b.disabled) return;
+    pg.page = Number(b.dataset.page);
+    loadMatches().then(() => $('queueTabs').scrollIntoView({ block: 'start', behavior: 'smooth' })).catch((err) => flash(err.message, true));
+  });
+  $('queuePager').addEventListener('change', (e) => {
+    if (e.target.id !== 'pgPer') return;
+    pg.perPage = Number(e.target.value) || 20;
+    localStorage.setItem('jc.perPage', String(pg.perPage));
+    pg.page = 1;
+    loadMatches().catch((err) => flash(err.message, true));
+  });
+
+  let matchesById = {}; // every job seen in this profile's queue (this page, and ⚡ Auto apply's list)
+  // pages: back to page 1 whenever the stage, a filter or the sort changes
+  const pg = { page: 1, perPage: Number(localStorage.getItem('jc.perPage')) || 20, key: '' };
   async function loadMatches() {
     const seq = ++loadSeq;
     const ps = queueParams();
-    const data = await api(`/api/profiles/${encodeURIComponent(queueProfile.id)}/matches${String(ps) ? `?${ps}` : ''}`);
+    const key = `${queueProfile.id}?${ps}`;
+    if (key !== pg.key) { pg.key = key; pg.page = 1; }
+    ps.set('page', String(pg.page));
+    ps.set('perPage', String(pg.perPage));
+    const data = await api(`/api/profiles/${encodeURIComponent(queueProfile.id)}/matches?${ps}`);
     if (seq !== loadSeq) return; // a newer search started meanwhile
     const { matches, facets: f, matched, total } = data;
+    pg.page = data.page || 1;
     setHighlight();
     renderFacets(f, matched, total);
-    matchesById = Object.fromEntries(matches.map((m) => [m.id, m]));
+    for (const m of matches) matchesById[m.id] = m;
+    renderPager(data);
+    // ⚡ Auto apply, when open, follows the stage and the filters
+    if (!$('autoApply').hidden && !aa.running) { await loadPool().catch(() => {}); aaGo(aa.step); }
     if (!matches.length) {
       const msg = total && filtersOn()
         ? `<strong>No jobs match these filters</strong>${plural(total, 'job')} in this stage. Try fewer words or another filter.<br><button type="button" class="btn" data-act="clear-filters">Clear filters</button>`
@@ -531,7 +561,6 @@
       $('queueList').innerHTML = `<div class="empty">${msg}</div>`;
       return;
     }
-    const more = matched > matches.length ? `<p class="meta spaced">Showing the first ${matches.length} of ${matched}. Narrow the search to see the rest.</p>` : '';
     $('queueList').innerHTML = matches.map((m) => {
       const j = m.job;
       const sal = j.salaryMin || j.salaryMax ? `${k(j.salaryMin)}${j.salaryMax && j.salaryMax !== j.salaryMin ? `–${k(j.salaryMax)}` : ''}` : '';
@@ -557,6 +586,7 @@
         </div>
         <div class="tags actions-row">
           <a class="btn" href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer" data-act="open">Open job ↗</a>
+          ${j.companyUrl ? `<a class="btn" href="${esc(safeUrl(j.companyUrl))}" target="_blank" rel="noopener noreferrer" data-act="open" title="The same job on the company's own careers site (the autofill extension fills its form)">Company site ↗</a>` : ''}
           <button type="button" class="btn" data-act="copy">Copy cover letter</button>
           <button type="button" class="btn" data-act="packet">Application details</button>
           <button type="button" class="btn tailor-btn" data-act="tailor" title="Read the job description and tailor the cover letter, answers and resume to it">✨ Tailor</button>
@@ -570,7 +600,7 @@
         <div class="packet" hidden></div>
         <div class="tailor-box" hidden></div>
       </article>`;
-    }).join('') + more;
+    }).join('');
     if (openTailor && matchesById[openTailor]) {
       const card = $('queueList').querySelector(`.job[data-id="${CSS.escape(openTailor)}"]`);
       if (card) { renderTailor(card, matchesById[openTailor]); card.scrollIntoView({ block: 'nearest' }); }
@@ -579,18 +609,16 @@
   }
 
   // ---------------------------------------------------------------- ⚡ Auto apply
-  // Prepares the listed jobs one at a time (POST /api/matches/:id/prepare): full description, letter, resume and the
-  // "before you apply" check (apply-check.js). It never submits: the person applies on each job site.
   const CHECK = {
     ready: { icon: '✓', label: 'ready to apply', cls: 'ok' },
     review: { icon: '⚠', label: 'check first', cls: 'warn' },
     blocked: { icon: '⛔', label: 'needs you', cls: 'bad' },
   };
   const KIND_LABEL = {
-    skills: 'Skills to study', years: 'More experience asked', worktype: 'Work type you don\'t look for', location: 'Different state (on-site / hybrid)',
+    skills: 'Skills to study', skillgap: 'Skill gap: 4+ skills missing', years: 'More experience asked', worktype: 'Work type you don\'t look for', location: 'Different state (on-site / hybrid)',
     salary: 'Pay below your minimum', clearance: 'Security clearance', citizenship: 'US citizens only', sponsorship: 'No visa sponsorship',
     degree: 'Degree required', certification: 'Certification mentioned', travel: 'Travel', language: 'Language', shift: 'On-call / shifts',
-    drug: 'Background check', description: 'Full description missing', resume: 'No resume in the profile', tailor: 'Tailoring failed',
+    drug: 'Background check', description: 'Full description missing', shortdesc: 'Short description', resume: 'No resume in the profile', tailor: 'Tailoring failed',
   };
   const checkPill = (c) => {
     const v = CHECK[c.level] || CHECK.review;
@@ -603,97 +631,124 @@
       ${c.blockers.length + c.warnings.length ? `<ul>${checkItems(c)}</ul>` : ''}
       <p class="meta">How to apply: ${esc(c.how)}</p></details>`;
 
-  const aa = { running: false, stop: false, results: [] };
+  // Three steps, one screen each: 1 Prepare (POST /api/matches/:id/prepare for each job: full description, letter,
+  // resume, the "before you apply" check) · 2 Review (how well each job fits, what each one asks for) · 3 Apply (the
+  // autofill extension submits company forms, or ▶ one by one). The server never submits anything.
+  const aa = { running: false, stop: false, results: [], step: 1, filter: '', count: 0, pool: [] };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  // the jobs listed right now (with the filters), in their order, that can still be applied to
-  const aaCandidates = () => [...$('queueList').querySelectorAll('.job')].map((el) => matchesById[el.dataset.id])
-    .filter((m) => m && ['new', 'saved'].includes(m.status));
+  // every job of this stage with the filters (all pages, in their order) that can still be applied to
+  async function loadPool() {
+    const ps = queueParams();
+    ps.set('limit', '1000');
+    const { matches } = await api(`/api/profiles/${encodeURIComponent(queueProfile.id)}/matches?${ps}`);
+    for (const m of matches) matchesById[m.id] = m;
+    aa.pool = matches.map((m) => m.id);
+  }
+  const aaCandidates = () => aa.pool.map((id) => matchesById[id]).filter((m) => m && ['new', 'saved'].includes(m.status));
+  const LEVEL_ORDER = { ready: 0, review: 1, blocked: 2 };
+  const byBest = (a, b) => (LEVEL_ORDER[a.check?.level] ?? 1) - (LEVEL_ORDER[b.check?.level] ?? 1) || (b.job.fit ?? -1) - (a.job.fit ?? -1);
+  const preparedJobs = () => aaCandidates().filter((m) => m.check).sort(byBest);
+  const isDone = (m) => Boolean(m.check && m.tailored);
+  const fitRing = (f) => (f == null
+    ? '<div class="fit-ring none" title="No fit score: the job listed no skills"><span>–</span></div>'
+    : `<div class="fit-ring ${f >= 70 ? 'hi' : f >= 40 ? 'mid' : 'lo'}" style="--p:${Number(f)}" title="${Number(f)}% of the skills this job asks for are on the resume"><span>${Number(f)}%</span><small>fit</small></div>`);
+
+  function aaGo(step) {
+    aa.step = step;
+    for (const n of [1, 2, 3]) $(`aaStep${n}`).hidden = n !== step;
+    const prepared = preparedJobs().length;
+    for (const li of $('aaSteps').children) {
+      const n = Number(li.dataset.step);
+      li.classList.toggle('current', n === step);
+      li.classList.toggle('done', n !== step && ((n === 1 && prepared > 0) || (n === 2 && step === 3) || (n === 3 && Boolean(ext.run?.results?.some((r) => r.status === 'applied')))));
+    }
+    if (step === 1) renderPrepare();
+    if (step === 2) renderReview();
+    if (step === 3) renderApply();
+  }
+  $('aaSteps').addEventListener('click', (e) => {
+    const li = e.target.closest('li[data-step]');
+    if (li) aaGo(Number(li.dataset.step));
+  });
 
   async function openAutoApply() {
-    if (aa.running) { $('autoApply').hidden = false; return; }
-    const list = aaCandidates();
-    if (!list.length) { flash('No jobs to prepare here: open "New" (or clear the filters), or click "Search now" first.', true); return; }
-    const opts = [10, 25, 50].filter((n) => n < list.length);
-    $('aaCount').innerHTML = opts.map((n) => `<option value="${n}">First ${n}</option>`).join('')
-      + `<option value="${list.length}" ${list.length <= 25 ? 'selected' : ''}>All ${plural(list.length, 'listed job')}</option>`;
-    if (list.length > 25) $('aaCount').value = '25';
+    if (!aa.running) await loadPool();
+    if (!aaCandidates().length && !aa.running && !ext.run?.active) {
+      flash('No jobs to prepare here: open "New" (or clear the filters), or click "Search now" first.', true);
+      return;
+    }
     if (!tailorInfo) await loadTailorInfo().catch(() => {});
-    $('aaEngine').textContent = isAi(tailorInfo)
-      ? `Letters and resumes are written by ${engineText(tailorInfo)}. Each job uses 1–2 AI requests.`
-      : 'No AI service is set up, so the built-in rules prepare each job (letter from your template, skills reordered). Set one up in Settings → Tailor (AI) for letters and resumes written for each job.';
-    $('aaSetup').hidden = false;
-    $('aaRun').hidden = !aa.results.length;
     $('autoApply').hidden = false;
+    aaGo(aa.running ? 1 : ext.run?.active ? 3 : aa.step > 1 || preparedJobs().length ? Math.max(aa.step, 2) : 1);
     $('autoApply').scrollIntoView({ block: 'nearest' });
   }
 
-  function aaRow(r) {
-    const m = r.match;
-    const j = m?.job || r.job;
-    if (r.error) return `<li class="aa-item bad"><div class="aa-head"><b>${esc(j.title)}</b> <span class="meta">${esc(j.company || '')}</span></div><p class="aa-err">Couldn't prepare it: ${esc(r.error)}</p></li>`;
-    const c = r.check;
-    const v = CHECK[c.level];
-    return `<li class="aa-item ${v.cls}" data-id="${esc(m.id)}">
-      <div class="aa-head"><span class="pill chk ${v.cls}">${v.icon} ${v.label}</span>
-        <a href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer"><b>${esc(j.title)}</b></a>
-        <span class="meta">${esc(j.company || '')}${j.location ? ` · ${esc(j.location)}` : ''} · ${esc(PLATFORM[j.platform] || j.platform || '')}${j.fit != null ? ` · ${j.fit}% fit` : ''}</span></div>
-      ${c.blockers.length + c.warnings.length ? `<ul class="aa-why">${checkItems(c)}</ul>` : ''}
-      <p class="meta">${esc(c.how)}${r.note ? ` <span class="aa-note">${esc(r.note)}</span>` : ''}</p>
-      <div class="tags actions-row">
-        <a class="btn small" href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer" data-aa="open">Open job ↗</a>
-        <button type="button" class="btn small" data-aa="copy">Copy letter</button>
-        ${m.resume ? `<a class="btn small" href="${resumeUrl(m, 'pdf')}" download>⤓ Resume PDF</a><a class="btn small" href="${resumeUrl(m, 'docx')}" download>⤓ Word</a>` : ''}
-        ${m.status === 'applied' ? '<span class="pill status-applied">Applied</span>' : '<button type="button" class="btn small good" data-aa="applied">✓ Mark applied</button>'}
-      </div></li>`;
+  // ---- step 1: prepare
+  function renderPrepare() {
+    if (aa.running) { $('aaSetup').hidden = true; $('aaRun').hidden = false; return; }
+    $('aaSetup').hidden = false;
+    $('aaRun').hidden = true;
+    const list = aaCandidates();
+    const todo = list.filter((m) => !isDone(m));
+    const pool = $('aaRedo').checked ? list : todo;
+    const opts = [...new Set([5, 10, 25].filter((n) => n < pool.length).concat(pool.length))].filter(Boolean);
+    if (!opts.includes(aa.count)) aa.count = pool.length > 25 ? 25 : pool.length;
+    $('aaCount').innerHTML = opts.map((n) => `<button type="button" class="aa-chip ${n === aa.count ? 'on' : ''}" data-n="${n}" aria-pressed="${n === aa.count}">${n === pool.length && opts.length > 1 ? `All ${n}` : n}</button>`).join('');
+    $('aaCount').closest('.aa-choose').hidden = !pool.length;
+    $('aaStart').disabled = !pool.length;
+    $('aaStart').textContent = pool.length ? `Prepare ${plural(aa.count, 'job')}` : 'Nothing to prepare';
+    const done = list.length - todo.length;
+    $('aaPrepInfo').innerHTML = !list.length
+      ? 'No jobs listed: open the "New" tab or click "Search now".'
+      : todo.length
+        ? `<b>${plural(todo.length, 'job')}</b> to prepare${done ? ` · ${done} already done` : ''}.`
+        : `<b>All ${plural(list.length, 'listed job')} are prepared.</b> <button type="button" class="aa-link" data-go="2">Go to 2 · Review →</button>`;
+    $('aaEngine').textContent = isAi(tailorInfo)
+      ? `Written by ${engineText(tailorInfo)}.`
+      : 'No AI set up: built-in rules (Settings → Tailor (AI) for letters written for each job).';
   }
+  $('aaCount').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-n]');
+    if (!b) return;
+    aa.count = Number(b.dataset.n);
+    renderPrepare();
+  });
+  $('aaResume').onchange = () => renderPrepare();
+  $('aaRedo').onchange = () => renderPrepare();
+  $('autoApply').addEventListener('click', (e) => {
+    const go = e.target.closest('[data-go]');
+    if (go) aaGo(Number(go.dataset.go));
+  });
 
-  // Counts, then the restrictions found across the batch: what to study or be ready for, with how many jobs ask.
-  function aaSummary(done) {
-    const ok = aa.results.filter((r) => !r.error);
+  function liveTiles(el, results) {
+    const ok = results.filter((r) => !r.error);
     const n = (lvl) => ok.filter((r) => r.check.level === lvl).length;
-    const failed = aa.results.length - ok.length;
-    $('aaCounts').innerHTML = `<span class="pill chk ok">✓ ${n('ready')} ready</span><span class="pill chk warn">⚠ ${n('review')} to check</span>`
-      + `<span class="pill chk bad">⛔ ${n('blocked')} need you</span>${failed ? `<span class="pill bad">${failed} failed</span>` : ''}`;
-    const kinds = {};
-    const skills = {};
-    for (const r of ok) {
-      for (const x of [...r.check.blockers, ...r.check.warnings]) if (x.kind !== 'skills') (kinds[x.kind] ||= []).push(r.match.job.title);
-      for (const sk of r.check.study) skills[sk] = (skills[sk] || 0) + 1;
-    }
-    const skillList = Object.entries(skills).sort((a, b) => b[1] - a[1]);
-    const kindList = Object.entries(kinds).sort((a, b) => b[1].length - a[1].length);
-    if (!skillList.length && !kindList.length) { $('aaAlert').hidden = true; return; }
-    $('aaAlert').hidden = false;
-    $('aaAlert').innerHTML = `<h4>${done ? 'Restrictions found: study and cover these before you apply' : 'Restrictions found so far'}</h4>
-      ${skillList.length ? `<p><b>Skills to study</b> (jobs asking): ${skillList.map(([sk, c]) => `<span class="pill stack">${esc(sk)} ×${c}</span>`).join(' ')}</p>` : ''}
-      ${kindList.length ? `<ul>${kindList.map(([kind, titles]) => `<li><b>${esc(KIND_LABEL[kind] || kind)}</b>: ${plural(titles.length, 'job')}
-        <span class="meta">(${esc([...new Set(titles)].slice(0, 4).join(', '))}${titles.length > 4 ? '…' : ''})</span></li>`).join('')}</ul>` : ''}`;
+    const failed = results.length - ok.length;
+    el.innerHTML = `<div class="aa-tile ok"><b>${n('ready')}</b><span>✓ Ready</span></div><div class="aa-tile warn"><b>${n('review')}</b><span>⚠ Check first</span></div>`
+      + `<div class="aa-tile bad"><b>${n('blocked') + failed}</b><span>⛔ Needs you</span></div>`;
   }
 
-  async function runAutoApply() {
+  async function runAutoApply(again = null) {
     const resume = $('aaResume').checked;
-    const skipDone = $('aaSkipDone').checked;
-    const list = aaCandidates().filter((m) => !(skipDone && m.check && m.tailored && (!resume || m.resume)))
-      .slice(0, Number($('aaCount').value) || 0);
-    if (!list.length) { flash('Every listed job is already prepared. Untick "Skip jobs already prepared" to do them again.'); return; }
+    const list = again || ($('aaRedo').checked ? aaCandidates() : aaCandidates().filter((m) => !isDone(m))).slice(0, aa.count || 0);
+    if (!list.length) { flash('Every listed job is already prepared.'); return; }
     Object.assign(aa, { running: true, stop: false, results: [] });
-    $('aaSetup').hidden = true;
-    $('aaRun').hidden = false;
-    $('aaList').innerHTML = '';
-    $('aaAlert').hidden = true;
-    $('aaNext').hidden = true;
+    aaGo(1);
     $('aaStop').hidden = false;
     $('autoApplyBtn').textContent = '⚡ Auto apply (running)';
+    $('aaTotal').textContent = String(list.length);
     const bar = $('aaBar');
     bar.setAttribute('aria-valuemax', String(list.length));
     const show = (i, text) => {
       bar.setAttribute('aria-valuenow', String(i));
       bar.firstElementChild.style.width = `${Math.round((i / list.length) * 100)}%`;
+      $('aaDone').textContent = String(i);
       $('aaNow').textContent = text;
     };
+    liveTiles($('aaLive'), []);
     for (const [i, m] of list.entries()) {
       if (aa.stop) break;
-      show(i, `Preparing ${i + 1} of ${list.length}: ${m.job.title}${m.job.company ? ` at ${m.job.company}` : ''}…`);
+      show(i, `Now: ${m.job.title}${m.job.company ? ` at ${m.job.company}` : ''}`);
       let r;
       for (;;) {
         try {
@@ -701,7 +756,7 @@
           break;
         } catch (err) {
           if (err.status === 429 && !aa.stop) {
-            show(i, `Waiting: Tailor allows only so many jobs a minute. Going on with ${i + 1} of ${list.length} shortly…`);
+            show(i, 'Pausing a few seconds: only so many jobs can be prepared a minute…');
             await sleep(20_000);
             continue;
           }
@@ -710,28 +765,282 @@
             aa.stop = true;
             flash('The server is running older code than this page: restart it (stop it, then run "npm start" again) and reload the page.', true, 0);
           }
-          r = { error: err.message, job: m.job };
+          r = { error: err.message, job: m.job, id: m.id };
           break;
         }
       }
       if (r.match) matchesById[m.id] = r.match;
       aa.results.push(r);
-      $('aaList').insertAdjacentHTML('beforeend', aaRow(r));
-      aaSummary(false);
+      liveTiles($('aaLive'), aa.results);
     }
     const stopped = aa.stop;
+    show(aa.results.length, stopped ? 'Stopped.' : 'Done.');
     aa.running = false;
-    show(aa.results.length, `${stopped ? 'Stopped' : 'Done'}: ${plural(aa.results.length, 'job')} prepared. Open each one, apply on the site, then click "Mark applied".`);
-    $('aaStop').hidden = true;
-    $('aaNext').hidden = !aa.results.some((r) => r.match && ['new', 'saved'].includes(r.match.status));
     $('autoApplyBtn').textContent = '⚡ Auto apply';
-    aaSummary(true);
-    const ok = aa.results.filter((r) => !r.error);
-    const blocked = ok.filter((r) => r.check.level === 'blocked').length;
-    const review = ok.filter((r) => r.check.level === 'review').length;
-    flash(`Auto apply ${stopped ? 'stopped' : 'finished'}: ${ok.length - blocked - review} ready${review ? `, ${review} with restrictions to check` : ''}${blocked ? `, ${blocked} need you (see the list)` : ''}.`, Boolean(blocked), 15000);
     await loadMatches().catch(() => {});
+    const failed = aa.results.filter((r) => r.error).length;
+    flash(`${plural(aa.results.length - failed, 'job')} prepared${failed ? `, ${failed} failed` : ''}. Step 2: see how they fit.`, Boolean(failed), 8000);
+    aa.filter = '';
+    aaGo(2);
   }
+
+  // ---- step 2: review
+  function aaRow(m) {
+    const j = m.job;
+    const c = m.check;
+    const v = CHECK[c.level] || CHECK.review;
+    const added = new Set(m.resume?.added || []);
+    const have = (j.matchedSkills || j.matched || []).slice(0, 8);
+    const miss = [...new Set([...(m.tailored?.missingSkills || []), ...(j.missingSkills || [])])].slice(0, 8);
+    const reasons = [...c.blockers.map((x) => ({ ...x, bad: true })), ...c.warnings].filter((x) => x.kind !== 'skills');
+    const auto = autoUrl(m);
+    const site = PLATFORM[j.platform] || j.platform || 'the job site';
+    return `<li class="aa-job ${v.cls}" data-id="${esc(m.id)}">
+      ${fitRing(j.fit)}
+      <div class="aa-job-main">
+        <a class="aa-job-title" href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer" data-aa="open">${esc(j.title)}</a>
+        <div class="meta">${esc(j.company || '')}${j.location ? ` · ${esc(j.location)}` : ''} · ${esc(site)}</div>
+        ${have.length + miss.length ? `<div class="aa-skills">${have.map((s) => `<span class="sk have" title="On your resume">✓ ${esc(s)}</span>`).join('')}${miss.map((s) => (added.has(s)
+          ? `<span class="sk add" title="Not on your resume: added to the tailored resume. Study it before an interview.">+ ${esc(s)}</span>`
+          : `<span class="sk miss" title="The job asks for it; your resume doesn't show it">✗ ${esc(s)}</span>`)).join('')}</div>` : ''}
+        ${reasons.length ? `<div class="aa-tags">${reasons.map((x) => `<span class="why ${x.bad ? 'bad' : 'warn'}" title="${esc(x.text)}">${x.bad ? '⛔' : '⚠'} ${esc(KIND_LABEL[x.kind] || x.kind)}</span>`).join('')}</div>
+          <details class="aa-more"><summary>Details</summary><ul>${reasons.map((x) => `<li class="${x.bad ? 'bad' : ''}">${esc(x.text)}</li>`).join('')}</ul></details>` : ''}
+      </div>
+      <div class="aa-job-side">
+        <span class="pill chk ${v.cls}">${v.icon} ${v.label}</span>
+        <span class="aa-how" title="${esc(c.how)}">${auto ? '🤖 can be sent for you' : `✋ you apply on ${esc(site)}`}</span>
+        <div class="tags">
+          ${j.companyUrl ? `<a class="btn small" href="${esc(safeUrl(j.companyUrl))}" target="_blank" rel="noopener noreferrer" data-aa="open" title="The same job on the company's own careers site">Company site ↗</a>` : `<a class="btn small" href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer" data-aa="open">Open ↗</a>`}
+          ${m.resume ? `<a class="btn small" href="${resumeUrl(m, 'pdf')}" download title="Tailored resume (PDF)">⤓ Resume</a>` : ''}
+          ${m.packet?.coverLetter ? '<button type="button" class="btn small" data-aa="copy" title="Copy the cover letter">Copy letter</button>' : ''}
+          <button type="button" class="btn small good" data-aa="applied" title="Mark it applied">✓ Applied</button>
+        </div>
+      </div></li>`;
+  }
+
+  function renderReview() {
+    const list = preparedJobs();
+    const n = (lvl) => list.filter((m) => m.check.level === lvl).length;
+    const failed = aa.results.filter((r) => r.error);
+    const tiles = [['', 'All prepared', list.length, '', '☰'], ['ready', 'Ready to apply', n('ready'), 'ok', '✓'],
+      ['review', 'Check first', n('review'), 'warn', '⚠'], ['blocked', 'Needs you', n('blocked'), 'bad', '⛔']];
+    $('aaTiles').innerHTML = tiles.map(([key, label, count, cls, icon]) => `<button type="button" class="aa-tile ${cls} ${aa.filter === key ? 'on' : ''}" data-filter="${key}" aria-pressed="${aa.filter === key}">
+      <b>${count}</b><span>${icon} ${label}</span></button>`).join('');
+    const shown = aa.filter ? list.filter((m) => m.check.level === aa.filter) : list;
+    $('aaList').innerHTML = !list.length
+      ? '<li class="aa-empty">No prepared jobs yet. <button type="button" class="btn" data-go="1">← 1 · Prepare</button></li>'
+      : shown.map(aaRow).join('') + (!aa.filter || aa.filter === 'blocked' ? failed.map((r) => `<li class="aa-job bad"><div class="fit-ring none"><span>!</span></div>
+        <div class="aa-job-main"><b>${esc(r.job.title)}</b><div class="meta">${esc(r.job.company || '')}</div><p class="aa-err">Couldn't prepare it: ${esc(r.error)}</p></div></li>`).join('') : '')
+        || '<li class="aa-empty">No jobs here.</li>';
+    // what to study and be ready for, across the jobs
+    const kinds = {};
+    const skills = {};
+    for (const m of list) {
+      for (const x of [...m.check.blockers, ...m.check.warnings]) if (x.kind !== 'skills') (kinds[x.kind] ||= []).push(m.job.title);
+      for (const sk of m.check.study || []) skills[sk] = (skills[sk] || 0) + 1;
+    }
+    const skillList = Object.entries(skills).sort((a, b) => b[1] - a[1]);
+    const kindList = Object.entries(kinds).sort((a, b) => b[1].length - a[1].length);
+    $('aaAlert').hidden = !skillList.length && !kindList.length;
+    $('aaAlert').querySelector('summary').textContent = `💡 What to study and be ready for (${plural(skillList.length + kindList.length, 'item')})`;
+    $('aaAlertBody').innerHTML = `${skillList.length ? `<p><b>Skills to study</b> (jobs asking): ${skillList.map(([sk, c]) => `<span class="pill stack">${esc(sk)} ×${c}</span>`).join(' ')}</p>` : ''}
+      ${kindList.length ? `<ul>${kindList.map(([kind, titles]) => `<li><b>${esc(KIND_LABEL[kind] || kind)}</b>: ${plural(titles.length, 'job')}
+        <span class="meta">(${esc([...new Set(titles)].slice(0, 4).join(', '))}${titles.length > 4 ? '…' : ''})</span></li>`).join('')}</ul>` : ''}`;
+  }
+  $('aaTiles').addEventListener('click', (e) => {
+    const t = e.target.closest('[data-filter]');
+    if (!t) return;
+    aa.filter = t.dataset.filter;
+    renderReview();
+  });
+  $('aaToApply').onclick = () => aaGo(3);
+  $('aaList').addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-aa]');
+    if (!btn) return;
+    const id = btn.closest('[data-id]').dataset.id;
+    const m = matchesById[id];
+    try {
+      if (btn.dataset.aa === 'open') api(`/api/matches/${encodeURIComponent(id)}`, { method: 'PATCH', body: { opened: true } }).catch(() => {});
+      if (btn.dataset.aa === 'copy') { await copy(m.packet.coverLetter); flash('Cover letter copied.'); }
+      if (btn.dataset.aa === 'applied') {
+        const u = await api(`/api/matches/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status: 'applied' } });
+        matchesById[id] = u.match;
+        flash(`Marked applied: ${u.match.job.title}. It's in Track applications.`);
+        counts();
+        await loadMatches().catch(() => {});
+        renderReview();
+      }
+    } catch (err) { flash(err.message, true); }
+  });
+
+  // ---- step 3: apply. The page talks to the extension through its bridge script (registered for this site in the
+  // extension's Options): { jc: 'to-ext', id, cmd } out, { jc: 'from-ext', reply | event } back. The extension opens
+  // each company form in a background tab, fills it, attaches the tailored resume and submits it after a countdown;
+  // CAPTCHAs, questions it can't answer and errors are left open for the person. LinkedIn / Indeed / ZipRecruiter
+  // forms are never submitted.
+  const ext = { pending: new Map(), n: 0, run: null, info: null, view: 'choices', seenApplied: new Set() };
+  window.addEventListener('message', (e) => {
+    if (e.source !== window || e.origin !== location.origin || e.data?.jc !== 'from-ext') return;
+    const m = e.data;
+    if (m.reply != null) {
+      const p = ext.pending.get(m.reply);
+      if (p) { ext.pending.delete(m.reply); if (m.ok) p.resolve(m.data); else p.reject(new Error(m.error)); }
+    }
+    if (m.event === 'run') onAutoRun(m.run);
+  });
+  const noExt = (msg) => Object.assign(new Error(msg), { noExt: true });
+  const extCall = (cmd, data, ms = 5000) => new Promise((resolve, reject) => {
+    if (!document.documentElement.dataset.jcAutofill) { reject(noExt('not installed')); return; }
+    const id = ++ext.n;
+    ext.pending.set(id, { resolve, reject });
+    window.postMessage({ jc: 'to-ext', id, cmd, data }, location.origin);
+    setTimeout(() => { if (ext.pending.delete(id)) reject(noExt('The extension didn\'t answer: reload this page.')); }, ms);
+  });
+  const AUTO_FORM = /^https:\/\/((boards|job-boards)\.greenhouse\.io|jobs\.lever\.co|jobs\.ashbyhq\.com|apply\.workable\.com)\//;
+  const autoUrl = (m) => [m.job.companyUrl, m.job.url].find((u) => u && AUTO_FORM.test(u)) || '';
+  const SOFT = new Set(['skills', 'shortdesc']); // warnings that don't hold a job back
+  function autoJobs() {
+    const prepared = preparedJobs();
+    const withWarn = $('aaAutoWarn').checked;
+    const ok = (m) => m.check.level !== 'blocked' && (withWarn || m.check.warnings.every((w) => SOFT.has(w.kind)));
+    const blocked = prepared.filter((m) => m.check.level === 'blocked');
+    const eligible = prepared.filter((m) => autoUrl(m) && ok(m));
+    return { prepared, eligible, blocked, yours: prepared.filter((m) => m.check.level !== 'blocked' && !eligible.includes(m)) };
+  }
+  function renderApply() {
+    const j = autoJobs();
+    const seg = (n, cls, label) => (n ? `<span class="${cls}" style="flex:${n}" title="${esc(label)}">${n}</span>` : '');
+    $('aaSplit').innerHTML = j.prepared.length
+      ? `<p class="aa-lead">Your ${plural(j.prepared.length, 'prepared job')}:</p>
+        <div class="aa-split-bar">${seg(j.eligible.length, 'auto', 'Sent for you')}${seg(j.yours.length, 'you', 'You apply')}${seg(j.blocked.length, 'stop', 'Need you first')}</div>
+        <div class="aa-legend"><span><i class="auto"></i>🤖 ${j.eligible.length} can be sent for you</span><span><i class="you"></i>✋ ${j.yours.length} you apply to yourself</span>
+          <span><i class="stop"></i>⛔ ${j.blocked.length} need you first${j.blocked.length ? ' <button type="button" class="aa-link" data-go="2">see why</button>' : ''}</span></div>`
+      : '<p class="aa-lead">No prepared jobs yet. <button type="button" class="btn" data-go="1">← 1 · Prepare</button></p>';
+    $('aaAutoN').textContent = String(j.eligible.length);
+    const guide = applyModeList().length;
+    $('aaGuideInfo').innerHTML = guide ? `<b>${plural(guide, 'job')}</b> to go through, best first.${j.prepared.length === j.blocked.length ? ' Paste a missing description on the way and the job is prepared again.' : ''}` : 'No jobs to go through.';
+    $('aaGuide').disabled = !guide;
+    applyView();
+    renderExt();
+    if (!ext.run?.active) checkExt();
+  }
+  // step 3 shows the two choices, or the run's progress (while it runs, and after it, until "← Back")
+  function applyView() {
+    const run = Boolean(ext.run) && ext.view === 'run';
+    $('aaChoices').hidden = run;
+    $('aaSplit').hidden = run;
+    $('aaAutoRun').hidden = !run;
+  }
+  function renderExt() {
+    const i = ext.info;
+    const j = autoJobs();
+    const ready = Boolean(i?.ready);
+    $('aaAutoGo').disabled = !ready || !j.eligible.length || Boolean(ext.run?.active);
+    if (!i) { $('aaExt').innerHTML = '<span class="dot"></span> Looking for the extension…'; return; }
+    if (i.error) {
+      $('aaExt').innerHTML = `<span class="dot bad"></span> <b>Extension not connected</b>
+        <ol><li>Chrome → <code>chrome://extensions</code> → Developer mode → <b>Load unpacked</b> → the project's <code>extension</code> folder (already there? click its ↻).</li>
+        <li>Its <b>Options</b>: this address <code>${esc(location.origin)}</code> + your API token (Settings → Gmail &amp; account), then <b>Save</b>.</li>
+        <li>Reload this page.</li></ol>`;
+      return;
+    }
+    if (!ready) { $('aaExt').innerHTML = '<span class="dot bad"></span> <b>Extension not set up:</b> open its Options, enter this address and your API token, then Save.'; return; }
+    const left = Math.max(0, i.limit - i.today);
+    $('aaExt').innerHTML = `<span class="dot on"></span> Extension connected · <b>${left}</b> of ${i.limit} left today`;
+  }
+  async function checkExt() {
+    try { ext.info = await extCall('ping'); } catch (err) { ext.info = { error: err.message }; }
+    renderExt();
+    if (ext.info?.run?.active && !ext.run) { ext.view = 'run'; onAutoRun(ext.info.run); }
+  }
+  function onAutoRun(run) {
+    ext.run = run;
+    if (!run) return;
+    const n = (st) => run.results.filter((r) => r.status === st).length;
+    if (run.active) ext.view = 'run';
+    applyView();
+    $('aaAutoStop').hidden = !run.active;
+    $('aaAutoBack').hidden = run.active;
+    $('aaAutoDone').textContent = String(run.done);
+    $('aaAutoTotal').textContent = String(run.total);
+    const bar = $('aaAutoBar');
+    bar.setAttribute('aria-valuemax', String(run.total));
+    bar.setAttribute('aria-valuenow', String(run.done));
+    bar.firstElementChild.style.width = `${run.total ? Math.round((run.done / run.total) * 100) : 0}%`;
+    const left = n('needs') + n('error');
+    $('aaAutoNow').textContent = run.active
+      ? (run.current ? `Now: ${run.current.title}${run.current.company ? ` at ${run.current.company}` : ''} (keep Chrome open)` : 'Next job in a few seconds…')
+      : `${run.done < run.total ? (run.limitHit ? 'Stopped at your daily limit.' : 'Stopped.') : 'Done.'}${left ? ' The jobs that need you are open in Chrome tabs.' : ''}`;
+    $('aaAutoTiles').innerHTML = `<div class="aa-tile ok"><b>${n('applied')}</b><span>✓ Applied</span></div>`
+      + `<div class="aa-tile warn"><b>${n('needs')}</b><span>✋ Needs you</span></div><div class="aa-tile bad"><b>${n('error')}</b><span>⚠ Error</span></div>`
+      + `<div class="aa-tile"><b>${Math.max(0, run.total - run.done)}</b><span>⏳ To go</span></div>`;
+    const label = { applied: ['ok', '✓ Applied'], needs: ['warn', '✋ Needs you'], error: ['bad', '⚠ Error'] };
+    $('aaAutoList').innerHTML = run.results.slice().reverse().map((r) => {
+      const [cls, text] = label[r.status] || ['', r.status];
+      const m = matchesById[r.id];
+      return `<li class="aa-job ${cls}">${fitRing(m?.job?.fit ?? null)}<div class="aa-job-main"><b>${esc(r.title)}</b><div class="meta">${esc(r.company || '')}</div>
+        ${r.reason ? `<p class="reason">${esc(r.reason)}</p>` : ''}</div><div class="aa-job-side"><span class="pill chk ${cls}">${text}</span></div></li>`;
+    }).join('');
+    // applied jobs leave New / Saved
+    let changed = false;
+    for (const r of run.results) {
+      if (r.status !== 'applied' || ext.seenApplied.has(r.id)) continue;
+      ext.seenApplied.add(r.id);
+      if (matchesById[r.id]) matchesById[r.id] = { ...matchesById[r.id], status: 'applied' };
+      changed = true;
+    }
+    if (changed) counts();
+    if (!run.active) { if (queueProfile) showQueue(queueProfile.id).catch(() => {}); return; }
+    // the extension's service worker can sleep between jobs and drop the connection: ask again every few seconds
+    clearTimeout(ext.poll);
+    ext.poll = setTimeout(() => extCall('ping').then((i) => { ext.info = i; onAutoRun(i.run); }).catch(() => {}), 5000);
+  }
+  $('aaAutoWarn').onchange = () => renderApply();
+  $('aaAutoGo').onclick = async () => {
+    const { eligible } = autoJobs();
+    if (!eligible.length) return;
+    const who = queueProfile?.fullName || 'the candidate';
+    if (!confirm(`Apply to ${plural(eligible.length, 'job')} automatically, as ${who}?\n\nThe extension opens each company form in a background tab, fills it, attaches the tailored resume and clicks Submit after a countdown (you can stop each one in its tab). Forms with a CAPTCHA or a question it can't answer are left open for you.`)) return;
+    $('aaAutoGo').disabled = true;
+    try {
+      ext.view = 'run';
+      onAutoRun(await extCall('start', { jobs: eligible.map((m) => ({ id: m.id, url: autoUrl(m), title: m.job.title, company: m.job.company || '' })) }, 15000));
+      flash('🤖 Applying: keep Chrome open. Progress shows here.');
+    } catch (err) {
+      flash(err.message, true);
+      ext.view = 'choices';
+      applyView();
+      renderExt();
+    }
+  };
+  $('aaAutoStop').onclick = async () => {
+    try { onAutoRun(await extCall('stop')); } catch (err) { flash(err.message, true); }
+  };
+  $('aaAutoBack').onclick = () => { ext.view = 'choices'; renderApply(); };
+  $('aaGuide').onclick = () => startApplyMode(applyModeList());
+
+  $('autoApplyBtn').onclick = () => openAutoApply().catch((err) => flash(err.message, true));
+  $('aaClose').onclick = () => { $('autoApply').hidden = true; };
+  $('aaStart').onclick = () => runAutoApply().catch((err) => { aa.running = false; flash(err.message, true); });
+  $('aaStop').onclick = () => { aa.stop = true; $('aaNow').textContent = 'Stopping after this job…'; };
+  // ↻ Refresh: the queue as it is now, and the jobs that need you checked again (a pasted description, a new key…)
+  $('aaRefresh').onclick = async () => {
+    if (aa.running) { flash('Still preparing: wait for it to finish, or click Stop.'); return; }
+    $('aaRefresh').disabled = true;
+    try {
+      await loadMatches();
+      counts();
+      const again = preparedJobs().filter((m) => m.check.level === 'blocked')
+        .concat(aa.results.filter((r) => r.error).map((r) => matchesById[r.id]).filter((m) => m && ['new', 'saved'].includes(m.status)));
+      if (again.length) {
+        flash(`Checking again ${plural(again.length, 'job')} that needed you…`);
+        await runAutoApply([...new Set(again)]);
+      } else {
+        aaGo(aa.step);
+        flash('Refreshed.');
+      }
+    } catch (err) { flash(err.message, true); } finally { $('aaRefresh').disabled = false; }
+  };
 
   // ---------------------------------------------------------------- ▶ Apply one by one (guided)
   // One job at a time: open it on its site, upload the tailored resume, paste the letter and answers, then
@@ -749,9 +1058,8 @@
   // From Auto apply's results (ready, then to check, then needs you) or else the jobs listed in the queue.
   function applyModeList() {
     const order = { ready: 0, review: 1, blocked: 2 };
-    const fromRun = aa.results.filter((r) => r.match && ['new', 'saved'].includes(r.match.status))
-      .map((r) => matchesById[r.match.id] || r.match);
-    const list = fromRun.length ? fromRun : aaCandidates();
+    const prepared = preparedJobs().filter((m) => m.check.level !== 'blocked');
+    const list = prepared.length ? prepared : aaCandidates();
     return list.map((m, n) => ({ m, n })).sort((a, b) => (order[a.m.check?.level] ?? 1) - (order[b.m.check?.level] ?? 1) || a.n - b.n).map((x) => x.m);
   }
   async function exitApplyMode() {
@@ -799,7 +1107,7 @@
         </div>
         ${c && c.blockers.length + c.warnings.length ? `<ul class="am-why">${checkItems(c)}</ul>` : ''}
         ${needsDesc ? `<div class="am-paste"><label class="label">Paste the job description
-            <span class="meta">The full description isn't available from ${esc(site)} here: open the job (step 1), copy its description and paste it below. The letter and resume are then written for it and its requirements checked.</span>
+            <span class="meta">${esc(m.descWhy || `The full description wasn't found (company job board, Google for Jobs): open the job (step 1), copy its description and paste it below.`)} The letter and resume are then written for it and its requirements checked.</span>
             <textarea class="am-desc" rows="5" maxlength="30000" placeholder="Paste the full job description…"></textarea></label>
           <button type="button" class="primary" data-am="prepare">⚡ Prepare with this description</button></div>`
         : !t ? `<p class="am-prep">Not prepared yet: no cover letter or resume written for this job.
@@ -807,8 +1115,12 @@
       </div>
       <div class="am-steps">
         <section class="am-step"><h3><span class="am-n">1</span>Open the job</h3>
-          <a class="primary am-open" data-am="open" href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer">Open on ${esc(site)} ↗ <kbd>O</kbd></a>
-          <p class="meta">${esc(c?.how || 'Apply on the job site. It may ask you to sign in or create an account.')}</p></section>
+          ${j.companyUrl
+    ? `<a class="primary am-open" data-am="open" href="${esc(safeUrl(j.companyUrl))}" target="_blank" rel="noopener noreferrer">Apply on ${esc(j.company || 'the company')}'s site ↗ <kbd>O</kbd></a>
+          <a class="btn small" data-am="open" href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer">or on ${esc(site)} ↗</a>
+          <p class="meta">The same job on the company's own careers site: the autofill extension fills its form.</p>`
+    : `<a class="primary am-open" data-am="open" href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer">Open on ${esc(site)} ↗ <kbd>O</kbd></a>
+          <p class="meta">${esc(c?.how || 'Apply on the job site. It may ask you to sign in or create an account.')}</p>`}</section>
         <section class="am-step"><h3><span class="am-n">2</span>Upload the resume</h3>
           ${m.resume ? `<div class="tags"><a class="btn" href="${resumeUrl(m, 'pdf')}" download>⤓ PDF</a><a class="btn" href="${resumeUrl(m, 'docx')}" download>⤓ Word</a></div>
             <p class="meta">Tailored for this job${m.resume.changes?.length ? `: ${esc(m.resume.changes[0])}` : ''}</p>`
@@ -905,32 +1217,6 @@
     if (key === 'open') { $('amPanel').querySelector('[data-am="open"]')?.click(); return; }
     amAct(key);
   });
-  $('aaGuide').onclick = () => startApplyMode(applyModeList());
-  $('aaGuideDone').onclick = () => startApplyMode(applyModeList());
-
-  $('autoApplyBtn').onclick = () => openAutoApply().catch((err) => flash(err.message, true));
-  $('aaClose').onclick = () => { $('autoApply').hidden = true; };
-  $('aaStart').onclick = () => runAutoApply().catch((err) => { aa.running = false; flash(err.message, true); });
-  $('aaStop').onclick = () => { aa.stop = true; $('aaNow').textContent = 'Stopping after this job…'; };
-  $('aaList').addEventListener('click', async (e) => {
-    const btn = e.target.closest('[data-aa]');
-    if (!btn) return;
-    const id = btn.closest('[data-id]').dataset.id;
-    const r = aa.results.find((x) => x.match?.id === id);
-    try {
-      if (btn.dataset.aa === 'open') api(`/api/matches/${encodeURIComponent(id)}`, { method: 'PATCH', body: { opened: true } }).catch(() => {});
-      if (btn.dataset.aa === 'copy') await copy(r.match.packet.coverLetter);
-      if (btn.dataset.aa === 'applied') {
-        const u = await api(`/api/matches/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status: 'applied' } });
-        r.match = u.match;
-        btn.closest('.aa-item').outerHTML = aaRow(r);
-        flash(`Marked applied: ${u.match.job.title}.`);
-        counts();
-        loadMatches().catch(() => {});
-      }
-    } catch (err) { flash(err.message, true); }
-  });
-
   // ---------------------------------------------------------------- tailor (job description -> fields, cover letter)
   let tailorInfo = null;
   let openTailor = null; // match id whose Tailor box opens after the next list render
@@ -943,6 +1229,7 @@
   async function loadTailorInfo() {
     try { tailorInfo = await api('/api/me/tailor'); } catch { tailorInfo = { engine: 'rules' }; }
     const el = $('tailorEngine');
+    if (!el) return tailorInfo;
     el.textContent = engineText(tailorInfo);
     el.className = `engine ${isAi(tailorInfo) ? 'ai' : tailorInfo.engine}`;
     el.title = isAi(tailorInfo)
@@ -1001,8 +1288,9 @@
     if (short && !descTried.has(m.id)) { descTried.add(m.id); loadFullDescription(card, m); }
   }
 
-  // The full description: stored, or read from the company's job board (Greenhouse, Lever, …). LinkedIn, Indeed and
-  // ZipRecruiter pages are never read: the server says to paste it.
+  // The full description: stored, the company's job board (Greenhouse, Lever, …: the link's board, or the same title on
+  // the company's board) or Google for Jobs (JSearch / SerpApi key). LinkedIn, Indeed and ZipRecruiter pages are never
+  // read: when nothing is found, the server says to paste it.
   const descTried = new Set();
   async function loadFullDescription(card, m) {
     const note = card.querySelector('.tb-desc-note');
@@ -1013,10 +1301,11 @@
     try {
       const r = await api(`/api/matches/${encodeURIComponent(m.id)}/description`, { method: 'POST', body: {} });
       const ta = card.querySelector('.tb-desc');
-      if (r.from === 'board' || (r.description?.length >= 400 && r.description.length > (m.description || '').length)) {
+      if (['board', 'company', 'google'].includes(r.from) || (r.description?.length >= 400 && r.description.length > (m.description || '').length)) {
         if (!ta.value.trim() || ta.value.trim() === String(m.job.snippet || '').trim()) ta.value = r.description;
-        matchesById[m.id] = { ...matchesById[m.id], description: r.description };
-        note.textContent = r.from === 'board' ? 'Full description loaded from the company\'s job board.' : 'Full description loaded.';
+        matchesById[m.id] = { ...matchesById[m.id], ...(r.match || {}), description: r.description };
+        note.textContent = r.via ? `Full description loaded from ${r.via}.` : 'Full description loaded.';
+        if (r.match?.job?.companyUrl) note.textContent += ' You can also apply on the company\'s own site (link on the job).';
         btn?.remove();
       } else {
         note.textContent = r.why || 'No longer description found: paste it below.';
@@ -1046,71 +1335,6 @@
       flash(err.message, true);
     } finally { btn.disabled = false; }
   }
-
-  // Add a job from its description
-  function resetAddJob() {
-    $('addJob').reset();
-    $('ajFields').hidden = true;
-    $('ajFit').innerHTML = '';
-    $('ajNote').textContent = '';
-    $('addJob').hidden = true;
-  }
-  $('addJobBtn').onclick = async () => {
-    if (!$('addJob').hidden) { resetAddJob(); return; }
-    $('addJob').hidden = false;
-    $('ajText').focus();
-    await loadTailorInfo();
-    $('ajTailor').checked = tailorInfo.settings?.autoTailor !== false;
-  };
-  $('ajCancel').onclick = resetAddJob;
-  $('ajRead').onclick = async () => {
-    const text = $('ajText').value.trim();
-    if (text.length < 40) { flash('Paste the job description first (at least a few lines).', true); $('ajText').focus(); return; }
-    $('ajRead').disabled = true;
-    $('ajNote').textContent = '';
-    flash(aiName() ? `${aiName()} is reading the description…` : 'Reading the description…', false, 0);
-    try {
-      const r = await api(`/api/profiles/${encodeURIComponent(queueProfile.id)}/jobs/parse`, { method: 'POST', body: { text, url: $('ajUrl').value.trim() } });
-      const f = r.fields;
-      $('ajTitle').value = f.title || '';
-      $('ajCompany').value = f.company || '';
-      $('ajLocation').value = f.location || '';
-      $('ajWork').value = f.workType || 'onsite';
-      $('ajMin').value = f.salaryMin ?? '';
-      $('ajMax').value = f.salaryMax ?? '';
-      $('ajSkills').value = (f.skills || []).join(', ');
-      if (!$('ajUrl').value && f.url) $('ajUrl').value = f.url;
-      const fit = r.fit;
-      $('ajFit').innerHTML = `<span class="fit ${fit.fit >= 70 ? 'hi' : fit.fit >= 40 ? 'mid' : 'lo'}">${fit.fit}% fit</span>`
-        + (fit.matchedSkills.length ? ` ${fit.matchedSkills.map((x) => `<span class="pill stack">${esc(x)}</span>`).join('')}` : '')
-        + (fit.missingSkills.length ? ` <span class="muted">lacks ${esc(fit.missingSkills.join(', '))}</span>` : '')
-        + (f.years ? ` <span class="muted">· asks for ${f.years}+ years</span>` : '');
-      $('ajNote').textContent = `Filled in by ${madeBy(r)}. Check the fields, then add the job.${r.note ? ` ${r.note}` : ''}`;
-      $('ajFields').hidden = false;
-      flash('');
-      $('ajTitle').focus();
-    } catch (err) { flash(err.message, true); } finally { $('ajRead').disabled = false; }
-  };
-  $('addJob').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if ($('ajFields').hidden) { $('ajRead').click(); return; }
-    const body = {
-      title: $('ajTitle').value, company: $('ajCompany').value, location: $('ajLocation').value, url: $('ajUrl').value.trim(),
-      workType: $('ajWork').value, salaryMin: $('ajMin').value, salaryMax: $('ajMax').value, skills: $('ajSkills').value,
-      description: $('ajText').value, tailor: $('ajTailor').checked,
-    };
-    $('ajAdd').disabled = true;
-    if (body.tailor) flash(aiName() ? `Adding the job; ${aiName()} is tailoring the application…` : 'Adding the job…', false, 0);
-    try {
-      const r = await api(`/api/profiles/${encodeURIComponent(queueProfile.id)}/jobs`, { method: 'POST', body });
-      resetAddJob();
-      flash(`Added "${r.match.job.title}" to New.${r.note ? ` ${r.note}` : ''}`, false, 10000);
-      queueStatus = 'new';
-      openTailor = r.match.tailored ? r.match.id : null;
-      counts();
-      await showQueue(queueProfile.id);
-    } catch (err) { flash(err.message, true); } finally { $('ajAdd').disabled = false; }
-  });
 
   async function setStatus(id, status) {
     await api(`/api/matches/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status } });
@@ -1571,7 +1795,7 @@
     $('tsResumeInstructions').value = st.resumeInstructions || '';
     tsCount();
     $('tsServerKey').checked = st.serverKey;
-    $('tsAutoTailor').checked = st.autoTailor;
+    $('tsAddSkills').checked = st.addMissingSkills !== false;
     $('tsResume').checked = st.resume;
     await showModelsFor(t.provider, st.model, false);
     $('tsDirty').hidden = true;
@@ -1586,7 +1810,7 @@
       mode, provider, model: pick === CUSTOM ? $('tsCustom').value.trim() : pick, effort: $('tsEffort').value,
       length: $('tsLength').value, tone: $('tsTone').value, instructions: $('tsInstructions').value,
       resumeInstructions: $('tsResumeInstructions').value,
-      serverKey: $('tsServerKey').checked, autoTailor: $('tsAutoTailor').checked, resume: $('tsResume').checked,
+      serverKey: $('tsServerKey').checked, addMissingSkills: $('tsAddSkills').checked, resume: $('tsResume').checked,
     };
   }
   const customPicked = () => (tsProvider() === 'anthropic'

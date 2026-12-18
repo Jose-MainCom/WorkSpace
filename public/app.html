@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <title>Job Collector</title>
 <link rel="stylesheet" href="/style.css">
 </head>
@@ -189,8 +190,7 @@
               </select>
               <p class="hint">The best new matches of each search ("Search now", autopilot runs and Gmail alerts) get their
                 cover letter, and resume if you choose, tailored in the background with your Settings → Tailor (AI) choices.
-                Each job then has a resume PDF ready to upload. You still apply yourself: job sites don't allow automatic
-                applications.</p></div>
+                Each job then has a resume PDF ready for ⚡ Auto apply.</p></div>
             <div class="field small"><label for="autoTailorMax">Tailor at most (per search)</label><input id="autoTailorMax" type="number" min="1" max="20" value="5"></div>
           </div>
         </div>
@@ -215,81 +215,93 @@
       </div>
       <div class="bar-right">
         <button type="button" class="btn accent" id="autoApplyBtn" title="Prepare the listed jobs one by one: full description, cover letter, tailored resume and a check of what each job asks for">⚡ Auto apply</button>
-        <button type="button" class="btn" id="addJobBtn" title="Paste a job description you found yourself: its fields are filled in for you">+ Add job</button>
-        <a class="btn" id="queueCsv" href="#" download title="Download the job links in this stage as a spreadsheet (CSV)">⤓ Export CSV</a>
         <a class="btn" id="queueEdit" href="#profiles">Edit profile</a>
         <button type="button" class="primary" id="runNow" title="Deep search: job boards, then Google for every skill on ZipRecruiter, Indeed, LinkedIn and career sites, with more result pages">Search now</button>
       </div>
     </div>
     <div class="meta spaced" id="queueInfo"></div>
     <section class="panel auto-apply" id="autoApply" hidden aria-labelledby="aaTitle">
-      <div class="panel-head">
-        <div><h3 id="aaTitle">⚡ Auto apply</h3>
-          <p class="meta">Prepares the jobs listed below, one by one: loads each full description, writes the cover letter and the
-            tailored resume, and checks what the job asks for. <b>You still click Apply on each job site</b>: LinkedIn, Indeed and
-            ZipRecruiter forbid automated applications, and company forms use CAPTCHAs. Then mark each job applied here.</p></div>
-        <div class="tags"><button type="button" class="btn" id="aaGuide" title="Go through the jobs one at a time: open, upload, paste, mark applied">▶ Apply one by one</button>
+      <div class="aa-top">
+        <h3 id="aaTitle">⚡ Auto apply</h3>
+        <div class="tags"><button type="button" class="btn small" id="aaRefresh" title="Reload the jobs and check again the ones that need you (after you pasted a description, added a key or fixed the resume)">↻ Refresh</button>
           <button type="button" class="btn ghost small" id="aaClose" aria-label="Close Auto apply">✕</button></div>
       </div>
-      <div class="aa-setup" id="aaSetup">
-        <div class="row tight">
-          <div class="field small"><label for="aaCount">Jobs</label><select id="aaCount"></select></div>
-          <div class="field"><label>&nbsp;</label>
-            <label class="check"><input type="checkbox" id="aaResume" checked> Tailor the resume too</label></div>
-          <div class="field"><label>&nbsp;</label>
-            <label class="check"><input type="checkbox" id="aaSkipDone" checked> Skip jobs already prepared</label></div>
+      <ol class="aa-steps" id="aaSteps">
+        <li data-step="1"><button type="button"><span class="aa-dot">1</span><span class="aa-step-txt"><b>Prepare</b><small>Letter, resume and a check</small></span></button></li>
+        <li data-step="2"><button type="button"><span class="aa-dot">2</span><span class="aa-step-txt"><b>Review</b><small>See how well each job fits</small></span></button></li>
+        <li data-step="3"><button type="button"><span class="aa-dot">3</span><span class="aa-step-txt"><b>Apply</b><small>Automatically or one by one</small></span></button></li>
+      </ol>
+
+      <!-- step 1: prepare -->
+      <div class="aa-step" id="aaStep1">
+        <div class="aa-flow" aria-hidden="true">
+          <div><span>📄</span>Read the full job</div><i>→</i>
+          <div><span>✉️</span>Write the cover letter</div><i>→</i>
+          <div><span>📝</span>Tailor the resume</div><i>→</i>
+          <div><span>✅</span>Check what it asks for</div>
         </div>
-        <p class="meta" id="aaEngine"></p>
-        <div class="tags actions-row"><button type="button" class="primary" id="aaStart">Start</button>
-          <span class="meta">Keep this page open while it works (AI: about 10–40 seconds a job).</span></div>
+        <div class="aa-setup" id="aaSetup">
+          <p class="aa-lead" id="aaPrepInfo"></p>
+          <div class="aa-choose">
+            <span class="meta">How many?</span>
+            <div class="aa-chips" id="aaCount" role="group" aria-label="How many jobs to prepare"></div>
+            <label class="check"><input type="checkbox" id="aaResume" checked> Tailor the resume too</label>
+            <label class="check"><input type="checkbox" id="aaRedo"> Prepare again jobs already done</label>
+          </div>
+          <div class="aa-cta"><button type="button" class="primary big" id="aaStart">Prepare</button>
+            <span class="meta" id="aaEngine"></span></div>
+        </div>
+        <div class="aa-run" id="aaRun" hidden>
+          <div class="aa-big"><b id="aaDone">0</b><span>of <span id="aaTotal">0</span> prepared</span></div>
+          <div class="aa-progress"><div class="aa-bar" role="progressbar" aria-labelledby="aaNow" aria-valuemin="0" id="aaBar"><span></span></div>
+            <button type="button" class="btn small" id="aaStop">Stop</button></div>
+          <p class="aa-now" id="aaNow" aria-live="polite"></p>
+          <div class="aa-tiles small" id="aaLive"></div>
+          <p class="meta">Keep this page open. With AI, each job takes about 10–40 seconds.</p>
+        </div>
       </div>
-      <div class="aa-run" id="aaRun" hidden>
-        <div class="aa-progress"><div class="aa-bar" role="progressbar" aria-labelledby="aaNow" aria-valuemin="0" id="aaBar"><span></span></div>
-          <button type="button" class="btn small" id="aaStop">Stop</button></div>
-        <p class="aa-now" id="aaNow" aria-live="polite"></p>
-        <div class="aa-counts" id="aaCounts"></div>
-        <div class="aa-alert" id="aaAlert" role="alert" hidden></div>
-        <div class="aa-next" id="aaNext" hidden><button type="button" class="primary" id="aaGuideDone">▶ Start applying</button>
-          <span class="meta">One job at a time: open it, upload the resume, paste the letter and answers, then mark it applied.</span></div>
+
+      <!-- step 2: review -->
+      <div class="aa-step" id="aaStep2" hidden>
+        <div class="aa-tiles" id="aaTiles" role="group" aria-label="Show jobs"></div>
+        <details class="aa-alert" id="aaAlert" hidden><summary></summary><div id="aaAlertBody"></div></details>
         <ol class="aa-list" id="aaList"></ol>
+        <div class="aa-cta end"><button type="button" class="primary big" id="aaToApply">Next: apply →</button></div>
+      </div>
+
+      <!-- step 3: apply -->
+      <div class="aa-step" id="aaStep3" hidden>
+        <div class="aa-split" id="aaSplit"></div>
+        <div class="aa-choices" id="aaChoices">
+          <div class="aa-choice main">
+            <div class="aa-choice-ico">🤖</div>
+            <h4>Apply for me</h4>
+            <p>The browser extension opens each company form, fills it, attaches your tailored resume and submits it after a short countdown.</p>
+            <div class="aa-ext" id="aaExt"></div>
+            <label class="check"><input type="checkbox" id="aaAutoWarn"> Also jobs marked "check first"</label>
+            <button type="button" class="primary big" id="aaAutoGo">Apply to <span id="aaAutoN">0</span> jobs</button>
+            <p class="meta">Only Greenhouse, Lever, Ashby and Workable forms. Never LinkedIn, Indeed or ZipRecruiter. A CAPTCHA or a question it can't answer is left open for you.</p>
+          </div>
+          <div class="aa-choice">
+            <div class="aa-choice-ico">▶</div>
+            <h4>I'll apply myself</h4>
+            <p>One job at a time: open it, upload the resume, paste the letter and answers, then mark it applied.</p>
+            <p class="aa-lead" id="aaGuideInfo"></p>
+            <button type="button" class="btn big" id="aaGuide">Start one by one</button>
+            <p class="meta">For LinkedIn, Indeed, ZipRecruiter and every other site.</p>
+          </div>
+        </div>
+        <div class="aa-run" id="aaAutoRun" hidden>
+          <div class="aa-big"><b id="aaAutoDone">0</b><span>of <span id="aaAutoTotal">0</span> jobs</span></div>
+          <div class="aa-progress"><div class="aa-bar" role="progressbar" aria-labelledby="aaAutoNow" aria-valuemin="0" id="aaAutoBar"><span></span></div>
+            <button type="button" class="btn small" id="aaAutoStop">Stop</button>
+            <button type="button" class="btn small" id="aaAutoBack" hidden>← Back</button></div>
+          <p class="aa-now" id="aaAutoNow" aria-live="polite"></p>
+          <div class="aa-tiles small" id="aaAutoTiles"></div>
+          <ol class="aa-list" id="aaAutoList"></ol>
+        </div>
       </div>
     </section>
-    <form class="panel add-job" id="addJob" autocomplete="off" hidden>
-      <div class="panel-head">
-        <div><h3>Add a job from its description</h3>
-          <p class="meta">Paste the whole job post (from the job page). Tailor reads it, fills in the fields below and checks the fit.</p></div>
-        <span class="engine" id="tailorEngine"></span>
-      </div>
-      <div class="row">
-        <div class="field"><label for="ajText">Job description</label>
-          <textarea id="ajText" rows="8" maxlength="30000" placeholder="Paste the job title, company, location, pay and the full description…"></textarea></div>
-      </div>
-      <div class="row">
-        <div class="field"><label for="ajUrl">Link to the job <span class="req">required</span></label><input id="ajUrl" type="url" placeholder="https://www.indeed.com/viewjob?jk=…"></div>
-        <div class="field small aj-read"><button type="button" class="primary" id="ajRead">✨ Fill in the fields</button></div>
-      </div>
-      <div class="aj-fields" id="ajFields" hidden>
-        <div class="meta spaced" id="ajNote" aria-live="polite"></div>
-        <div class="row">
-          <div class="field"><label for="ajTitle">Job title <span class="req">required</span></label><input id="ajTitle" maxlength="150"></div>
-          <div class="field"><label for="ajCompany">Company</label><input id="ajCompany" maxlength="120"></div>
-          <div class="field"><label for="ajLocation">Location</label><input id="ajLocation" maxlength="120"></div>
-        </div>
-        <div class="row">
-          <div class="field small"><label for="ajWork">Work type</label>
-            <select id="ajWork"><option value="remote">Remote</option><option value="hybrid">Hybrid</option><option value="onsite">Onsite</option></select></div>
-          <div class="field small"><label for="ajMin">Salary from ($/year)</label><input id="ajMin" inputmode="numeric" placeholder="e.g. 120000"></div>
-          <div class="field small"><label for="ajMax">Salary to ($/year)</label><input id="ajMax" inputmode="numeric"></div>
-          <div class="field"><label for="ajSkills">Skills it asks for</label><input id="ajSkills" maxlength="600" placeholder="comma separated"></div>
-        </div>
-        <div class="aj-fit" id="ajFit"></div>
-        <label class="check"><input type="checkbox" id="ajTailor" checked> Tailor the application now (cover letter, what to highlight)</label>
-        <div class="tags actions-row">
-          <button type="submit" class="primary" id="ajAdd">Add to the queue</button>
-          <button type="button" class="btn ghost" id="ajCancel">Cancel</button>
-        </div>
-      </div>
-    </form>
     <div id="queueTabs"></div>
     <form class="queue-filters" id="queueFilters" role="search" autocomplete="off" hidden>
       <div class="qf-search">
@@ -324,6 +336,7 @@
         <button type="button" class="btn ghost small" id="qfClear" hidden>Clear filters</button></div>
     </form>
     <div id="queueList"></div>
+    <nav id="queuePager" class="pager" aria-label="Pages of jobs" hidden></nav>
   </section>
 
   <!-- ============================================================ ▶ apply one by one (guided) -->
@@ -414,7 +427,8 @@
       <div class="panel feature wide ts-ai">
         <h3>Tailored resume</h3>
         <p class="hint">How the AI rewrites your resume for each job. It always starts from the resume saved in the profile and the
-          job's description, keeps your real employers, titles, dates and degrees, and never adds skills you don't have.</p>
+          job's description and keeps your real employers, titles, dates and degrees. It adds skills only with the "Add up to
+          3 missing skills" option below.</p>
         <div class="field"><label for="tsResumeInstructions">Your instructions for every resume <span class="meta" id="tsResumeCount"></span></label>
           <textarea id="tsResumeInstructions" rows="7" maxlength="3000" placeholder="e.g.
 Keep it to one page: at most 4 bullets per job, and only the last 10 years.
@@ -428,8 +442,10 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
       <div class="panel feature wide">
         <label class="check"><input type="checkbox" id="tsResume">
           <span>Tailor the resume too when I click ✨ Tailor <span class="meta">(uses the resume text saved in the profile; gives a PDF and a Word file per job)</span></span></label>
-        <label class="check"><input type="checkbox" id="tsAutoTailor">
-          <span>When I add a job, tailor it right away (the "Tailor the application now" box starts ticked)</span></label>
+        <label class="check"><input type="checkbox" id="tsAddSkills">
+          <span>Add up to 3 missing skills to the tailored resume <span class="meta">(when a job asks for 1–3 skills your resume
+          doesn't show, they're added to its skills and listed so you can study them; a job missing 4 or more gets a
+          "Skill gap" alert instead)</span></span></label>
       </div>
     </div>
     <div class="ts-save"><button type="button" class="primary" id="tsSave">Save Tailor settings</button>

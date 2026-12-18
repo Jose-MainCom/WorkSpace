@@ -382,9 +382,15 @@ test('Tailor the resume: rules and Claude, file downloads, auto bid', async () =
   assert.equal(r.status, 201, r.body);
   let m = r.json.match;
   assert.equal(m.resume.engine, 'rules');
-  assert.match(m.resume.doc.skills[0].group, /Skills for this role/);
-  assert.ok(m.resume.doc.skills[0].items.includes('Azure'), m.resume.doc.skills[0].items.join());
-  assert.ok(m.resume.doc.extra.some((x) => x.heading === 'Experience'));
+  // laid out like an engineer's resume: skills grouped, each job read from the resume, education
+  const groups = Object.fromEntries(m.resume.doc.skills.map((g) => [g.group, g.items]));
+  assert.equal(m.resume.doc.skills[0].group, 'Languages');
+  assert.equal(groups['Cloud & DevOps']?.[0], 'Azure', JSON.stringify(groups));
+  assert.ok(groups.Backend.includes('.NET'), JSON.stringify(groups));
+  assert.deepEqual(m.resume.doc.experience.map((e) => [e.title, e.company, e.dates]), [['Senior Software Engineer', 'Birch Payments', '2021 – Present']]);
+  assert.equal(m.resume.doc.experience[0].bullets.length, 2);
+  assert.deepEqual(m.resume.doc.education, [{ degree: 'B.S. Computer Science', school: 'Texas State University', dates: '2018', details: '' }]);
+  assert.ok(!m.resume.doc.extra.some((x) => x.heading === 'Experience'), 'not kept as raw text');
   assert.match(m.resume.text, /^ALICE EXAMPLE/);
 
   // without the resume
@@ -401,7 +407,12 @@ test('Tailor the resume: rules and Claude, file downloads, auto bid', async () =
   assert.equal(m.resume.engine, 'ai');
   assert.equal(m.resume.doc.name, 'Alice Example', 'the name comes from the profile');
   assert.equal(m.resume.doc.experience.length, 2);
-  assert.deepEqual(m.resume.changes, ['Put Azure and ASP.NET Core first', 'Led with the Azure migration bullet']);
+  // the job asks for 1 skill the resume doesn't show (SQL Server): added to the resume's skills, said in the changes
+  assert.deepEqual(m.resume.changes.slice(0, 2), ['Put Azure and ASP.NET Core first', 'Led with the Azure migration bullet']);
+  assert.deepEqual(m.resume.added, ['SQL Server']);
+  assert.ok(m.resume.doc.skills.some((g) => /database/i.test(g.group) && g.items.includes('SQL Server')), JSON.stringify(m.resume.doc.skills));
+  assert.match(m.resume.changes[2], /Added SQL Server to the skills/);
+  assert.match(m.resume.text, /SQL Server/);
   const resumeCall = claudeCalls().slice(-2).map((c) => JSON.parse(c.body)).find((b) => b.output_config.format.schema.properties.experience);
   assert.match(resumeCall.system, /Never add employers/);
   assert.match(resumeCall.messages[0].content, /Birch Payments/, 'the resume text is sent');
@@ -724,6 +735,16 @@ test('⚡ Autofill extension: finds the queued job for an application page (API 
   r = await look('https://careers.acme.example/apply/xyz');
   assert.deepEqual([r.json.match.id, r.json.guess], [lv.id, true]);
 
+  // the same posting queued for two candidates: a 🤖 run asks for its own copy by id; otherwise the one still to apply to
+  const r1 = await alice.post('/api/profiles', { ...PROFILE, label: 'Autofill 2', skills: 'react, node' });
+  const twin = (await alice.post(`/api/profiles/${r1.json.profile.id}/jobs`, { title: 'Platform Engineer', url: 'https://boards.greenhouse.io/acme/jobs/4411223', company: 'Acme', workType: 'remote', description: INDEED })).json.match;
+  const ghUrl = encodeURIComponent('https://boards.greenhouse.io/acme/jobs/4411223');
+  assert.equal((await alice.get(`/api/me/autofill?url=${ghUrl}&match=${twin.id}`, bearer)).json.match.id, twin.id);
+  assert.equal((await alice.get(`/api/me/autofill?url=${ghUrl}&match=${gh.id}`, bearer)).json.match.id, gh.id);
+  await alice.patch(`/api/matches/${gh.id}`, { status: 'applied' });
+  assert.equal((await alice.get(`/api/me/autofill?url=${ghUrl}`, bearer)).json.match.id, twin.id, 'not the copy already applied');
+  await alice.patch(`/api/matches/${gh.id}`, { status: 'saved' });
+
   // marking applied with the token works; other users' jobs are never found
   assert.equal((await alice.patch(`/api/matches/${gh.id}`, { status: 'applied' }, bearer)).json.match.status, 'applied');
   assert.equal((await bob.get(`/api/me/autofill?url=${encodeURIComponent('https://boards.greenhouse.io/acme/jobs/4411223')}`)).status, 404);
@@ -777,4 +798,83 @@ test('⚡ Autofill extension: remembers the answers the person typed and sends t
   // other users' jobs: not found
   assert.equal((await bob.post('/api/me/autofill/learn', { matchId: one.id, answers: [{ label: 'x y', value: 'z' }] })).status, 404);
   assert.equal((await learn(one.id, 'nope')).status, 400);
+});
+
+test('Full descriptions for LinkedIn / Indeed jobs: same job on the company board, or Google for Jobs with a key', async () => {
+  const r0 = await bob.post('/api/profiles', { ...PROFILE, label: 'Descriptions', skills: 'react, node' });
+  assert.equal(r0.status, 201, r0.body);
+  const pid = r0.json.profile.id;
+  await bob.put('/api/me/tailor', { mode: 'rules' });
+  const add = async (title, url, company, more = {}) => (await bob.post(`/api/profiles/${pid}/jobs`, { title, url, company, workType: 'remote', description: '', ...more })).json.match;
+  const load = async (m) => (await bob.post(`/api/matches/${m.id}/description`, {})).json;
+
+  // 1. free: the same title on the company's own board ("Sr." = Senior, "- Remote" and "Inc." don't count)
+  const li = await add('Sr. Frontend Engineer (React) - Remote', 'https://www.linkedin.com/jobs/view/4555001', 'Acme Cloud, Inc.');
+  let r = await load(li);
+  assert.equal(r.from, 'company', r.why);
+  assert.match(r.description, /base pay range/);
+  assert.equal(r.match.job.companyUrl, 'https://job-boards.greenhouse.io/acmecloud/jobs/9001');
+  // a different job at the same company isn't taken for it
+  const other = await add('Backend Engineer', 'https://www.linkedin.com/jobs/view/4555002', 'Acme Cloud');
+  r = await load(other);
+  assert.equal(r.from, '');
+  assert.match(r.why, /LinkedIn doesn't allow.*Add a JSearch or SerpApi key/s, 'no key: says how to get descriptions');
+  // the autofill extension finds the LinkedIn job on the company's form
+  const token = (await bob.post('/api/me/token', {})).json.token;
+  const look = await bob.get(`/api/me/autofill?url=${encodeURIComponent('https://job-boards.greenhouse.io/acmecloud/jobs/9001/apply')}`, { headers: { Authorization: `Bearer ${token}` }, cookies: false });
+  assert.equal(look.json.match.id, li.id);
+
+  // 2. Google for Jobs with the customer's own JSearch key: "title company" search, same company and title only
+  assert.equal((await bob.put('/api/me/keys', { jsearch: { key: 'bob-jsearch-key-0123456789' } })).status, 200);
+  const before = mockCalls.filter((c) => c.host === 'jsearch.p.rapidapi.com').length;
+  const indeed = await add('Platform Engineer', 'https://www.indeed.com/viewjob?jk=of2', 'Orbit Freight', { location: 'Denver, CO' });
+  r = (await bob.post(`/api/matches/${indeed.id}/prepare`, {})).json;
+  assert.match(r.match.description, /Orbit Freight is hiring a Platform Engineer/);
+  assert.equal(r.match.descFrom, 'Google for Jobs (JSearch)');
+  assert.equal(r.match.job.companyUrl, 'https://boards.greenhouse.io/orbitfreight/jobs/6600123', 'the company\'s own link');
+  assert.equal(r.tailored, true);
+  assert.ok(r.check.warnings.some((w) => w.kind === 'sponsorship'), 'requirements checked from the found description');
+  const searches = mockCalls.filter((c) => c.host === 'jsearch.p.rapidapi.com').slice(before);
+  assert.equal(searches.length, 1, 'one request');
+  assert.equal(new URL(searches[0].url).searchParams.get('query'), 'Platform Engineer Orbit Freight');
+
+  // a job found through JSearch is read by its id
+  const js = await add('React Developer', 'https://www.linkedin.com/jobs/view/4001', 'Lumen Retail');
+  (await import('../src/store.js')).getDb().matches.update(js.id, { job: { ...js.job, source: 'jsearch', id: 'jsearch:js1' } });
+  r = await load(js);
+  assert.equal(r.from, 'google');
+  assert.match(r.description, /Lumen Retail is hiring/);
+
+  // nothing found: remembered, not looked up (paid) again for a week
+  const gone = await add('Quantum Gardener', 'https://www.ziprecruiter.com/c/Orbit-Freight/Job/QG?jid=9', 'Orbit Freight');
+  r = await load(gone);
+  assert.match(r.why, /isn't on the company's own job board or on Google for Jobs/);
+  const n = mockCalls.filter((c) => c.host === 'jsearch.p.rapidapi.com').length;
+  r = await load(gone);
+  assert.match(r.why, /looked up \d{4}-\d\d-\d\d/);
+  assert.equal(mockCalls.filter((c) => c.host === 'jsearch.p.rapidapi.com').length, n, 'no second paid lookup');
+});
+
+test('Missing skills: 1-3 added to the tailored resume (the person\'s setting), 4 or more = a skill-gap alert', async () => {
+  const { applyCheck } = await import('../src/apply-check.js');
+  const profile = { resumeText: 'x', yearsExperience: 5 };
+  const desc = 'x'.repeat(400);
+  const gap = applyCheck(profile, { description: desc, job: { missingSkills: ['Go', 'Rust'] }, tailored: { missingSkills: ['Kafka', 'go', 'Terraform'] } });
+  assert.equal(gap.level, 'blocked');
+  assert.match(gap.blockers[0].text, /Skill gap: the job asks for 4 skills your resume doesn't show \(Kafka, go, Terraform, Rust\)/);
+  const added = applyCheck(profile, { description: desc, job: { missingSkills: ['Kafka', 'Go'] }, resume: { added: ['Kafka', 'Go'] } });
+  assert.equal(added.level, 'review');
+  assert.match(added.warnings.find((w) => w.kind === 'skills').text, /Added to your tailored resume: Kafka, Go/);
+
+  // turned off in Settings → Tailor: nothing added
+  const r0 = await alice.post('/api/profiles', { ...PROFILE, label: 'No added skills', skills: 'react, node', knownSkills: 'C#, .NET, ASP.NET Core, Azure', resumeText: RESUME });
+  await alice.put('/api/me/keys', { anthropic: { key: '' } });
+  await alice.put('/api/me/tailor', { mode: 'rules', resume: true, addMissingSkills: true });
+  const on = (await alice.post(`/api/profiles/${r0.json.profile.id}/jobs`, { title: 'Senior .NET Developer', company: 'Cobalt Freight', url: 'https://www.indeed.com/viewjob?jk=res8', description: INDEED, tailor: true })).json.match;
+  assert.deepEqual(on.resume.added, ['SQL Server'], `added with the setting on (missing: ${on.job.missingSkills})`);
+  await alice.put('/api/me/tailor', { mode: 'rules', resume: true, addMissingSkills: false });
+  assert.equal((await alice.get('/api/me/tailor')).json.settings.addMissingSkills, false);
+  const m = (await alice.post(`/api/profiles/${r0.json.profile.id}/jobs`, { title: 'Senior .NET Developer', company: 'Cobalt Rail', url: 'https://www.indeed.com/viewjob?jk=res9', description: INDEED, tailor: true })).json.match;
+  assert.ok(m.resume && !m.resume.added, 'nothing added');
+  await alice.put('/api/me/tailor', { addMissingSkills: true });
 });

@@ -1,8 +1,19 @@
 // Job Collector Autofill: talks to the person's Job Collector server with their API token (Settings → Gmail & account
 // → API token). Only the service worker makes requests; pages never see the token.
+//
+// 🤖 Automatic applying: the Job Collector page (through bridge.js) hands over prepared jobs. One at a time, their
+// company application form opens in a background tab; content.js fills it, attaches the resume and clicks Submit after
+// a countdown, then reports back. Forms with a CAPTCHA or a question it can't answer are left open for the person.
+// Never on LinkedIn, Indeed, ZipRecruiter, Glassdoor or Dice; only Greenhouse, Lever, Ashby and Workable forms
+// (fill.js applyFormUrl); at most `dailyLimit` applications a day.
 
-const DEFAULTS = { server: '', token: '', autoFill: true, markApplied: true, learn: true };
+importScripts('fill.js'); // JCFill.applyFormUrl
+
+const DEFAULTS = { server: '', token: '', autoFill: true, markApplied: true, learn: true, dailyLimit: 25, countdown: 10 };
 const cfg = () => chrome.storage.sync.get(DEFAULTS);
+const PAUSE_MS = 6000; // between two applications
+const WATCHDOG = 'jc-run-watchdog';
+const JOB_MINUTES = 4; // a form that hasn't finished by then is left for the person
 
 function base64(buf) {
   const bytes = new Uint8Array(buf);
@@ -34,15 +45,183 @@ async function call(path, { method = 'GET', body, raw = false } = {}) {
   return data;
 }
 
-chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+// ---------------------------------------------------------------- the bridge to the Job Collector page
+/** Match pattern for an origin: ports aren't part of Chrome match patterns (a host's pattern covers all its ports). */
+const originPattern = (origin) => { const u = new URL(origin); return `${u.protocol}//${u.hostname}/*`; };
+
+// one at a time (saving the Options both changes the address and asks for it)
+let bridgeChain = Promise.resolve();
+function registerBridge() {
+  bridgeChain = bridgeChain.catch(() => {}).then(async () => {
+    const { server } = await cfg();
+    await chrome.scripting.unregisterContentScripts({ ids: ['jc-bridge'] }).catch(() => {});
+    if (!server || !(await chrome.permissions.contains({ origins: [originPattern(server)] }))) return;
+    await chrome.scripting.registerContentScripts([{ id: 'jc-bridge', matches: [originPattern(server)], js: ['bridge.js'], runAt: 'document_start', persistAcrossSessions: true }]);
+  });
+  return bridgeChain;
+}
+chrome.runtime.onInstalled.addListener(() => { registerBridge().catch(() => {}); });
+chrome.storage.onChanged.addListener((ch, area) => { if (area === 'sync' && ch.server) registerBridge().catch(() => {}); });
+
+const ports = new Set();
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== 'jc-bridge') return;
+  // only the Job Collector page set in Options (bridge.js is registered for its host; the port must match too)
+  const allowed = cfg().then(({ server }) => {
+    let origin = port.sender?.origin;
+    try { origin ||= new URL(port.sender.url).origin; } catch { /* no url */ }
+    return Boolean(server) && origin === server;
+  });
+  ports.add(port);
+  port.onDisconnect.addListener(() => ports.delete(port));
+  port.onMessage.addListener(async (m) => {
+    const answer = (ok, data, error) => { try { port.postMessage({ reply: m.id, ok, data, error }); } catch { /* page gone */ } };
+    if (!(await allowed)) { ports.delete(port); return answer(false, null, 'This page is not the Job Collector address set in the extension\'s Options.'); }
+    try {
+      if (m.cmd === 'ping') {
+        const c = await cfg();
+        return answer(true, { version: chrome.runtime.getManifest().version, ready: Boolean(c.server && c.token), run: await view(), limit: c.dailyLimit, today: await appliedToday() });
+      }
+      if (m.cmd === 'start') return answer(true, await startRun(m.data?.jobs));
+      if (m.cmd === 'stop') return answer(true, await stopRun());
+      return answer(false, null, 'Unknown command.');
+    } catch (e) { return answer(false, null, e.message); }
+  });
+});
+
+// ---------------------------------------------------------------- 🤖 the run
+const getRun = async () => (await chrome.storage.session.get('run')).run || null;
+const setRun = (run) => chrome.storage.session.set({ run });
+const day = () => new Date().toISOString().slice(0, 10);
+async function appliedToday() {
+  const { applied } = await chrome.storage.local.get('applied');
+  return applied?.day === day() ? applied.count : 0;
+}
+async function countApplied() {
+  await chrome.storage.local.set({ applied: { day: day(), count: (await appliedToday()) + 1 } });
+}
+
+async function view(run) {
+  run ??= await getRun();
+  if (!run) return null;
+  const c = await cfg();
+  const cur = run.jobs.find((j) => j.id === run.current);
+  return {
+    active: run.active, total: run.jobs.length, done: run.results.length, skipped: run.skipped, limitHit: Boolean(run.limitHit),
+    current: cur ? { id: cur.id, title: cur.title, company: cur.company } : null,
+    results: run.results, today: await appliedToday(), limit: c.dailyLimit,
+  };
+}
+async function broadcast(run) {
+  const v = await view(run);
+  for (const p of ports) { try { p.postMessage({ event: 'run', run: v }); } catch { ports.delete(p); } }
+}
+
+async function startRun(jobs) {
+  const c = await cfg();
+  if (!c.server || !c.token) throw new Error('Set up the extension first: its Options need your Job Collector address and API token.');
+  if ((await getRun())?.active) throw new Error('Already applying: wait for it to finish, or stop it first.');
+  const left = Math.max(0, Number(c.dailyLimit) - (await appliedToday()));
+  if (!left) throw new Error(`Today's limit is reached (${c.dailyLimit} applications). You can change it in the extension's Options.`);
+  const all = (Array.isArray(jobs) ? jobs : []).filter((j) => j && typeof j.id === 'string' && typeof j.url === 'string').slice(0, 200);
+  const list = all.map((j) => ({ id: j.id, title: String(j.title || '').slice(0, 150), company: String(j.company || '').slice(0, 120), url: JCFill.applyFormUrl(j.url) }))
+    .filter((j) => j.url).slice(0, left);
+  if (!list.length) throw new Error('None of these jobs has a company application form the extension can submit (Greenhouse, Lever, Ashby, Workable).');
+  const run = { active: true, jobs: list, results: [], i: -1, current: null, tabId: null, skipped: all.length - list.length,
+    countdown: Math.min(Math.max(Number(c.countdown) || 10, 5), 60), startedAt: Date.now() };
+  await setRun(run);
+  next();
+  return view(run);
+}
+
+async function stopRun() {
+  const run = await getRun();
+  if (!run?.active) return view(run);
+  run.active = false;
+  if (run.current && !run.results.some((r) => r.id === run.current)) {
+    const j = run.jobs.find((x) => x.id === run.current);
+    run.results.push({ id: j.id, title: j.title, company: j.company, status: 'needs', reason: 'Stopped: its tab is still open, finish it yourself.' });
+  }
+  run.current = null;
+  run.tabId = null;
+  await setRun(run);
+  await chrome.alarms.clear(WATCHDOG);
+  await broadcast(run);
+  return view(run);
+}
+
+async function next() {
+  const run = await getRun();
+  if (!run?.active) return;
+  const c = await cfg();
+  run.i += 1;
+  if (run.i >= run.jobs.length || (await appliedToday()) >= Number(c.dailyLimit)) {
+    run.active = false;
+    run.current = null;
+    run.tabId = null;
+    run.limitHit = run.i < run.jobs.length;
+    await setRun(run);
+    await chrome.alarms.clear(WATCHDOG);
+    await broadcast(run);
+    return;
+  }
+  const job = run.jobs[run.i];
+  const tab = await chrome.tabs.create({ url: job.url, active: false });
+  run.current = job.id;
+  run.tabId = tab.id;
+  await setRun(run);
+  await chrome.alarms.create(WATCHDOG, { delayInMinutes: JOB_MINUTES });
+  await broadcast(run);
+}
+
+/** A job's outcome (content.js, the watchdog or a closed tab): applied | needs | error. Each job counts once. */
+async function finishJob(id, status, reason = '', tabId = null) {
+  const run = await getRun();
+  const job = run?.jobs.find((j) => j.id === id);
+  if (!job || run.results.some((r) => r.id === id)) return;
+  run.results.push({ id, title: job.title, company: job.company, status, reason: String(reason).slice(0, 300) });
+  if (status === 'applied') {
+    await countApplied();
+    await call(`/api/matches/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status: 'applied' } }).catch(() => {});
+    if (tabId != null) chrome.tabs.remove(tabId).catch(() => {});
+  }
+  const wasCurrent = run.current === id;
+  if (wasCurrent) { run.current = null; run.tabId = null; }
+  await setRun(run);
+  await broadcast(run);
+  if (wasCurrent && run.active) {
+    await chrome.alarms.clear(WATCHDOG);
+    setTimeout(next, PAUSE_MS);
+  }
+}
+
+chrome.alarms.onAlarm.addListener(async (a) => {
+  if (a.name !== WATCHDOG) return;
+  const run = await getRun();
+  if (run?.active && run.current) await finishJob(run.current, 'needs', `The form didn't finish within ${JOB_MINUTES} minutes: its tab is still open.`);
+});
+chrome.tabs.onRemoved.addListener(async (tabId) => {
+  const run = await getRun();
+  if (run?.active && run.current && run.tabId === tabId) await finishJob(run.current, 'needs', 'Its tab was closed before it finished.');
+});
+
+// ---------------------------------------------------------------- messages from content.js, the popup and Options
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   (async () => {
     switch (msg?.type) {
-      case 'config': { const c = await cfg(); return { ready: Boolean(c.server && c.token), autoFill: c.autoFill, markApplied: c.markApplied, learn: c.learn }; }
+      case 'config': {
+        const c = await cfg();
+        const run = await getRun();
+        const auto = run?.active && run.current && sender.tab?.id === run.tabId ? { matchId: run.current, countdown: run.countdown } : null;
+        return { ready: Boolean(c.server && c.token), autoFill: c.autoFill, markApplied: c.markApplied, learn: c.learn, auto };
+      }
       case 'test': return call('/api/me');
-      case 'lookup': return call(`/api/me/autofill?url=${encodeURIComponent(msg.url)}`);
+      case 'bridge': await registerBridge(); return { ok: true };
+      case 'lookup': return call(`/api/me/autofill?url=${encodeURIComponent(msg.url)}${msg.match ? `&match=${encodeURIComponent(msg.match)}` : ''}`);
       case 'resume': return call(`/api/matches/${encodeURIComponent(msg.id)}/resume.pdf`, { raw: true });
       case 'learn': return call('/api/me/autofill/learn', { method: 'POST', body: { matchId: msg.id, answers: msg.answers } });
       case 'applied': return call(`/api/matches/${encodeURIComponent(msg.id)}`, { method: 'PATCH', body: { status: 'applied' } });
+      case 'auto-result': await finishJob(msg.id, ['applied', 'needs', 'error'].includes(msg.status) ? msg.status : 'error', msg.reason, sender.tab?.id); return { ok: true };
       default: throw new Error('Unknown request.');
     }
   })().then((data) => reply({ ok: true, data }), (e) => reply({ ok: false, error: e.message, status: e.status }));

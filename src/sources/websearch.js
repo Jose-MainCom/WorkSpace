@@ -25,6 +25,7 @@
 import { getJson, sleep } from './http.js';
 import { detectWorkType, parseSalary, relativeDate, decodeEntities } from '../normalize.js';
 import { KEYS, apiKey, isOwnKey, usage } from './keys.js';
+import { excludeWordsQuery } from '../blocked-sites.js';
 
 // Site groups: one query each (per page). WEB_SEARCH_SITES picks which, e.g. "linkedin,indeed".
 export const SITE_GROUPS = {
@@ -293,7 +294,7 @@ export const websearch = {
         let res;
         queries++;
         try {
-          res = await api.search(q, { country, page, recency, key, http });
+          res = await api.search(group === 'linkedin' ? q + excludeWordsQuery() : q, { country, page, recency, key, http });
         } catch (e) {
           errors.push(`${group}: ${e.message}`);
           return;

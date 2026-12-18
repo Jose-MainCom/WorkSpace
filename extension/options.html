@@ -6,6 +6,7 @@
 <style>
   body { font: 14px/1.5 system-ui, sans-serif; color: #0f172a; max-width: 620px; margin: 32px auto; padding: 0 16px; }
   h1 { font-size: 20px; } label { display: block; font-weight: 600; margin: 14px 0 4px; }
+  input[type=number] { width: 90px; padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 6px; font: inherit; }
   input[type=text], input[type=password] { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font: inherit; }
   .check { font-weight: 400; display: flex; gap: 8px; align-items: flex-start; } .check input { margin-top: 4px; }
   .hint { color: #64748b; font-size: 13px; margin: 2px 0; }
@@ -17,8 +18,8 @@
 <body>
   <h1>⚡ Job Collector Autofill</h1>
   <p class="hint">Fills job application forms (Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Recruitee, Workday…) from your
-    Job Collector profile and attaches the resume tailored for that job. <b>You check the form and click Submit yourself.</b>
-    It never runs on LinkedIn, Indeed, ZipRecruiter or Glassdoor (their terms forbid automated tools).</p>
+    Job Collector profile and attaches the resume tailored for that job. Opened by yourself, you check the form and click Submit; in a 🤖 run started from Job Collector, it submits for you.
+    It never runs on LinkedIn, Indeed, ZipRecruiter, Glassdoor or Dice (their terms forbid automated tools).</p>
   <form id="f">
     <label for="server">Job Collector address</label>
     <input type="text" id="server" placeholder="http://localhost:3000 or https://your-app.vercel.app" spellcheck="false">
@@ -32,6 +33,16 @@
     <label class="check"><input type="checkbox" id="learn"> <span>Remember the answers I type myself and fill them in next time
       <span class="hint">(kept on the candidate's profile in Job Collector, where you can edit or delete them; never personal
       questions, passwords, ID or bank numbers)</span></span></label>
+    <h2 style="font-size:16px;margin-top:22px">🤖 Applying automatically</h2>
+    <p class="hint">Started from Job Collector (Review &amp; apply → Auto apply → 🤖 Start applying). One job at a time, the
+      company's application form opens in a background tab, is filled, gets the tailored resume and is submitted after a
+      countdown you can stop. Only Greenhouse, Lever, Ashby and Workable forms. A form with a CAPTCHA, a question it can't
+      answer or an error is left open for you. Never on LinkedIn, Indeed, ZipRecruiter, Glassdoor or Dice. Applications go
+      out under your name: check the profile and the tailored resumes first.</p>
+    <label for="dailyLimit">At most this many applications a day</label>
+    <input type="number" id="dailyLimit" min="1" max="200" step="1">
+    <label for="countdown">Seconds to stop it before each Submit</label>
+    <input type="number" id="countdown" min="5" max="60" step="1">
     <button type="submit">Save</button> <button type="button" class="sec" id="test">Test connection</button>
   </form>
   <p id="msg" role="status"></p>

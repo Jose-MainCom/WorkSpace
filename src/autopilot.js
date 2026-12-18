@@ -11,6 +11,7 @@ import { getDb } from './store.js';
 import { searchOptions, applicationPacket } from './profiles.js';
 import { withUserKeys } from './user-keys.js';
 import { tailorPendingMatches, cleanDescription } from './tailor.js';
+import { isBlockedJob } from './blocked-sites.js';
 
 export const MATCH_STATUSES = ['new', 'saved', 'applied', 'interview', 'offer', 'rejected', 'skipped'];
 const KEEP_PER_PROFILE = 1000;
@@ -91,6 +92,7 @@ export function queueJobs(profile, jobs, { runAt = new Date().toISOString(), rea
   for (const j of jobs) {
     const keys = [normalizeUrl(j.url), titleKey(j)];
     if (keys.some((k) => known.has(k))) continue;
+    if (isBlockedJob(j)) continue; // Jobgether (Gmail alerts don't go through filterJobs)
     keys.forEach((k) => known.add(k)); // the same job twice in one batch counts once
     fresh.push(j);
   }

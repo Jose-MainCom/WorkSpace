@@ -10,7 +10,7 @@
 //   POST   /api/profiles                            -> create
 //   GET|PUT|DELETE /api/profiles/:id
 //   POST   /api/profiles/:id/run                    -> run its search now
-//   GET    /api/profiles/:id/matches?status=new     -> its apply queue (+ q, platform, work, minFit, salary, since, sort:
+//   GET    /api/profiles/:id/matches?status=new     -> its apply queue (+ page, perPage -> page, pages; q, platform, work, minFit, salary, since, sort:
 //                                                      see queue-filter.js; facets = what the filter menus offer)
 //   GET    /api/profiles/:id/matches.csv?status=new -> the same as a CSV download (status may be a list; none = all)
 //   PATCH  /api/matches/:id   {status?, note?, coverLetter?}  -> applied / skipped / interview …; edit the letter
@@ -28,7 +28,8 @@
 //                                  description, tailor?}  -> add the job to the apply queue (tailor = tailor it now)
 //   POST   /api/matches/:id/prepare {resume?, again?, description?}   -> ⚡ Auto apply for one job: description, letter (+ resume) and the
 //                                                      "before you apply" check (apply-check.js). Never submits.
-//   POST   /api/matches/:id/description              -> the job's full description (stored, or from its company board's API)
+//   POST   /api/matches/:id/description              -> the job's full description: stored, its board's API, the company's
+//                                                      own board (by title), or Google for Jobs (JSearch / SerpApi key)
 //   POST   /api/matches/:id/tailor {description?, resume?}  -> tailor the application for this job (+ the resume)
 //   GET    /api/matches/:id/resume.pdf|.docx|.txt   -> its tailored resume as a file
 //   GET    /api/admin/users?status=pending          -> admin only
@@ -68,6 +69,7 @@ import { filterMatches, sortMatches, facets, hasFilters } from './queue-filter.j
 import { parseJob, tailorMatch, saveTailored, tailorView, saveTailorSettings, testTailor, listModels, loadDescription, cleanDescription, jobFromFields, MAX_DESCRIPTION } from './tailor.js';
 import { resumePdf, resumeDocx } from './resume-doc.js';
 import { platformOf, normalizeUrl } from './normalize.js';
+import { hiddenMatch } from './blocked-sites.js';
 
 export async function readJson(req, max = 64_000) {
   const body = await new Promise((resolve, reject) => {
@@ -91,7 +93,7 @@ const json = (res, status, body, headers = {}) => {
 function profileView(p, { withStats = true } = {}) {
   if (!withStats) return p;
   const counts = {};
-  for (const m of getDb().matches.filter((x) => x.profileId === p.id)) counts[m.status] = (counts[m.status] || 0) + 1;
+  for (const m of getDb().matches.filter((x) => x.profileId === p.id && !hiddenMatch(x))) counts[m.status] = (counts[m.status] || 0) + 1;
   return { ...p, counts };
 }
 
@@ -195,7 +197,7 @@ export async function handleApi(req, res, url, ctx) {
     // the autofill browser extension (extension/): the queued job for the application page it is on, and what to fill
     if (pathname === '/api/me/autofill' && m === 'GET') {
       if (ctx.rateLimited(`autofill:${user.id}`, 60)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
-      const found = findMatchForUrl(user, url.searchParams.get('url') || '');
+      const found = findMatchForUrl(user, url.searchParams.get('url') || '', url.searchParams.get('match') || '');
       if (!found) return json(res, 404, { error: 'This page isn\'t a job in your Job Collector queue. Open the job from Review & apply (Open job, or ▶ Apply one by one) first.' }), true;
       return json(res, 200, autofillData(getDb().profiles.get(found.match.profileId), found.match, found.guess)), true;
     }
@@ -282,10 +284,14 @@ export async function handleApi(req, res, url, ctx) {
         const status = url.searchParams.get('status');
         const limit = Math.min(Number(url.searchParams.get('limit')) || (csv ? 5000 : 200), csv ? 5000 : 1000);
         const params = Object.fromEntries(url.searchParams);
-        const stage = matches.filter((x) => x.profileId === p.id && (!status || status.split(',').includes(x.status)));
+        const stage = matches.filter((x) => x.profileId === p.id && (!status || status.split(',').includes(x.status)) && !hiddenMatch(x));
         // Filters and sort (default: newest run first; within a run, the search's best-first order).
         const filtered = sortMatches(filterMatches(stage, params), params.sort);
-        const list = filtered.slice(0, limit);
+        // pages (Review & apply): ?page=2&perPage=20; without page, the first `limit` jobs
+        const perPage = Math.min(Math.max(Number(url.searchParams.get('perPage')) || 20, 5), 100);
+        const pages = Math.max(1, Math.ceil(filtered.length / perPage));
+        const page = !csv && url.searchParams.has('page') ? Math.min(Math.max(Math.floor(Number(url.searchParams.get('page'))) || 1, 1), pages) : 0;
+        const list = page ? filtered.slice((page - 1) * perPage, page * perPage) : filtered.slice(0, limit);
         if (csv) {
           const slug = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
           const name = ['jobs', slug(p.label) || 'profile', status ? slug(status) : 'all', ...(hasFilters(params) ? ['filtered'] : []), new Date().toISOString().slice(0, 10)].join('-');
@@ -298,6 +304,7 @@ export async function handleApi(req, res, url, ctx) {
         }
         return json(res, 200, {
           profile: { id: p.id, label: p.label }, count: list.length, matched: filtered.length, total: stage.length,
+          ...(page && { page, pages, perPage }),
           facets: facets(stage), matches: list,
         }), true;
       }
@@ -337,7 +344,15 @@ export async function handleApi(req, res, url, ctx) {
       const body = await readJson(req, MAX_DESCRIPTION * 4 + 4000);
       const pasted = typeof body.description === 'string' ? body.description : '';
       const resume = body.resume !== false && Boolean(String(p.resumeText || '').trim());
-      const need = !item.tailored || (resume && !item.resume) || body.again === true || Boolean(pasted.trim());
+      // only a snippet so far: look for the full description first (company board, Google for Jobs); a job tailored
+      // from its snippet earlier is tailored again when it turns up
+      let foundNow = false;
+      if (!pasted.trim() && String(item.description || '').length < 300) {
+        const d = await loadDescription(item, { user, profile: p });
+        foundNow = !d.why && d.from !== 'stored';
+        item = matches.update(item.id, { descWhy: d.why || null });
+      }
+      const need = !item.tailored || (resume && !item.resume) || body.again === true || Boolean(pasted.trim()) || foundNow;
       let note = '';
       let tailored = false;
       if (need) {
@@ -350,8 +365,9 @@ export async function handleApi(req, res, url, ctx) {
         } catch (e) {
           if (!(e instanceof UserError)) throw e;
           // no description: the check says so (paste it); any other reason is kept on the job
-          const why = /description/i.test(e.message) ? null : e.message;
-          item = matches.update(item.id, { tailorError: why });
+          const noDesc = /description/i.test(e.message);
+          item = matches.update(item.id, { tailorError: noDesc ? null : e.message, descWhy: noDesc ? e.message : null });
+          const why = noDesc ? null : e.message;
           note = why || '';
         }
       }
@@ -360,14 +376,15 @@ export async function handleApi(req, res, url, ctx) {
       return json(res, 200, { match: item, check, tailored, note }), true;
     }
 
-    // the job's full description: stored, or read from its company board's API (never from LinkedIn/Indeed/…)
+    // the job's full description: stored, its company board's API, the same posting on the company's own board, or
+    // Google for Jobs with a JSearch / SerpApi key (never read from LinkedIn/Indeed/…); what is found is saved
     if (seg[1] === 'matches' && seg[2] && seg[3] === 'description' && m === 'POST') {
       const item = matches.get(seg[2]);
-      if (!item || !canAccess(user, profiles.get(item.profileId))) return json(res, 404, { error: 'No such match.' }), true;
+      const p = item && profiles.get(item.profileId);
+      if (!item || !canAccess(user, p)) return json(res, 404, { error: 'No such match.' }), true;
       if (ctx.rateLimited(`desc:${user.id}`, 30)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
-      const r = await loadDescription(item);
-      if (r.from === 'board') matches.update(item.id, { description: r.description });
-      return json(res, 200, r), true;
+      const r = await loadDescription(item, { user, profile: p });
+      return json(res, 200, { ...r, match: matches.get(item.id) }), true;
     }
     if (seg[1] === 'matches' && seg[2] && seg[3] === 'tailor' && m === 'POST') {
       const item = matches.get(seg[2]);

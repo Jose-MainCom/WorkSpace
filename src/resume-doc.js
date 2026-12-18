@@ -8,33 +8,39 @@
 
 const BULLET = /^[•·▪◦*\-–]\s+/;
 
-/** The resume as blocks of lines, shared by the three renderers. */
+/**
+ * The resume as blocks, shared by the three renderers, in the usual order of a software engineer's resume:
+ * Summary, Technical Skills, Experience, Projects, Education, then the other sections (Certifications, …).
+ * Entry: { title, org, place, dates, label, text, bullets }.
+ */
 function blocks(doc) {
   const out = [];
   if (doc.summary) out.push({ heading: 'Summary', entries: [{ text: doc.summary }] });
   const skills = (doc.skills || []).filter((g) => g.items?.length);
   if (skills.length) {
-    out.push({ heading: 'Skills', entries: skills.map((g) => ({ label: g.group, text: g.items.join(', ') })) });
+    out.push({ heading: 'Technical Skills', entries: skills.map((g) => ({ label: g.group, text: g.items.join(', ') })) });
   }
   if (doc.experience?.length) {
     out.push({
       heading: 'Experience',
       entries: doc.experience.map((e) => ({
-        title: [e.title, e.company].filter(Boolean).join(' — '), sub: e.location, dates: e.dates, bullets: e.bullets || [],
+        title: e.title || e.company, org: e.title ? e.company : '', place: e.location, dates: e.dates, bullets: e.bullets || [],
       })),
     });
   }
+  const extra = (doc.extra || []).filter((x) => x.items?.length).map((x) => {
+    const single = x.items.length === 1 && !BULLET.test(x.items[0]);
+    return { heading: x.heading, entries: [single ? { text: x.items[0] } : { bullets: x.items.map((i) => i.replace(BULLET, '')) }] };
+  });
+  const projects = extra.filter((x) => /project/i.test(x.heading));
+  out.push(...projects);
   if (doc.education?.length) {
     out.push({
       heading: 'Education',
-      entries: doc.education.map((e) => ({ title: [e.degree, e.school].filter(Boolean).join(' — '), dates: e.dates, text: e.details })),
+      entries: doc.education.map((e) => ({ title: e.degree || e.school, org: e.degree ? e.school : '', dates: e.dates, text: e.details })),
     });
   }
-  for (const x of doc.extra || []) {
-    if (!x.items?.length) continue;
-    const single = x.items.length === 1 && !BULLET.test(x.items[0]);
-    out.push({ heading: x.heading, entries: [single ? { text: x.items[0] } : { bullets: x.items.map((i) => i.replace(BULLET, '')) }] });
-  }
+  out.push(...extra.filter((x) => !projects.includes(x)));
   return out;
 }
 
@@ -43,12 +49,13 @@ function blocks(doc) {
 export function resumePlainText(doc) {
   const lines = [doc.name.toUpperCase()];
   if (doc.headline) lines.push(doc.headline);
-  if (doc.contact?.length) lines.push(doc.contact.join(' | '));
+  if (doc.contact?.length) lines.push(doc.contact.join(' • '));
   for (const b of blocks(doc)) {
     lines.push('', b.heading.toUpperCase());
-    for (const e of b.entries) {
-      if (e.title) lines.push(`${e.title}${e.dates ? ` (${e.dates})` : ''}`);
-      if (e.sub) lines.push(e.sub);
+    for (const [i, e] of b.entries.entries()) {
+      if (e.title && i && b.heading === 'Experience') lines.push('');
+      if (e.title) lines.push(`${[e.title, e.org].filter(Boolean).join(' — ')}${e.dates ? ` (${e.dates})` : ''}`);
+      if (e.place) lines.push(e.place);
       if (e.label) lines.push(`${e.label}: ${e.text}`);
       else if (e.text) lines.push(e.text);
       for (const x of e.bullets || []) lines.push(`• ${x}`);
@@ -62,42 +69,47 @@ export function resumePlainText(doc) {
 const xml = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
   // characters XML 1.0 doesn't allow
   .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
-const run = (text, { bold = false, size = 21, color } = {}) => `<w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/>${bold ? '<w:b/>' : ''}${color ? `<w:color w:val="${color}"/>` : ''}<w:sz w:val="${size}"/></w:rPr><w:t xml:space="preserve">${xml(text)}</w:t></w:r>`;
-const TEXT_WIDTH = 10080; // 8.5in - 2 x 0.75in, in twips
+// Calibri, near-black text, gray for dates and places, spaced capitals and a thin rule for the section headings.
+const INK = '111827'; const SOFT = '374151'; const MUTED = '4B5563';
+const run = (text, { bold = false, italic = false, size = 20, color = INK, spacing = 0 } = {}) => `<w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/>${bold ? '<w:b/>' : ''}${italic ? '<w:i/>' : ''}<w:color w:val="${color}"/>${spacing ? `<w:spacing w:val="${spacing}"/>` : ''}<w:sz w:val="${size}"/></w:rPr><w:t xml:space="preserve">${xml(text)}</w:t></w:r>`;
+const MARGIN = 1008; // 0.7in
+const TEXT_WIDTH = 12240 - 2 * MARGIN;
 
-function para(runs, { after = 60, before = 0, align, indent, rule = false, tabRight = false } = {}) {
+function para(runs, { after = 40, before = 0, align, indent, rule = false, tabRight = false, keepNext = false, line = 252 } = {}) {
   const ppr = [
-    `<w:spacing w:before="${before}" w:after="${after}"/>`,
-    align ? `<w:jc w:val="${align}"/>` : '',
-    indent ? `<w:ind w:left="${indent}" w:hanging="220"/>` : '',
-    rule ? '<w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="4338CA"/></w:pBdr>' : '',
+    keepNext ? '<w:keepNext/>' : '',
+    rule ? `<w:pBdr><w:bottom w:val="single" w:sz="6" w:space="2" w:color="${SOFT}"/></w:pBdr>` : '',
     tabRight ? `<w:tabs><w:tab w:val="right" w:pos="${TEXT_WIDTH}"/></w:tabs>` : '',
+    `<w:spacing w:before="${before}" w:after="${after}" w:line="${line}" w:lineRule="auto"/>`,
+    indent ? `<w:ind w:left="${indent}" w:hanging="200"/>` : '',
+    align ? `<w:jc w:val="${align}"/>` : '',
   ].join('');
   return `<w:p><w:pPr>${ppr}</w:pPr>${runs.join('')}</w:p>`;
 }
 
 function documentXml(doc) {
   const body = [
-    para([run(doc.name, { bold: true, size: 36 })], { after: 40, align: 'center' }),
-    doc.headline ? para([run(doc.headline, { size: 23, color: '334155' })], { after: 40, align: 'center' }) : '',
-    doc.contact?.length ? para([run(doc.contact.join('  |  '), { size: 19, color: '475569' })], { after: 120, align: 'center' }) : '',
+    para([run(doc.name, { bold: true, size: 44, spacing: 10 })], { after: 20, align: 'center', line: 240 }),
+    doc.headline ? para([run(doc.headline, { size: 22, color: SOFT })], { after: 20, align: 'center' }) : '',
+    doc.contact?.length ? para([run(doc.contact.join('  •  '), { size: 18, color: MUTED })], { after: 60, align: 'center' }) : '',
   ];
   for (const b of blocks(doc)) {
-    body.push(para([run(b.heading.toUpperCase(), { bold: true, size: 22, color: '312E81' })], { before: 160, after: 80, rule: true }));
-    for (const e of b.entries) {
+    body.push(para([run(b.heading.toUpperCase(), { bold: true, size: 21, spacing: 24 })], { before: 200, after: 80, rule: true, keepNext: true }));
+    b.entries.forEach((e, i) => {
       if (e.title) {
-        const runs = [run(e.title, { bold: true })];
-        if (e.dates) runs.push('<w:r><w:tab/></w:r>', run(e.dates, { color: '475569' }));
-        body.push(para(runs, { before: 80, after: e.sub ? 0 : 40, tabRight: Boolean(e.dates) }));
+        const runs = [run(e.title, { bold: true, size: 21 })];
+        if (e.dates) runs.push('<w:r><w:tab/></w:r>', run(e.dates, { size: 19, color: SOFT }));
+        body.push(para(runs, { before: i ? 120 : 20, after: 0, tabRight: Boolean(e.dates), keepNext: true }));
+        const org = [e.org, e.place].filter(Boolean).join(' — ');
+        if (org) body.push(para([run(org, { italic: true, size: 20, color: SOFT })], { after: 40, keepNext: true }));
       }
-      if (e.sub) body.push(para([run(e.sub, { size: 19, color: '475569' })], { after: 40 }));
-      if (e.label) body.push(para([run(`${e.label}: `, { bold: true }), run(e.text)], { after: 40 }));
-      else if (e.text) body.push(para([run(e.text)], { after: 60 }));
-      for (const x of e.bullets || []) body.push(para([run('•\t'), run(x)], { after: 30, indent: 360 }));
-    }
+      if (e.label) body.push(para([run(`${e.label}: `, { bold: true }), run(e.text)], { after: 30 }));
+      else if (e.text) body.push(para([run(e.text, { color: e.title ? SOFT : INK })], { after: 40 }));
+      for (const x of e.bullets || []) body.push(para([run('•'), '<w:r><w:tab/></w:r>', run(x)], { after: 20, indent: 300 }));
+    });
   }
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body.join('')}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1080" w:right="1080" w:bottom="1080" w:left="1080" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>`;
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body.join('')}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="${MARGIN - 144}" w:right="${MARGIN}" w:bottom="${MARGIN - 144}" w:left="${MARGIN}" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>`;
 }
 
 // CRC-32 and a "stored" (uncompressed) zip: enough for Word, Google Docs and job-site uploads.
@@ -184,71 +196,95 @@ function wrap(text, size, bold, max) {
 const pdfStr = (bytes) => `(${bytes.map((b) => (b === 40 || b === 41 || b === 92 ? `\\${String.fromCharCode(b)}` : String.fromCharCode(b))).join('')})`;
 
 export function resumePdf(doc) {
-  const PAGE_W = 612; const PAGE_H = 792; const M = 54; const MAX = PAGE_W - 2 * M;
+  const PAGE_W = 612; const PAGE_H = 792; const M = 50; const TOP = 46; const MAX = PAGE_W - 2 * M;
+  const INK = '0.067 0.094 0.153'; const SOFT = '0.216 0.255 0.318'; const MUTED = '0.294 0.333 0.388';
   const pages = [[]];
-  let y = PAGE_H - M;
-  const need = (h) => { if (y - h < M) { pages.push([]); y = PAGE_H - M; } };
-  const text = (s, { x = M, size = 10, bold = false, color = '0 0 0', align = 'left' } = {}) => {
+  let y = PAGE_H - TOP;
+  const need = (h) => { if (y - h < M) { pages.push([]); y = PAGE_H - TOP; } };
+  // F1 Helvetica, F2 Helvetica-Bold, F3 Helvetica-Oblique
+  const text = (s, { x = M, size = 10, font = 'F1', color = INK, align = 'left', spacing = 0 } = {}) => {
     const bytes = winAnsi(s);
-    const w = textWidth(bytes, size, bold);
+    const w = textWidth(bytes, size, font === 'F2') + spacing * bytes.length;
     const px = align === 'center' ? (PAGE_W - w) / 2 : align === 'right' ? PAGE_W - M - w : x;
-    pages.at(-1).push(`BT /${bold ? 'F2' : 'F1'} ${size} Tf ${color} rg 1 0 0 1 ${px.toFixed(2)} ${y.toFixed(2)} Tm ${pdfStr(bytes)} Tj ET`);
+    pages.at(-1).push(`BT /${font} ${size} Tf ${spacing} Tc ${color} rg 1 0 0 1 ${px.toFixed(2)} ${y.toFixed(2)} Tm ${pdfStr(bytes)} Tj ET`);
+    return w;
   };
-  const lines = (s, { size = 10, bold = false, indent = 0, color, gap = 1.35, align } = {}) => {
-    for (const l of wrap(s, size, bold, MAX - indent)) {
-      need(size * gap);
-      y -= size * gap;
-      text(l, { x: M + indent, size, bold, color, align });
+  const lines = (s, { size = 10, font = 'F1', indent = 0, color, lead = 1.32, align } = {}) => {
+    for (const l of wrap(s, size, font === 'F2', MAX - indent)) {
+      need(size * lead);
+      y -= size * lead;
+      text(l, { x: M + indent, size, font, color, align });
     }
   };
+  const rule = (color = SOFT, w = 0.6) => pages.at(-1).push(`${color} RG ${w} w ${M} ${y.toFixed(2)} m ${PAGE_W - M} ${y.toFixed(2)} l S`);
 
-  lines(doc.name, { size: 20, bold: true, align: 'center', gap: 1.2 });
-  if (doc.headline) { y -= 2; lines(doc.headline, { size: 11.5, color: '0.2 0.25 0.33', align: 'center' }); }
-  if (doc.contact?.length) lines(doc.contact.join('  |  '), { size: 9, color: '0.28 0.33 0.41', align: 'center' });
+  // header: name, headline, contact line
+  y -= 18;
+  text(doc.name, { size: 21, font: 'F2', align: 'center', spacing: 0.4 });
+  if (doc.headline) { y -= 15; text(doc.headline, { size: 11, color: SOFT, align: 'center' }); }
+  if (doc.contact?.length) {
+    for (const l of wrap(doc.contact.join('  \u2022  '), 9, false, MAX)) { y -= 12.5; text(l, { size: 9, color: MUTED, align: 'center' }); }
+  }
+
   for (const b of blocks(doc)) {
-    need(40);
-    y -= 20;
-    text(b.heading.toUpperCase(), { size: 10.5, bold: true, color: '0.19 0.18 0.51' });
-    y -= 4;
-    pages.at(-1).push(`0.26 0.22 0.79 RG 0.8 w ${M} ${y.toFixed(2)} m ${PAGE_W - M} ${y.toFixed(2)} l S`);
-    y -= 2;
-    for (const e of b.entries) {
+    need(46);
+    y -= 21;
+    text(b.heading.toUpperCase(), { size: 10.5, font: 'F2', spacing: 1.1 });
+    y -= 4.5;
+    rule();
+    y -= 1;
+    b.entries.forEach((e, i) => {
       if (e.title) {
-        need(30);
-        y -= 15;
-        const dateW = e.dates ? textWidth(winAnsi(e.dates), 9.5, false) + 12 : 0;
+        need(e.bullets?.length ? 44 : 30);
+        y -= i ? 17 : 13.5;
+        const dateW = e.dates ? textWidth(winAnsi(e.dates), 9.5, false) + 14 : 0;
         const [first, ...rest] = wrap(e.title, 10.5, true, MAX - dateW);
-        text(first || '', { size: 10.5, bold: true });
-        if (e.dates) text(e.dates, { size: 9.5, color: '0.28 0.33 0.41', align: 'right' });
-        for (const r of rest) { need(14); y -= 14; text(r, { size: 10.5, bold: true }); }
-      }
-      if (e.sub) lines(e.sub, { size: 9.5, color: '0.28 0.33 0.41' });
-      if (e.label) lines(`${e.label}: ${e.text}`, { size: 10 });
-      else if (e.text) lines(e.text, { size: 10 });
-      for (const x of e.bullets || []) {
-        const wrapped = wrap(x, 10, false, MAX - 14);
-        wrapped.forEach((l, i) => {
+        text(first || '', { size: 10.5, font: 'F2' });
+        if (e.dates) text(e.dates, { size: 9.5, color: SOFT, align: 'right' });
+        for (const r of rest) { need(13); y -= 13; text(r, { size: 10.5, font: 'F2' }); }
+        const org = [e.org, e.place].filter(Boolean).join(' \u2014 ');
+        if (org) lines(org, { size: 10, font: 'F3', color: SOFT, lead: 1.3 });
+        if (e.text) lines(e.text, { size: 9.5, color: SOFT });
+      } else if (e.label) {
+        // "Languages:   C#, TypeScript, …": labels in bold, the lists in one column after the longest label
+        const lw = Math.min(140, Math.max(...b.entries.filter((x) => x.label).map((x) => textWidth(winAnsi(`${x.label}:`), 10, true))) * 1.04 + 10);
+        const words = wrap(e.text, 10, false, MAX - lw);
+        words.forEach((l, k) => {
           need(13.5);
-          y -= 13.5;
-          if (i === 0) text('•', { x: M + 2, size: 10 });
+          y -= k ? 13 : 14;
+          if (!k) text(`${e.label}:`, { size: 10, font: 'F2' });
+          text(l, { x: M + lw, size: 10 });
+        });
+      } else if (e.text) {
+        y -= 2;
+        lines(e.text, { size: 10, lead: 1.38 });
+      }
+      for (const x of e.bullets || []) {
+        y -= 1.5;
+        wrap(x, 10, false, MAX - 14).forEach((l, k) => {
+          need(13.2);
+          y -= 13.2;
+          if (!k) text('\u2022', { x: M + 3, size: 10 });
           text(l, { x: M + 14, size: 10 });
         });
       }
-    }
+    });
   }
 
-  // objects: 1 catalog, 2 pages, 3 Helvetica, 4 Helvetica-Bold, then a page + its content stream per page
+  // objects: 1 catalog, 2 pages, 3 Helvetica, 4 Helvetica-Bold, a page + its content stream per page, Helvetica-Oblique, info
   const objs = [];
   const kids = pages.map((_, i) => `${5 + i * 2} 0 R`).join(' ');
   objs.push('<< /Type /Catalog /Pages 2 0 R >>');
   objs.push(`<< /Type /Pages /Kids [${kids}] /Count ${pages.length} >>`);
   objs.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
   objs.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
+  const fontOblique = 5 + pages.length * 2; // after the pages
   for (const [i, ops] of pages.entries()) {
     const stream = ops.join('\n');
-    objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_W} ${PAGE_H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${6 + i * 2} 0 R >>`);
+    objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_W} ${PAGE_H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 ${fontOblique} 0 R >> >> /Contents ${6 + i * 2} 0 R >>`);
     objs.push(`<< /Length ${Buffer.byteLength(stream, 'latin1')} >>\nstream\n${stream}\nendstream`);
   }
+  objs.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>');
   objs.push(`<< /Title ${pdfStr(winAnsi(`${doc.name} - Resume`))} /Producer (job-collector) >>`);
   let out = '%PDF-1.4\n%\xe2\xe3\xcf\xd3\n';
   const offsets = [];

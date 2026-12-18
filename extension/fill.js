@@ -273,5 +273,33 @@
     return [...out.values()];
   }
 
-  globalThis.JCFill = { RULES, keyFor, describe, normQuestion, questionText, fillPage, collectAnswers, setValue, setFile, NEVER_LEARN };
+  // ------------------------------------------------------------ 🤖 automatic applying: which forms
+  // One-page application forms that need no account: Greenhouse, Lever, Ashby, Workable. (Workday, SmartRecruiters…
+  // have sign-ups and several steps: those are filled for the person, who submits.) Also used by background.js.
+  const AUTO_HOSTS = /^(boards|job-boards)\.greenhouse\.io$|^jobs\.lever\.co$|^jobs\.ashbyhq\.com$|^apply\.workable\.com$/;
+  /** The application form's address for a posting on one of those, or '' (not applied to automatically). */
+  function applyFormUrl(u) {
+    let url;
+    try { url = new URL(u); } catch { return ''; }
+    if (url.protocol !== 'https:' || !AUTO_HOSTS.test(url.hostname)) return '';
+    url.hash = '';
+    const path = url.pathname.replace(/\/+$/, '');
+    const host = url.hostname;
+    if (host.endsWith('greenhouse.io')) return /^\/[^/]+\/jobs\/\d+$/.test(path) || (/\/embed\/job_app$/.test(path) && url.searchParams.get('token')) ? url.href : '';
+    const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+    if (host === 'jobs.lever.co') {
+      if (!new RegExp(`^/[^/]+/${uuid}(/apply)?$`, 'i').test(path)) return '';
+      url.pathname = path.endsWith('/apply') ? path : `${path}/apply`;
+    } else if (host === 'jobs.ashbyhq.com') {
+      if (!new RegExp(`^/[^/]+/${uuid}(/application)?$`, 'i').test(path)) return '';
+      url.pathname = path.endsWith('/application') ? path : `${path}/application`;
+    } else {
+      const m = path.match(/^(\/[^/]+)?\/j\/([A-Z0-9]{6,12})(\/apply)?$/i);
+      if (!m) return '';
+      url.pathname = `${m[1] || ''}/j/${m[2]}/apply/`;
+    }
+    return url.href;
+  }
+
+  globalThis.JCFill = { RULES, keyFor, describe, normQuestion, questionText, fillPage, collectAnswers, setValue, setFile, NEVER_LEARN, applyFormUrl };
 })();

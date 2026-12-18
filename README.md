@@ -113,9 +113,7 @@ What "Testing" means:
   2. Copy the cover letter and answers into the application form.
   3. Mark the job **Applied**, then later Interview, Offer or Rejected (or Skip it).
   The queue keeps the history.
-- **Tailor:** in **Review & apply**, use **+ Add job** to paste the description of a job you found yourself.
-  Tailor fills in the fields (title, company, location, work type, salary, skills) and shows the fit. You
-  check the fields and add the job to the queue. On any queued job, **✨ Tailor** reads its description:
+- **Tailor:** on any queued job in **Review & apply**, **✨ Tailor** reads its description:
   paste the full one if the listing had only a snippet. It then writes a cover letter for that job and lists
   what to highlight, the skills it asks for that the candidate has or lacks, words to use and a "why this
   job" answer. It also fills in fields the listing didn't give, such as the salary. The letter can be edited
@@ -135,18 +133,39 @@ What "Testing" means:
   - A customer's own key goes first. Otherwise the server's key for that service (`ANTHROPIC_API_KEY`,
     `GEMINI_API_KEY`, …; default service `TAILOR_PROVIDER`) is used, and you pay for every customer's tailoring.
   - Without a key, free built-in rules do it and the cover letter comes from the profile's template.
-  - **Full job description:** when the Tailor box opens it loads the job's full text by itself: the one the listing
-    gave (company boards, JSearch, SerpApi, Remotive…), or, for Greenhouse / Lever / Ashby / Workable /
-    SmartRecruiters / Recruitee jobs, read from the company board's public API. LinkedIn, Indeed and ZipRecruiter
-    pages are never read (their terms forbid it): for those jobs, paste the description from the job page.
+  - **Full job description:** loaded by itself when the Tailor box opens and by ⚡ Auto apply. In order:
+    1. the text the listing gave (company boards, JSearch, SerpApi, Remotive…);
+    2. the company board's public API, for Greenhouse / Lever / Ashby / Workable / SmartRecruiters / Recruitee links;
+    3. for LinkedIn, Indeed, ZipRecruiter and other links: **the same job on the company's own job board**, found
+       by the company's name and the exact job title (free). Its address shows as **Company site ↗**: applying
+       there also works with the autofill extension;
+    4. **Google for Jobs** with a JSearch or SerpApi key (yours in Settings → Gmail & account, else the server's):
+       one request per job, never repeated within a week for a job it didn't find.
+
+    LinkedIn, Indeed and ZipRecruiter pages themselves are never read (their terms forbid it, browser add-ons
+    included). When nothing is found, paste the description from the job page.
   - **Resume instructions** (Settings → Tailor (AI) → Tailored resume): your own rules for every resume, such as
     "one page", "4 bullets per job" or "cloud skills first". The AI follows them but never invents facts.
-  - **⚡ Auto apply** (Review & apply): prepares the listed jobs one by one, with a progress bar: full description,
+  - **⚡ Auto apply** (Review & apply) is a 3-step screen: **1 Prepare** → **2 Review** (each job with a fit ring, the
+    skills you have ✓ / lack ✗ / added +, short restriction tags and counts: Ready, Check first, Needs you; click a
+    count to filter) → **3 Apply** (a bar showing how many jobs can be sent for you, you apply to yourself, or need
+    you first, then the two choices: 🤖 Apply for me or ▶ I'll apply myself). Step 1 prepares the listed jobs one by one, with a progress bar: full description,
     cover letter, tailored resume, and a **"Before you apply"** check of each job (skills you lack, years asked,
     clearance, US citizens only, no visa sponsorship, degree, certifications, travel, language, on-call, on-site in
     another state, pay below your minimum). At the end it lists the restrictions found across all the jobs, with the
-    skills to study. It does **not** submit applications: LinkedIn, Indeed and ZipRecruiter forbid it and company
-    forms use CAPTCHAs. Each job says where and how to apply; open it, apply, then click **Mark applied**.
+    skills to study. **↻ Refresh** reloads the queue and checks again the jobs that weren't ready (after you pasted a
+    description or changed the profile). Each job says where and how to apply.
+  - **Missing skills:** when the job asks for **4 or more** skills the resume doesn't show, the job is blocked with a
+    **Skill gap** alert. With 1–3 missing, the tailored resume adds up to 3 of them to its skills (Settings → Tailor →
+    "Add up to 3 missing skills", on by default) and the check lists them: only keep skills you can talk about in an
+    interview.
+  - **🤖 Start applying** (in the Auto apply panel, needs the extension below): the extension opens each prepared job's
+    company application form in a background tab, fills it, attaches the tailored resume, shows a countdown (Stop /
+    Submit now) and clicks **Submit**. Only Greenhouse, Lever, Ashby and Workable forms, never LinkedIn, Indeed,
+    ZipRecruiter, Glassdoor or Dice. It stops on a job and leaves the tab for you when the form has a CAPTCHA, a
+    required question it can't answer, no resume or an error after Submit. By default only jobs with no restriction
+    but skills are sent; a checkbox includes the others. A daily limit (25 by default) and the countdown are set in
+    the extension's Options. Jobs sent are marked applied.
   - **▶ Apply one by one** (in the Auto apply panel): a guided screen that goes through the prepared jobs, best first.
     Each job shows its restrictions, **Open on <site> ↗**, the tailored resume (PDF / Word), the cover letter to copy
     (editable) and the form answers with Copy buttons. When the description couldn't be loaded, paste it there and the
@@ -155,23 +174,28 @@ What "Testing" means:
   - **Autofill extension** (`extension/`, Chrome): on company application forms (Greenhouse, Lever, Ashby,
     Workable, SmartRecruiters, Workday and more) it fills your details, the cover letter and the usual questions,
     and attaches the tailored resume PDF. Personal questions (gender, veteran status…) and custom questions are
-    left for you, with required ones outlined in orange. **You click Submit.** The job is marked applied when the
-    site confirms. What you type into questions it doesn't know is remembered on the profile (when you click
+    left for you, with required ones outlined in orange. You click Submit (or let 🤖 Start applying do it). The job
+    is marked applied when the site confirms. What you type into questions it doesn't know is remembered on the profile (when you click
     Submit / Next) and filled in next time the same question comes up; edit them in the profile's Standard answers. It does nothing on LinkedIn, Indeed, ZipRecruiter, Glassdoor or Dice. Install and setup:
     [extension/README.md](extension/README.md).
   - **Tailored resume:** ✨ Tailor can also rewrite the profile's resume (the text saved with **Fill from
     resume**) for that job. It puts the skills the job asks for first, leads with the most relevant bullets and
     rewords them where true. Download it as **PDF**, **Word (.docx)** or text from the job card, then upload it
-    with your application. With the built-in rules it only reorders the skills.
+    with your application. It's laid out like a senior software engineer's resume: name, headline ("Senior
+    Software Engineer | React · Node.js · AWS") and contact line; Summary; Technical Skills by group (Languages,
+    Frontend, Backend, Databases, Cloud & DevOps, Testing, Tools & Practices); Experience with title and dates on one
+    line, company and place in italics, short bullets that start with a verb; Projects; Education; Certifications.
+    The AI is told to write it that way and never to invent numbers. With the built-in rules (no AI) the resume
+    text is read into the same layout: each job's title, company, place and dates, the bullets that name the job's
+    skills first, and the job's skills first in each skill group.
   - **Auto bid** (profile → Autopilot → "Auto bid: tailor new matches"): the best new matches of each search
     ("Search now", autopilot runs, Gmail alerts) get their cover letter, or letter + resume, tailored in the
     background, at most N a search. The scheduler works through them; on Vercel, the daily cron does as many as
-    time allows. Each job then has its files ready, but **you still apply yourself**: job sites forbid
-    automated applications and uploads.
+    time allows. Each job then has its files ready for ▶ Apply one by one or 🤖 Start applying.
   - Claude never invents experience: it is told to use only what the profile and resume show.
-- **Applications are sent by a person.** The service doesn't submit them automatically. ZipRecruiter,
-  Indeed, LinkedIn and Jobright forbid automated applications, and company career sites protect their
-  forms with CAPTCHAs.
+- **What is sent automatically:** only company application forms (Greenhouse, Lever, Ashby, Workable), by the
+  extension in your own browser, after you click 🤖 Start applying. ZipRecruiter, Indeed, LinkedIn and Jobright
+  forbid automated applications: those you apply to yourself. CAPTCHAs are never solved or bypassed.
 - **API tokens:** **Account → API token** gives a token for your own tools. Send
   `Authorization: Bearer <token>`, then read `/api/profiles/<id>/matches?status=new` and update with
   `PATCH /api/matches/<id>`.
@@ -204,7 +228,7 @@ In the page: add your stack (type + Enter, or click a suggestion), pick work typ
 | `POST /api/auth/register`, `/login`, `/logout` | Accounts (see "Accounts" above) |
 | `GET/POST /api/profiles`, `GET/PUT/DELETE /api/profiles/<id>` | Profiles |
 | `POST /api/profiles/<id>/run` | Run a profile's search now |
-| `GET /api/profiles/<id>/matches?status=new` | Its apply queue. Search and filters: `q` (all words; `"exact phrase"`, `-exclude`), `platform` (indeed,ziprecruiter…), `work` (remote,hybrid,onsite), `minFit`, `salary` (`listed` or a yearly minimum), `since` (days), `sort` (best, found, posted, fit, salary, company). Returns `matched`, `total` and `facets` |
+| `GET /api/profiles/<id>/matches?status=new` | Its apply queue. Search and filters: `q` (all words; `"exact phrase"`, `-exclude`), `platform` (indeed,ziprecruiter…), `work` (remote,hybrid,onsite), `minFit`, `salary` (`listed` or a yearly minimum), `since` (days), `sort` (best, found, posted, fit, salary, company), `page` + `perPage` (5–100, default 20). Returns `matched`, `total`, `facets` (and `page`, `pages`, `perPage` when paged) |
 | `GET /api/profiles/<id>/matches.csv?status=new` | The same queue as a CSV download, with the same filters (status may be a list, e.g. `applied,interview`; none = everything) |
 | `PATCH /api/matches/<id>` `{"status":"applied"}` | Update a queued job (also `note`, `coverLetter`) |
 | `POST /api/profiles/<id>/jobs/parse` `{"text":"<job description>","url":"…"}` | Tailor: job fields read from a pasted description, plus the fit (`engine`: `ai` or `rules`, plus `provider`) |
@@ -212,7 +236,7 @@ In the page: add your stack (type + Enter, or click a suggestion), pick work typ
 | `POST /api/matches/<id>/prepare` `{"resume":true}` | ⚡ Auto apply for one job: description, letter, resume and the "before you apply" check (`check.level`: ready / review / blocked) |
 | `GET /api/me/autofill?url=<page address>` | For the autofill extension: the queued job for that page and the form answers (404 when no job matches) |
 | `POST /api/me/autofill/learn` `{"matchId":"…","answers":[{"label":"…","kind":"text","value":"…"}]}` | Remember answers typed on that job's form (kept on the profile as `learnedAnswers`, newest per question, max 200) |
-| `POST /api/matches/<id>/description` | The job's full description: stored, or read from its company board's API (`why` says to paste it for LinkedIn, Indeed, …) |
+| `POST /api/matches/<id>/description` | The job's full description: stored, its board's API, the same job on the company's own board, or Google for Jobs with a JSearch / SerpApi key (`from`, `via`, `why` when it has to be pasted) |
 | `POST /api/matches/<id>/tailor` `{"description":"…","resume":true}` | Tailor the application for a queued job: cover letter, highlights, matched/missing skills, missing fields, and the resume |
 | `GET /api/matches/<id>/resume.pdf` (`.docx`, `.txt`) | The resume tailored for that job, as a file |
 | `GET /api/me/tailor`, `PUT /api/me/tailor` `{"mode":"auto"\|"ai"\|"rules","provider","model","effort","length","tone","instructions","serverKey","autoTailor","resume"}` | Settings → Tailor: your settings, the engine, AI service and model Tailor will use, the services, the Claude presets |
@@ -262,6 +286,12 @@ const { jobs } = await res.json();   // [{ title, company, url, platform, workTy
 ## Sources
 
 All public JSON APIs. No HTML scraping, so nothing breaks when a site's layout changes, and you aren't breaking any site's terms.
+
+**Never collected: Jobgether.** Its reposts of other companies' jobs are dropped from every source: jobs whose
+company or publisher is Jobgether (LinkedIn reposts too), "posted by Jobgether" descriptions and jobgether.com links
+(a job keeps its other links). JSearch is asked to leave Jobgether out and Google searches on LinkedIn add
+`-jobgether`. Jobs already queued from it are hidden from New and Saved. Add more sites with `BLOCKED_SITES`
+(comma-separated domains, e.g. `BLOCKED_SITES=example-jobs.com`).
 
 ### Company job boards (the job-site DB) — free, no key
 
@@ -489,6 +519,7 @@ Saves JSON, CSV and HTML to `./output`. Run `npm run cli -- --help` for all opti
 ```
 src/server.js         web service (routes, cache, rate limit, auth)
 src/collect.js        fetch from all sources + filtering
+src/blocked-sites.js  sites never collected (Jobgether, + BLOCKED_SITES)
 src/options.js        input validation (shared by API and CLI)
 src/sites.js          the job-site DB (company boards): load/save, link parsing
 src/sites-cli.js      npm run sites -- list|add|guess|check|remove
@@ -500,9 +531,10 @@ src/google.js         Sign in with Google (OpenID Connect + PKCE), Gmail connect
 src/gmail.js          Gmail job-alert import: genuine alerts only (DMARC), jobs parsed from the emails
 src/skills.js         skill detection, years, contact details; job fit score
 src/skills-data.js    the skills catalog (one line per skill; add lines to teach it new ones)
+src/resume-parse.js   resume text -> jobs, education, skill groups (the tailored resume layout)
 src/sources/          one adapter per job board; websearch.js = Google web results (wider searches)
 public/               web UI (index.html, app.js, style.css)
-extension/            Chrome extension: fills company application forms (you submit)
+extension/            Chrome extension: fills company application forms, 🤖 sends them on request
 dev/                  offline demo with fake data
 test/                 npm test
 ```

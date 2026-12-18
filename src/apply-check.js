@@ -12,6 +12,7 @@
 
 import { requiredYears } from './skills.js';
 import { platformOf } from './normalize.js';
+import { missingSkillsOf, SKILL_GAP } from './tailor.js';
 
 const SITE_HOW = {
   linkedin: 'Apply on LinkedIn while signed in (Easy Apply, or it sends you to the company site). LinkedIn forbids automated applying.',
@@ -61,14 +62,25 @@ export function applyCheck(profile, match) {
   const add = (list, kind, text) => { if (!list.some((x) => x.kind === kind)) list.push({ kind, text }); };
 
   // under 300 characters = a Google result's snippet or a listing's excerpt, not the posting
-  if (description.length < 300) add(blockers, 'description', `No full description yet: open the job, copy its description and paste it in ✨ Tailor, so the letter and resume fit and the requirements can be checked.`);
+  if (description.length < 300 && match.descFrom && description.length >= 40) {
+    // the whole posting, found on the company's board or Google for Jobs: just short
+    add(warnings, 'shortdesc', `The posting found on ${match.descFrom} is short (${description.length} characters): check the job page for requirements it doesn't mention.`);
+  } else if (description.length < 300) {
+    add(blockers, 'description', `No full description yet. ${match.descWhy || 'Open the job, copy its description and paste it in ✨ Tailor.'} Then the letter and resume fit the job and its requirements can be checked.`);
+  }
   if (!String(profile.resumeText || '').trim()) add(blockers, 'resume', 'The profile has no resume text: upload it in Profiles & resume (Fill from resume), then save.');
   // (a failure only because the description was missing is already said above)
   if (match.tailorError && !(blockers.length && /description/i.test(match.tailorError))) add(blockers, 'tailor', `Tailoring failed: ${match.tailorError}`);
 
   // skills, years, work type, place, pay
-  const study = [...new Set([...(match.tailored?.missingSkills || []), ...(job.missingSkills || [])])].slice(0, 10);
-  if (study.length) add(warnings, 'skills', `Asks for skills the profile doesn't show: ${study.join(', ')}. Study them, or say how you'd pick them up.`);
+  // 4+ missing: a skill gap (needs you: decide whether to apply); 1-3: added to the tailored resume (Settings → Tailor)
+  const study = missingSkillsOf(match);
+  const added = match.resume?.added || [];
+  if (study.length >= SKILL_GAP) {
+    add(blockers, 'skillgap', `Skill gap: the job asks for ${study.length} skills your resume doesn't show (${study.join(', ')}). Apply only if you can cover them; nothing was added to the resume.`);
+  } else if (added.length) {
+    add(warnings, 'skills', `Added to your tailored resume: ${added.join(', ')} (the job asks for ${added.length === 1 ? 'it' : 'them'}). Study ${added.length === 1 ? 'it' : 'them'} before you apply and be ready to talk about ${added.length === 1 ? 'it' : 'them'}.${study.length > added.length ? ` Also asks for: ${study.filter((s) => !added.includes(s)).join(', ')}.` : ''}`);
+  } else if (study.length) add(warnings, 'skills', `Asks for skills the profile doesn't show: ${study.join(', ')}. Study them, or say how you'd pick them up.`);
   const years = requiredYears({ title: job.title || '', description });
   if (years && profile.yearsExperience != null && years > profile.yearsExperience) {
     add(warnings, 'years', `Asks for about ${years}+ years of experience; the profile has ${profile.yearsExperience}. Lead with your strongest, most relevant work.`);
@@ -93,7 +105,9 @@ export function applyCheck(profile, match) {
   return {
     level: blockers.length ? 'blocked' : warnings.length ? 'review' : 'ready',
     blockers, warnings, study,
-    how: SITE_HOW[platform] || DEFAULT_HOW,
+    how: job.companyUrl
+      ? `Best: apply on the company's own site (Company site ↗), where the autofill extension fills the form. ${SITE_HOW[platform] || DEFAULT_HOW}`
+      : SITE_HOW[platform] || DEFAULT_HOW,
     at: new Date().toISOString(),
   };
 }

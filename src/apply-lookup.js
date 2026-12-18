@@ -39,12 +39,18 @@ export function urlKeys(u) {
  * opened from the queue most recently (last 30 minutes), marked `guess` (an Indeed link often leads to the company's
  * own form, whose URL is different).
  */
-export function findMatchForUrl(user, pageUrl) {
+export function findMatchForUrl(user, pageUrl, wantId = '') {
   const { matches } = getDb();
   const mine = new Set(profilesFor(user).map((p) => p.id));
   const list = matches.filter((m) => mine.has(m.profileId) && m.status !== 'skipped');
   const want = urlKeys(pageUrl);
-  const hit = list.find((m) => [...urlKeys(m.job.url)].some((k) => want.has(k)));
+  const same = (m) => [m.job.url, m.job.companyUrl].some((u) => u && [...urlKeys(u)].some((k) => want.has(k)));
+  // a 🤖 run asks for its job by id (the same posting can be queued for several candidates)
+  const asked = wantId && list.find((m) => m.id === wantId);
+  if (asked && same(asked)) return { match: asked, guess: false };
+  // several candidates' copies: one still to apply to, the most recently opened first
+  const rank = (m) => (['new', 'saved'].includes(m.status) ? 2 : 0) + (m.openedAt ? 1 : 0);
+  const hit = list.filter(same).sort((a, b) => rank(b) - rank(a) || String(b.openedAt || '').localeCompare(String(a.openedAt || '')))[0];
   if (hit) return { match: hit, guess: false };
   const recent = list.filter((m) => m.openedAt && Date.now() - Date.parse(m.openedAt) < RECENT_MS)
     .sort((a, b) => b.openedAt.localeCompare(a.openedAt))[0];

@@ -1,8 +1,8 @@
 # Job Collector Autofill (Chrome extension)
 
-Fills company job application forms from your Job Collector queue and attaches the tailored resume. **You check the
-form and click Submit yourself.** The extension never clicks Submit: job sites forbid automated applications and
-company forms use CAPTCHAs.
+Fills company job application forms from your Job Collector queue and attaches the tailored resume. You check the
+form and click Submit, or click **🤖 Start applying** in Job Collector and let it send the forms one after another
+(see "Applying automatically" below).
 
 ## What it does
 
@@ -35,6 +35,33 @@ company forms use CAPTCHAs.
   click **✓ Mark applied** in the panel.
 - Does nothing on LinkedIn, Indeed, ZipRecruiter, Glassdoor or Dice. Their terms forbid automated tools.
 
+## Applying automatically (🤖 Start applying)
+
+In Job Collector → Review & apply → **⚡ Auto apply**, prepare the jobs, then click **🤖 Start applying**. The
+extension then, for each job, one at a time:
+
+1. opens the job's company application form in a background tab (the "Company site" link when the job has one);
+2. fills it and attaches the tailored resume, then fills again after 2 seconds for fields that appear late;
+3. shows a countdown in the page (10 seconds by default) with **Stop** and **Submit now**;
+4. clicks the form's Submit button and waits for the "application received" page;
+5. marks the job applied in Job Collector, closes the tab and goes on with the next job after a short pause.
+
+Rules it keeps:
+
+- Only **Greenhouse, Lever, Ashby and Workable** forms. Jobs elsewhere are skipped (apply to those yourself).
+  Never LinkedIn, Indeed, ZipRecruiter, Glassdoor or Dice.
+- It **stops on a job and leaves its tab open for you** when the form has a CAPTCHA or a "verify you are human"
+  check (never solved or bypassed), a required question it can't answer, no resume attached, no Submit button, or
+  errors after Submit. Required consent checkboxes are left for you, so those forms stop too.
+- By default only jobs whose only restrictions are skills are sent. Tick "Include jobs with other restrictions"
+  to send the rest.
+- **Daily limit** (25 by default) and the **countdown** are in the extension's Options. **■ Stop** in Job Collector
+  stops the run; closing a job's tab skips that job; a job that takes over 4 minutes is skipped.
+- Keep Chrome open while it runs. You can use other tabs.
+
+Setup, after updating: open `chrome://extensions` and click the extension's reload button, open its **Options** and
+click **Save** (this lets the Job Collector page talk to the extension), then reload the Job Collector page.
+
 ## Install
 
 1. Restart Job Collector (`npm start`) so it has the autofill endpoint.
@@ -53,6 +80,8 @@ company forms use CAPTCHAs.
 2. Click **▶ Apply one by one**, then **Open on <site>**. Or click **Open** on a job card.
 3. On the company's site, click its **Apply** button. When the form appears, the extension fills it.
 4. Answer the questions left in orange, check everything, and click the site's **Submit** button.
+
+Or let it apply for you: see "Applying automatically" above.
 
 The token gives access to your Job Collector account. Keep it private. To stop the extension's access, delete the
 token in Job Collector.

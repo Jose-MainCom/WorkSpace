@@ -2,6 +2,7 @@ import { ALL_SOURCES, REMOTE_ONLY } from './sources/index.js';
 import { discoverFromJobs, guessFromJobs } from './sources/boards.js';
 import { expandStack, matchDetails, salaryMatches, normalizeUrl, pickLink, platformRank, countriesIn } from './normalize.js';
 import { jobFit, candidateFrom } from './skills.js';
+import { blockedSites, withoutBlocked } from './blocked-sites.js';
 
 /**
  * Apply all filters to normalized jobs. Pure function — easy to test.
@@ -15,6 +16,9 @@ export function filterJobs(jobs, opts) {
     fit = false, knownSkills = [], years = null, minFit = 0,
   } = opts;
   const candidate = fit ? candidateFrom({ stack, knownSkills, years }) : null;
+  // never Jobgether (and BLOCKED_SITES): their copies and their links
+  const blocked = blockedSites();
+  jobs = jobs.map((j) => withoutBlocked(j, blocked)).filter(Boolean);
 
   const expanded = expandStack(stack);
   const excludeRes = exclude.map((w) => new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i'));

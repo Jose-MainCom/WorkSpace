@@ -7,7 +7,8 @@ const unix = (d) => Math.floor((Date.now() - d * day) / 1000);
 
 const FIXTURES = {
   // Google for Jobs aggregators: listings whose apply links point at Indeed / ZipRecruiter.
-  'jsearch.p.rapidapi.com': () => ({ status: 'OK', data: [
+  'jsearch.p.rapidapi.com': (u) => (u.pathname === '/job-details' ? JSEARCH_DETAILS(u.searchParams.get('job_id'))
+    : /orbit freight/i.test(u.searchParams.get('query') || '') ? JSEARCH_ORBIT() : { status: 'OK', data: [
     { job_id: 'js1', job_title: 'React Developer', employer_name: 'Lumen Retail', job_publisher: 'LinkedIn', job_apply_link: 'https://www.linkedin.com/jobs/view/4001', apply_options: [{ publisher: 'LinkedIn', apply_link: 'https://www.linkedin.com/jobs/view/4001', is_direct: false }, { publisher: 'Indeed', apply_link: 'https://www.indeed.com/viewjob?jk=a1b2c3', is_direct: false }, { publisher: 'Jobright.ai', apply_link: 'https://jobright.ai/jobs/info/66f0a1b2c3d4e5f6a7b8c9d0', is_direct: false }], job_is_remote: false, job_city: 'Chicago', job_state: 'IL', job_country: 'US', job_min_salary: 115000, job_max_salary: 140000, job_salary_period: 'YEAR', job_posted_at_datetime_utc: ago(1), job_employment_type: 'FULLTIME', job_description: 'Hybrid schedule, 3 days in the office. React, TypeScript.' },
     { job_id: 'js2', job_title: 'Node.js Engineer', employer_name: 'Harbor Logistics', job_publisher: 'ZipRecruiter', job_apply_link: 'https://www.ziprecruiter.com/c/Harbor-Logistics/Job/Node.js-Engineer/-in-Dallas,TX?jid=z9', apply_options: [{ publisher: 'ZipRecruiter', apply_link: 'https://www.ziprecruiter.com/c/Harbor-Logistics/Job/Node.js-Engineer/-in-Dallas,TX?jid=z9', is_direct: false }], job_is_remote: false, job_city: 'Dallas', job_state: 'TX', job_country: 'US', job_min_salary: 55, job_max_salary: 65, job_salary_period: 'HOUR', job_posted_at_datetime_utc: ago(2), job_employment_type: 'FULLTIME', job_description: 'On-site role. Node.js and AWS.' },
     { job_id: 'js3', job_title: 'Full Stack Engineer (React / Node)', employer_name: 'Quill Analytics', job_publisher: 'Greenhouse', job_apply_link: 'https://boards.greenhouse.io/quill/jobs/77', apply_options: [{ publisher: 'Greenhouse', apply_link: 'https://boards.greenhouse.io/quill/jobs/77', is_direct: true }, { publisher: 'ZipRecruiter', apply_link: 'https://www.ziprecruiter.com/c/Quill/Job/Full-Stack?jid=q7', is_direct: false }], job_is_remote: true, job_country: 'US', job_posted_at_datetime_utc: ago(3), job_employment_type: 'FULLTIME', job_description: 'Fully remote. React, Node.js, Postgres.' },
@@ -26,6 +27,17 @@ const FIXTURES = {
     ? { organic_results: WEB_RESULTS.map((r) => ({ title: r.title, link: r.link, snippet: r.snippet, date: r.date })) }
     : SERP_JOBS()),
 };
+// JSearch job-details (one job by id) and a "title company" search (finding a LinkedIn / Indeed job's description)
+const LONG_DESC = (what) => `${what}\n\nAbout the role\nYou will build and run the services our customers rely on. ${'You will work with React, TypeScript and Node.js on AWS, review code and mentor engineers. '.repeat(5)}\n\nRequirements\n- 5+ years of software engineering\n- Experience with PostgreSQL\n\nWe are unable to sponsor visas for this role.`;
+const JSEARCH_DETAILS = (id) => ({ status: 'OK', data: id === 'js1'
+  ? [{ job_id: 'js1', job_title: 'React Developer', employer_name: 'Lumen Retail', job_description: LONG_DESC('Lumen Retail is hiring a React Developer in Chicago (hybrid).'), apply_options: [{ publisher: 'LinkedIn', apply_link: 'https://www.linkedin.com/jobs/view/4001', is_direct: false }] }]
+  : [] });
+const JSEARCH_ORBIT = () => ({ status: 'OK', data: [
+  { job_id: 'of1', job_title: 'Platform Engineer II', employer_name: 'Orbit Freight', job_city: 'Denver', job_state: 'CO', job_description: 'Another job.', apply_options: [] },
+  { job_id: 'of2', job_title: 'Platform Engineer', employer_name: 'Orbit Freight Inc.', job_city: 'Denver', job_state: 'CO', job_description: LONG_DESC('Orbit Freight is hiring a Platform Engineer in Denver.'),
+    apply_options: [{ publisher: 'Indeed', apply_link: 'https://www.indeed.com/viewjob?jk=of2', is_direct: false }, { publisher: 'Orbit Freight Careers', apply_link: 'https://boards.greenhouse.io/orbitfreight/jobs/6600123', is_direct: true }] },
+  { job_id: 'of3', job_title: 'Platform Engineer', employer_name: 'Orbit Freightways Logistics', job_description: 'Different company.', apply_options: [] },
+] });
 const SERP_JOBS = () => ({ jobs_results: [
     { job_id: 'sp1', title: 'React Developer', company_name: 'Lumen Retail', location: 'Chicago, IL', via: 'Indeed', apply_options: [{ title: 'Indeed', link: 'https://www.indeed.com/viewjob?jk=a1b2c3&utm_campaign=google_jobs_apply' }], detected_extensions: { posted_at: '1 day ago', schedule_type: 'Full-time', salary: '115K–140K a year' }, description: 'Hybrid schedule, 3 days in the office. React, TypeScript.' },
     { job_id: 'sp2', title: 'Frontend Engineer, React', company_name: 'Coral Bank', location: 'Anywhere', via: 'Indeed', apply_options: [{ title: 'Indeed', link: 'https://www.indeed.com/viewjob?jk=d4e5f6' }, { title: 'Glassdoor', link: 'https://www.glassdoor.com/job-listing/123' }], extensions: ['2 days ago', 'Work from home', 'Full-time'], detected_extensions: { posted_at: '2 days ago', work_from_home: true, schedule_type: 'Full-time', salary: '120K–150K a year' }, description: 'React and TypeScript.' },

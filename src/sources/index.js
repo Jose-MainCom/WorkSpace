@@ -11,6 +11,7 @@
 import { getJson, sleep } from './http.js';
 import { detectWorkType, parseSalary, relativeDate, toNum, countriesIn, countryCode } from '../normalize.js';
 import { boards } from './boards.js';
+import { blockedPublishers } from '../blocked-sites.js';
 import { websearch } from './websearch.js';
 import { adzunaCreds, apiKey, usage } from './keys.js';
 
@@ -312,6 +313,7 @@ export const jsearch = {
     for (const query of queries) {
       const qs = new URLSearchParams({
         query, page: '1', num_pages: String(maxPages), country, date_posted: datePosted,
+        exclude_job_publishers: blockedPublishers(),
       });
       if (remoteOnly(opts)) qs.set('work_from_home', 'true');
       const data = await getJson(`https://${host}/search?${qs}`, {
