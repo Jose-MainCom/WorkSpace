@@ -13,7 +13,24 @@
 //   GET    /api/profiles/:id/matches?status=new     -> its apply queue (+ q, platform, work, minFit, salary, since, sort:
 //                                                      see queue-filter.js; facets = what the filter menus offer)
 //   GET    /api/profiles/:id/matches.csv?status=new -> the same as a CSV download (status may be a list; none = all)
-//   PATCH  /api/matches/:id   {status, note?}       -> applied / skipped / interview …
+//   PATCH  /api/matches/:id   {status?, note?, coverLetter?}  -> applied / skipped / interview …; edit the letter
+//   GET    /api/me/tailor                           -> Settings → Tailor: settings, engine (ai | rules | none), AI service,
+//                                                      model, Claude presets, AI services, the key's state (see tailor.js)
+//   PUT    /api/me/tailor {mode, provider, model, effort, length, tone, instructions, serverKey, autoTailor, resume}  -> save
+//   GET    /api/me/autofill?url=                    -> the autofill extension: the queued job for that application page
+//                                                      (+ what to fill in); apply-lookup.js
+//   POST   /api/me/autofill/learn {matchId, answers:[{label, kind, value}]}  -> remember answers the person typed on
+//                                                      that job's form (profile.learnedAnswers; filled next time)
+//   GET    /api/me/tailor/models?provider=          -> that AI service's models (live list, free ones marked)
+//   POST   /api/me/tailor/test                      -> check the key + chosen model (free Models APIs)
+//   POST   /api/profiles/:id/jobs/parse {text, url?} -> job fields read from a pasted description (+ fit)
+//   POST   /api/profiles/:id/jobs {title, url, company, location, workType, salaryMin, salaryMax, skills,
+//                                  description, tailor?}  -> add the job to the apply queue (tailor = tailor it now)
+//   POST   /api/matches/:id/prepare {resume?, again?, description?}   -> ⚡ Auto apply for one job: description, letter (+ resume) and the
+//                                                      "before you apply" check (apply-check.js). Never submits.
+//   POST   /api/matches/:id/description              -> the job's full description (stored, or from its company board's API)
+//   POST   /api/matches/:id/tailor {description?, resume?}  -> tailor the application for this job (+ the resume)
+//   GET    /api/matches/:id/resume.pdf|.docx|.txt   -> its tailored resume as a file
 //   GET    /api/admin/users?status=pending          -> admin only
 //   PATCH  /api/admin/users/:id {status?, maxProfiles?}
 //   GET    /api/admin/overview
@@ -37,15 +54,20 @@ import {
 import { getDb, storageMode } from './store.js';
 import { UserError } from './options.js';
 import { validateProfile, profilesFor, canAccess, MAX_PROFILES } from './profiles.js';
-import { runProfile, MATCH_STATUSES } from './autopilot.js';
+import { applyCheck } from './apply-check.js';
+import { findMatchForUrl, autofillData, learnAnswers, cleanLearned } from './apply-lookup.js';
+import { runProfile, queueJobs, MATCH_STATUSES } from './autopilot.js';
 import { resumeText, ResumeError, MAX_UPLOAD } from './resume-text.js';
-import { readResume } from './skills.js';
+import { readResume, jobFit, candidateFrom } from './skills.js';
 import { handleGoogle, googleConfigured } from './google.js';
 import { gmailView, setGmailProfile, syncGmail, disconnectGmail, GmailError } from './gmail.js';
 import { matchesToCsv } from './output.js';
 import { setupWarnings } from './platform.js';
 import { keysView, saveKeys, testKey, refreshQuotas } from './user-keys.js';
 import { filterMatches, sortMatches, facets, hasFilters } from './queue-filter.js';
+import { parseJob, tailorMatch, saveTailored, tailorView, saveTailorSettings, testTailor, listModels, loadDescription, cleanDescription, jobFromFields, MAX_DESCRIPTION } from './tailor.js';
+import { resumePdf, resumeDocx } from './resume-doc.js';
+import { platformOf, normalizeUrl } from './normalize.js';
 
 export async function readJson(req, max = 64_000) {
   const body = await new Promise((resolve, reject) => {
@@ -165,6 +187,38 @@ export async function handleApi(req, res, url, ctx) {
       return json(res, 200, { ok: true }), true;
     }
 
+    // ------------------------------------------------------------ tailor
+    if (pathname === '/api/me/tailor' && m === 'GET') return json(res, 200, tailorView(user)), true;
+    if (pathname === '/api/me/tailor' && m === 'PUT') {
+      return json(res, 200, tailorView(saveTailorSettings(user, await readJson(req, 8000)))), true;
+    }
+    // the autofill browser extension (extension/): the queued job for the application page it is on, and what to fill
+    if (pathname === '/api/me/autofill' && m === 'GET') {
+      if (ctx.rateLimited(`autofill:${user.id}`, 60)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
+      const found = findMatchForUrl(user, url.searchParams.get('url') || '');
+      if (!found) return json(res, 404, { error: 'This page isn\'t a job in your Job Collector queue. Open the job from Review & apply (Open job, or ▶ Apply one by one) first.' }), true;
+      return json(res, 200, autofillData(getDb().profiles.get(found.match.profileId), found.match, found.guess)), true;
+    }
+    if (pathname === '/api/me/autofill/learn' && m === 'POST') {
+      if (ctx.rateLimited(`learn:${user.id}`, 30)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
+      const body = await readJson(req, 200_000);
+      const match = getDb().matches.get(String(body.matchId || ''));
+      const profile = match && getDb().profiles.get(match.profileId);
+      if (!match || !canAccess(user, profile)) return json(res, 404, { error: 'No such job in your queue.' }), true;
+      const { learned, saved } = learnAnswers(profile, body.answers, match.job.company || '');
+      if (saved) getDb().profiles.update(profile.id, { learnedAnswers: learned });
+      return json(res, 200, { saved, total: learned.length, learned: learned.map(({ q, label, kind, value, company }) => ({ q, label, kind, value, company })) }), true;
+    }
+    if (pathname === '/api/me/tailor/models' && m === 'GET') {
+      if (ctx.rateLimited(`models:${user.id}`, 20)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
+      return json(res, 200, await listModels(user, url.searchParams.get('provider') || '')), true;
+    }
+    if (pathname === '/api/me/tailor/test' && m === 'POST') {
+      if (ctx.rateLimited(`tailortest:${user.id}`, 6)) return json(res, 429, { error: 'Too many checks: wait a minute.' }), true;
+      const r = await testTailor(user);
+      return json(res, 200, { ...r, ...tailorView(getDb().users.get(user.id)) }), true;
+    }
+
     // ------------------------------------------------------------ resume -> skills (nothing is stored)
     if (pathname === '/api/resume/parse' && m === 'POST') {
       if (ctx.rateLimited(`resume:${user.id}`, 20)) return json(res, 429, { error: 'Too many uploads — wait a minute.' }), true;
@@ -207,6 +261,8 @@ export async function handleApi(req, res, url, ctx) {
         const next = validateProfile(input, p);
         // Turning autopilot on (or changing its interval) schedules a run right away.
         const patch = { ...next };
+        // the extension's saved form answers, edited in the profile editor (left out = kept as they are)
+        if (input.learnedAnswers !== undefined) patch.learnedAnswers = cleanLearned(input.learnedAnswers);
         if (next.auto.enabled && (!p.auto?.enabled || next.auto.everyHours !== p.auto?.everyHours)) patch.nextRunAt = null;
         return json(res, 200, { profile: profileView(profiles.update(p.id, patch)) }), true;
       }
@@ -245,14 +301,118 @@ export async function handleApi(req, res, url, ctx) {
           facets: facets(stage), matches: list,
         }), true;
       }
+      if (seg[3] === 'jobs' && seg[4] === 'parse' && seg.length === 5 && m === 'POST') {
+        if (ctx.rateLimited(`tailor:${user.id}`, TAILOR_PER_MIN())) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
+        const body = await readJson(req, MAX_DESCRIPTION * 4 + 4000);
+        return json(res, 200, await parseJob(user, p, { text: body.text, url: body.url })), true;
+      }
+      if (seg[3] === 'jobs' && seg.length === 4 && m === 'POST') {
+        const body = await readJson(req, MAX_DESCRIPTION * 4 + 8000);
+        const f = addJobFields(body);
+        const description = cleanDescription(body.description);
+        const job = jobFromFields(f, description);
+        const fit = jobFit(job, candidateFrom({ stack: p.skills || [], knownSkills: p.knownSkills || [], years: p.yearsExperience ?? null }));
+        Object.assign(job, { matched: [], fit: fit.fit, matchedSkills: fit.matchedSkills, missingSkills: fit.missingSkills, fitNotes: fit.notes });
+        const { added } = queueJobs(p, [job], { reason: 'added' });
+        if (!added.length) {
+          const dup = matches.find((x) => x.profileId === p.id && (x.urlKey === normalizeUrl(job.url) || x.titleKey === `${job.title}|${job.company}`.toLowerCase().replace(/\s+/g, ' ')));
+          return json(res, 409, { error: `This job is already in the queue (${dup ? dup.status : 'known'}).`, match: dup || null }), true;
+        }
+        let item = matches.update(added[0].id, { description });
+        let note = '';
+        if (body.tailor && description.length >= 40) {
+          if (ctx.rateLimited(`tailor:${user.id}`, TAILOR_PER_MIN())) note = 'Added. Tailoring waits: too many requests this minute.';
+          else ({ item, note } = await applyTailor(user, p, item, {}));
+        }
+        return json(res, 201, { match: item, note }), true;
+      }
+    }
+
+    // ⚡ Auto apply, one job at a time (the page loops and shows the progress): full description, tailored letter
+    // (+ resume), then the "before you apply" check. Never submits anything: the person applies on the job site.
+    if (seg[1] === 'matches' && seg[2] && seg[3] === 'prepare' && m === 'POST') {
+      let item = matches.get(seg[2]);
+      const p = item && profiles.get(item.profileId);
+      if (!item || !canAccess(user, p)) return json(res, 404, { error: 'No such match.' }), true;
+      const body = await readJson(req, MAX_DESCRIPTION * 4 + 4000);
+      const pasted = typeof body.description === 'string' ? body.description : '';
+      const resume = body.resume !== false && Boolean(String(p.resumeText || '').trim());
+      const need = !item.tailored || (resume && !item.resume) || body.again === true || Boolean(pasted.trim());
+      let note = '';
+      let tailored = false;
+      if (need) {
+        if (ctx.rateLimited(`tailor:${user.id}`, TAILOR_PER_MIN())) return json(res, 429, { error: 'Tailor limit reached for this minute.', retryIn: 20 }), true;
+        try {
+          const r = await applyTailor(user, p, item, { description: pasted, resume });
+          item = r.item;
+          note = r.note;
+          tailored = true;
+        } catch (e) {
+          if (!(e instanceof UserError)) throw e;
+          // no description: the check says so (paste it); any other reason is kept on the job
+          const why = /description/i.test(e.message) ? null : e.message;
+          item = matches.update(item.id, { tailorError: why });
+          note = why || '';
+        }
+      }
+      const check = applyCheck(p, item);
+      item = matches.update(item.id, { check });
+      return json(res, 200, { match: item, check, tailored, note }), true;
+    }
+
+    // the job's full description: stored, or read from its company board's API (never from LinkedIn/Indeed/…)
+    if (seg[1] === 'matches' && seg[2] && seg[3] === 'description' && m === 'POST') {
+      const item = matches.get(seg[2]);
+      if (!item || !canAccess(user, profiles.get(item.profileId))) return json(res, 404, { error: 'No such match.' }), true;
+      if (ctx.rateLimited(`desc:${user.id}`, 30)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
+      const r = await loadDescription(item);
+      if (r.from === 'board') matches.update(item.id, { description: r.description });
+      return json(res, 200, r), true;
+    }
+    if (seg[1] === 'matches' && seg[2] && seg[3] === 'tailor' && m === 'POST') {
+      const item = matches.get(seg[2]);
+      const p = item && profiles.get(item.profileId);
+      if (!item || !canAccess(user, p)) return json(res, 404, { error: 'No such match.' }), true;
+      if (ctx.rateLimited(`tailor:${user.id}`, TAILOR_PER_MIN())) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
+      const body = await readJson(req, MAX_DESCRIPTION * 4 + 4000);
+      const r = await applyTailor(user, p, item, {
+        description: typeof body.description === 'string' ? body.description : '',
+        resume: typeof body.resume === 'boolean' ? body.resume : undefined,
+      });
+      return json(res, 200, { match: r.item, note: r.note }), true;
+    }
+    // the tailored resume as a file: /api/matches/:id/resume.pdf | .docx | .txt
+    const resumeFile = seg[1] === 'matches' && seg[2] && seg.length === 4 && seg[3].match(/^resume\.(pdf|docx|txt)$/);
+    if (resumeFile && m === 'GET') {
+      const item = matches.get(seg[2]);
+      if (!item || !canAccess(user, profiles.get(item.profileId))) return json(res, 404, { error: 'No such match.' }), true;
+      if (!item.resume?.doc) return json(res, 404, { error: 'This job has no tailored resume yet: click ✨ Tailor on it.' }), true;
+      const kind = resumeFile[1];
+      const doc = { name: profiles.get(item.profileId).fullName, ...item.resume.doc };
+      const slug = (t) => String(t || '').normalize('NFKD').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
+      const file = `${[slug(doc.name), 'Resume', slug(item.job.company)].filter(Boolean).join('-')}.${kind}`;
+      const body = kind === 'pdf' ? resumePdf(doc) : kind === 'docx' ? resumeDocx(doc) : Buffer.from(`${item.resume.text}\n`);
+      res.writeHead(200, {
+        'Content-Type': { pdf: 'application/pdf', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', txt: 'text/plain; charset=utf-8' }[kind],
+        'Content-Disposition': `attachment; filename="${file}"`, 'Content-Length': body.length,
+        'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store',
+      });
+      res.end(body);
+      return true;
     }
 
     // ------------------------------------------------------------ queue items
     if (seg[1] === 'matches' && seg[2] && m === 'PATCH') {
       const item = matches.get(seg[2]);
       if (!item || !canAccess(user, profiles.get(item.profileId))) return json(res, 404, { error: 'No such match.' }), true;
-      const { status, note } = await readJson(req);
+      const { status, note, coverLetter, opened } = await readJson(req, 20_000);
       const patch = {};
+      if (opened === true) patch.openedAt = new Date().toISOString(); // the autofill extension looks for this job
+      if (coverLetter !== undefined) {
+        const letter = String(coverLetter).replace(/\r/g, '').trim().slice(0, 6000);
+        if (!letter) throw new UserError('The cover letter is empty.');
+        patch.packet = { ...item.packet, coverLetter: letter };
+      }
       if (status !== undefined) {
         if (!MATCH_STATUSES.includes(status)) throw new UserError(`Status must be one of ${MATCH_STATUSES.join(', ')}.`);
         patch.status = status;
@@ -301,4 +461,47 @@ export async function handleApi(req, res, url, ctx) {
     if (e instanceof UserError || e instanceof GmailError) return json(res, 400, { error: e.message }), true;
     throw e;
   }
+}
+
+// ---------------------------------------------------------------- tailor helpers
+
+const WORK = ['remote', 'hybrid', 'onsite'];
+const TAILOR_PER_MIN = () => Number(process.env.TAILOR_PER_MIN) || 10; // Tailor calls (Claude costs money) per user per minute
+const text = (v, max) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+
+/** Check the Add job form. */
+function addJobFields(b = {}) {
+  const title = text(b.title, 150);
+  if (!title) throw new UserError('Enter the job title.');
+  let url = text(b.url, 1000);
+  try {
+    const u = new URL(url);
+    if (!/^https?:$/.test(u.protocol)) throw new Error();
+    url = u.href;
+  } catch {
+    throw new UserError('Enter the job\'s link (https://…), so you can open it from the queue.');
+  }
+  const money = (v) => {
+    if (v === '' || v == null) return null;
+    const n = Number(String(v).replace(/[$,\s]/g, '').replace(/k$/i, '000'));
+    if (!(n >= 1000 && n <= 2_000_000)) throw new UserError('Salary must be a yearly amount, e.g. 120000.');
+    return Math.round(n);
+  };
+  let salaryMin = money(b.salaryMin);
+  let salaryMax = money(b.salaryMax);
+  if (salaryMin != null && salaryMax != null && salaryMin > salaryMax) [salaryMin, salaryMax] = [salaryMax, salaryMin];
+  const skills = (Array.isArray(b.skills) ? b.skills : String(b.skills || '').split(','))
+    .map((s) => text(s, 40)).filter(Boolean).slice(0, 30);
+  return {
+    title, url, company: text(b.company, 120), location: text(b.location, 120),
+    workType: WORK.includes(b.workType) ? b.workType : 'onsite',
+    salaryMin: salaryMin ?? salaryMax, salaryMax: salaryMax ?? salaryMin, salaryText: text(b.salaryText, 80),
+    skills, platform: platformOf(url),
+  };
+}
+
+/** Tailor a queued job and save the result on it: { item, note }. */
+async function applyTailor(user, profile, item, { description, resume }) {
+  const r = await tailorMatch(user, profile, item, { description, resume });
+  return { item: saveTailored(item, r), note: r.note };
 }

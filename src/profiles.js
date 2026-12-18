@@ -100,7 +100,13 @@ export function validateProfile(input = {}, old = {}) {
     coverLetter: str(v.coverLetter, 5000) || DEFAULT_COVER_LETTER,
     // auto.depth: how deep scheduled runs search (wide/deep also search Google and use search-API credits;
     // "Search now" is always deep). auto.wide is kept for API clients: wide = depth isn't standard.
-    auto: { enabled: Boolean(v.auto?.enabled), everyHours, maxPerRun, depth: autoDepth(v.auto), wide: autoDepth(v.auto) !== 'standard' },
+    // auto.tailor (auto bid): new matches get their cover letter ('letter') or letter + resume ('all') tailored in the
+    // background, at most tailorMax a run. Applying stays a person's job.
+    auto: {
+      enabled: Boolean(v.auto?.enabled), everyHours, maxPerRun, depth: autoDepth(v.auto), wide: autoDepth(v.auto) !== 'standard',
+      tailor: ['letter', 'all'].includes(v.auto?.tailor) ? v.auto.tailor : 'off',
+      tailorMax: Math.min(Math.max(Number(v.auto?.tailorMax ?? 5) || 5, 1), 20),
+    },
   };
 }
 

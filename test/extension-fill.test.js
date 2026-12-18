@@ -1,0 +1,64 @@
+// The autofill extension's field matching (extension/fill.js): which profile value a form label asks for.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { urlKeys, yesNo, normQuestion, cleanLearned } from '../src/apply-lookup.js';
+
+await import('../extension/fill.js');
+const { keyFor, normQuestion: extNorm, NEVER_LEARN } = globalThis.JCFill;
+
+test('form labels -> profile fields', () => {
+  const cases = {
+    'First Name *': 'firstName', 'Legal first name | first_name': 'firstName', 'Last Name': 'lastName', 'Surname': 'lastName',
+    'Name *': 'fullName', 'Full name': 'fullName', 'Email *': 'email', 'Email address': 'email', 'Phone': 'phone', 'Mobile number': 'phone',
+    'LinkedIn Profile': 'linkedin', 'LinkedIn URL': 'linkedin', 'GitHub URL': 'github', 'Website': 'portfolio', 'Portfolio URL': 'portfolio',
+    'Location (City)': 'location', 'Current location': 'location', 'Current company': 'currentCompany', 'Current title': 'currentTitle',
+    'Are you legally authorized to work in the United States?': 'workAuthorization',
+    'Will you now or in the future require sponsorship for employment visa status (e.g. H-1B)?': 'sponsorship',
+    'Are you willing to relocate?': 'relocate', 'Cover Letter': 'coverLetter', 'Why do you want to work at Acme?': 'whyThisJob',
+    'What are your salary expectations?': 'salary', 'Desired compensation': 'salary', 'When can you start?': 'notice',
+    'How many years of experience do you have with React?': 'yearsExperience',
+  };
+  for (const [label, key] of Object.entries(cases)) assert.equal(keyFor(label), key, label);
+});
+
+test('personal and look-alike questions are left alone', () => {
+  for (const label of ['Gender', 'Race / Ethnicity', 'Veteran status', 'Disability status', 'Pronouns', 'Are you Hispanic/Latino?', 'Date of birth']) {
+    assert.equal(keyFor(label), 'skip', label);
+  }
+  for (const label of ['Company name of your last employer', 'Reference name', 'School name', 'How did you hear about us?', '']) {
+    assert.notEqual(keyFor(label), 'fullName', label);
+  }
+  assert.equal(keyFor('How did you hear about us?'), null);
+});
+
+test('job ids in application URLs; yes/no answers', () => {
+  const a = urlKeys('https://jobs.lever.co/acme/0a1b2c3d-1111-4222-8333-444455556666/apply');
+  const b = urlKeys('https://jobs.lever.co/acme/0a1b2c3d-1111-4222-8333-444455556666');
+  assert.ok([...a].some((k) => b.has(k)));
+  assert.ok(urlKeys('https://boards.greenhouse.io/embed/job_app?for=acme&token=4411223').has('id:4411223'));
+  assert.ok(urlKeys('https://jobs.smartrecruiters.com/Acme/744000123456-react-dev').has('id:744000123456'));
+  assert.ok(urlKeys('https://apply.workable.com/acme/j/AB12CD34EF/apply/').has('id:ab12cd34ef'));
+  assert.deepEqual(['Yes, US citizen', 'No', 'I do not need sponsorship', 'Green card holder', '', 'Maybe'].map(yesNo), ['yes', 'no', 'no', 'yes', '', '']);
+});
+
+test('learned answers: the extension and the server word questions the same way', () => {
+  const cases = [
+    ['Why do you want to work at Acme Corp? *', 'Acme Corp', 'why do you want to work at {company}'],
+    ['Are you comfortable working EST hours (required)', '', 'are you comfortable working est hours'],
+    ['Experience with C# / .NET?', '', 'experience with c# net'],
+    ['  Do you have a valid driver’s licence?  Optional', '', 'do you have a valid driver s licence'],
+    ['¿Hablas español?', '', 'hablas español'],
+  ];
+  for (const [text, company, want] of cases) {
+    assert.equal(normQuestion(text, company), want, text);
+    assert.equal(extNorm(text, company), want, `extension: ${text}`);
+  }
+  for (const q of ['Password', 'Passport number', 'Bank account number', 'Social Security Number', 'Date of birth', 'Verification code']) {
+    assert.ok(NEVER_LEARN.test(q.toLowerCase()), q);
+  }
+  for (const q of ['how did you hear about us', 'do you have a valid passport', 'do you have a valid driver’s licence']) assert.ok(!NEVER_LEARN.test(q), q);
+  assert.ok(NEVER_LEARN.test('driver’s license number'));
+  // the server keeps the newest answer per question, drops empty and personal ones
+  const kept = cleanLearned([{ label: 'Gender', value: 'x' }, { label: 'Notice?', value: '' }, { label: 'Team size?', value: '5', at: '2026-01-01T00:00:00Z' }]);
+  assert.deepEqual(kept.map((a) => [a.q, a.value, a.kind]), [['team size', '5', 'text']]);
+});

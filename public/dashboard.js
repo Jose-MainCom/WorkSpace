@@ -46,13 +46,17 @@
     });
     if (res.status === 401) { location.href = '/login.html'; throw new Error('Please log in.'); }
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    if (!res.ok) {
+      const err = new Error(data.error || `Request failed (${res.status})`);
+      err.status = res.status;
+      throw err;
+    }
     return data;
   }
   const counts = () => window.refreshNavCounts?.(me);
 
   // ---------------------------------------------------------------- routing
-  // #overview, #profiles, #edit/<id>, #queue[/<id>], #pipeline, #account, #admin
+  // #overview, #profiles, #edit/<id>, #queue[/<id>], #pipeline, #tailor, #account, #admin
   let lastView = '';
   async function route() {
     const [view, id] = (location.hash.slice(1) || 'overview').split('/');
@@ -64,6 +68,7 @@
       else if (view === 'queue') { $('view-queue').hidden = false; await showQueue(id); }
       else if (view === 'pipeline') { $('view-pipeline').hidden = false; await showBoard(); }
       else if (view === 'profiles') { $('view-profiles').hidden = false; await showProfiles(); }
+      else if (view === 'tailor') { $('view-tailor').hidden = false; header('Tailor (AI)', 'How job descriptions are read and cover letters are written: mode, AI service and key, model and letter style', [['Settings']]); await showTailorSettings(); }
       else if (view === 'account') { $('view-account').hidden = false; header('Gmail & account', 'Job-search API keys, Gmail job alerts, sign-in, API token and password', [['Settings']]); await showAccount(); }
       else if (view === 'admin' && me.role === 'admin') { $('view-admin').hidden = false; await showAdmin(); }
       else { $('view-overview').hidden = false; await showOverview(); }
@@ -204,6 +209,39 @@
 
   let editing = null;
   let editingResumeText = ''; // resume text kept with the profile (not shown in the form)
+  // answers the autofill extension learned (profile.learnedAnswers); sent back on save only when edited here
+  let editingLearned = [];
+  let learnedDirty = false;
+  function renderLearned() {
+    const box = $('learnedBox');
+    box.hidden = !editing;
+    $('learnedCount').textContent = editingLearned.length ? `(${editingLearned.length})` : '';
+    $('learnedClear').hidden = !editingLearned.length;
+    const list = $('learnedList');
+    if (!editingLearned.length) {
+      list.innerHTML = '<p class="meta empty-learned">None yet. When you answer a question on an application form yourself, the extension remembers it here.</p>';
+      return;
+    }
+    list.innerHTML = editingLearned.map((a, i) => `<div class="learned-row">
+        <div class="lq"><b>${esc(a.label || a.q)}</b><span class="meta">${a.company ? `${esc(a.company)} · ` : ''}${esc(String(a.at || '').slice(0, 10))}</span></div>
+        ${a.value.length > 80 || a.value.includes('\n')
+    ? `<textarea rows="3" maxlength="3000" data-li="${i}" aria-label="Answer">${esc(a.value)}</textarea>`
+    : `<input maxlength="3000" data-li="${i}" value="${esc(a.value)}" aria-label="Answer">`}
+        <button type="button" class="btn ghost small" data-ldel="${i}" aria-label="Forget this answer">✕</button>
+      </div>`).join('');
+    list.querySelectorAll('[data-li]').forEach((el) => {
+      el.oninput = () => { editingLearned[Number(el.dataset.li)].value = el.value; learnedDirty = true; };
+    });
+    list.querySelectorAll('[data-ldel]').forEach((b) => {
+      b.onclick = () => { editingLearned.splice(Number(b.dataset.ldel), 1); learnedDirty = true; renderLearned(); };
+    });
+  }
+  $('learnedClear').onclick = () => {
+    if (!confirm('Forget all the answers the extension remembered for this profile? (Saved when you save the profile.)')) return;
+    editingLearned = [];
+    learnedDirty = true;
+    renderLearned();
+  };
   async function showEditor(id) {
     await loadRegions();
     $('formError').textContent = '';
@@ -222,6 +260,9 @@
     set('pSkills', (p.skills || []).join(', ')); set('pMatch', p.match || 'any'); set('pCountry', p.country || 'us');
     set('pKnown', (p.knownSkills || []).join(', ')); set('pMinFit', String(p.minFit || 0));
     editingResumeText = p.resumeText || '';
+    editingLearned = (p.learnedAnswers || []).map((a) => ({ ...a }));
+    learnedDirty = false;
+    renderLearned();
     $('pResumeMsg').textContent = '';
     set('pDays', String(p.days || 7)); set('pSalMin', p.salaryMin); set('pSalMax', p.salaryMax);
     set('pExclude', (p.exclude || []).join(', ')); set('pPlatforms', (p.platforms || []).join(', '));
@@ -231,6 +272,7 @@
     $('autoOn').checked = Boolean(p.auto?.enabled);
     $('autoDepth').value = autoDepth(p.auto);
     set('autoEvery', String(p.auto?.everyHours || 6)); set('autoMax', p.auto?.maxPerRun || 25);
+    set('autoTailor', p.auto?.tailor || 'off'); set('autoTailorMax', p.auto?.tailorMax || 5);
     document.querySelectorAll('#pWork .toggle').forEach((b) => b.classList.toggle('on', (p.workTypes || []).includes(b.dataset.v)));
   }
 
@@ -249,7 +291,9 @@
         noticePeriod: v('aNotice'), salaryExpectation: v('aSalary'), extra: v('aExtra'),
       },
       coverLetter: $('pCover').value,
-      auto: { enabled: $('autoOn').checked, everyHours: Number(v('autoEvery')), maxPerRun: Number(v('autoMax')), depth: $('autoDepth').value },
+      auto: { enabled: $('autoOn').checked, everyHours: Number(v('autoEvery')), maxPerRun: Number(v('autoMax')), depth: $('autoDepth').value, tailor: v('autoTailor'), tailorMax: Number(v('autoTailorMax')) },
+      // only when edited here: the extension may have learned new answers since the editor opened
+      ...(learnedDirty && { learnedAnswers: editingLearned.filter((a) => a.value.trim()) }),
     };
   }
 
@@ -330,6 +374,9 @@
         $('queueTabs').innerHTML = '';
         $('queueProfileSel').innerHTML = '';
         $('queueCsv').hidden = true;
+        $('addJobBtn').hidden = true;
+        $('autoApplyBtn').hidden = true;
+        $('addJob').hidden = true;
         $('queueFilters').hidden = true;
         $('queueList').innerHTML = '<div class="empty"><strong>No profiles yet</strong>The apply queue fills up once a profile has searched.<br><a class="primary" href="#edit/new">+ New profile</a></div>';
         return;
@@ -339,7 +386,11 @@
       history.replaceState(null, '', `#queue/${pick.id}`);
       id = pick.id;
     }
-    if (queueProfile?.id !== id) queueStatus = 'new';
+    if (queueProfile?.id !== id) {
+      queueStatus = 'new';
+      if (queueProfile) resetAddJob();
+      if (!aa.running) { $('autoApply').hidden = true; aa.results = []; }
+    }
     queueProfile = (await api(`/api/profiles/${encodeURIComponent(id)}`)).profile;
     localStorage.setItem('jc.queueProfile', id);
     const p = queueProfile;
@@ -350,6 +401,8 @@
     $('queueProfileSel').value = p.id;
     $('queueEdit').href = `#edit/${p.id}`;
     $('queueCsv').hidden = false;
+    $('addJobBtn').hidden = false;
+    $('autoApplyBtn').hidden = false;
     $('queueFilters').hidden = false;
     updateCsvLink();
     const run = p.lastRun;
@@ -494,6 +547,11 @@
         <div class="tags">
           <span class="pill ${esc(j.workType)}">${esc(j.workType)}</span>
           ${m.foundBy === 'gmail' ? `<span class="pill alert" title="From a job-alert email in your Gmail">${esc(PLATFORM[j.platform] || j.platform)} alert</span>` : ''}
+          ${m.foundBy === 'added' ? '<span class="pill added" title="You added this job from its description">added by you</span>' : ''}
+          ${m.tailored ? `<span class="pill tailored" title="Cover letter tailored to this job ${esc(day(m.tailored.at))}">✨ tailored</span>` : ''}
+          ${m.tailorPending ? '<span class="pill pending" title="Auto bid: tailoring in the background, check back in a few minutes">⏳ tailoring soon</span>' : ''}
+          ${m.tailorError ? `<span class="pill bad" title="${esc(m.tailorError)}">tailoring failed</span>` : ''}
+          ${m.check ? checkPill(m.check) : ''}
           ${(j.matchedSkills || j.matched || []).map((s) => `<span class="pill stack">${hl(s)}</span>`).join('')}
           ${j.missingSkills?.length ? `<span class="muted">lacks ${esc(j.missingSkills.join(', '))}</span>` : ''}
         </div>
@@ -501,15 +559,558 @@
           <a class="btn" href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer" data-act="open">Open job ↗</a>
           <button type="button" class="btn" data-act="copy">Copy cover letter</button>
           <button type="button" class="btn" data-act="packet">Application details</button>
+          <button type="button" class="btn tailor-btn" data-act="tailor" title="Read the job description and tailor the cover letter, answers and resume to it">✨ Tailor</button>
+          ${m.resume ? `<a class="btn" href="${resumeUrl(m, 'pdf')}" download title="The resume tailored for this job, ready to upload">⤓ Resume</a>` : ''}
           ${['new', 'saved'].includes(m.status) ? '<button type="button" class="btn good" data-act="applied">✓ Mark applied</button>' : ''}
           ${m.status === 'new' ? '<button type="button" class="btn ghost" data-act="skip">Skip</button>' : ''}
           <span class="meta">${esc(NEXT_STEP[m.status] || '')}</span>
           <select data-act="status" aria-label="Status">${Object.entries(STATUS_LABEL).map(([s, l]) => `<option value="${s}" ${s === m.status ? 'selected' : ''}>${l}</option>`).join('')}</select>
         </div>
+        ${m.check && ['new', 'saved'].includes(m.status) ? checkDetails(m.check) : ''}
         <div class="packet" hidden></div>
+        <div class="tailor-box" hidden></div>
       </article>`;
     }).join('') + more;
+    if (openTailor && matchesById[openTailor]) {
+      const card = $('queueList').querySelector(`.job[data-id="${CSS.escape(openTailor)}"]`);
+      if (card) { renderTailor(card, matchesById[openTailor]); card.scrollIntoView({ block: 'nearest' }); }
+    }
+    openTailor = null;
   }
+
+  // ---------------------------------------------------------------- ⚡ Auto apply
+  // Prepares the listed jobs one at a time (POST /api/matches/:id/prepare): full description, letter, resume and the
+  // "before you apply" check (apply-check.js). It never submits: the person applies on each job site.
+  const CHECK = {
+    ready: { icon: '✓', label: 'ready to apply', cls: 'ok' },
+    review: { icon: '⚠', label: 'check first', cls: 'warn' },
+    blocked: { icon: '⛔', label: 'needs you', cls: 'bad' },
+  };
+  const KIND_LABEL = {
+    skills: 'Skills to study', years: 'More experience asked', worktype: 'Work type you don\'t look for', location: 'Different state (on-site / hybrid)',
+    salary: 'Pay below your minimum', clearance: 'Security clearance', citizenship: 'US citizens only', sponsorship: 'No visa sponsorship',
+    degree: 'Degree required', certification: 'Certification mentioned', travel: 'Travel', language: 'Language', shift: 'On-call / shifts',
+    drug: 'Background check', description: 'Full description missing', resume: 'No resume in the profile', tailor: 'Tailoring failed',
+  };
+  const checkPill = (c) => {
+    const v = CHECK[c.level] || CHECK.review;
+    const n = c.blockers.length + c.warnings.length;
+    return `<span class="pill chk ${v.cls}" title="Before you apply: ${esc([...c.blockers, ...c.warnings].map((x) => x.text).join(' ') || 'nothing found to worry about')}">${v.icon} ${v.label}${n ? ` · ${n}` : ''}</span>`;
+  };
+  const checkItems = (c) => [...c.blockers.map((x) => `<li class="bad">${esc(x.text)}</li>`), ...c.warnings.map((x) => `<li>${esc(x.text)}</li>`)].join('');
+  const checkDetails = (c) => `<details class="check-box ${CHECK[c.level]?.cls || ''}" ${c.level === 'blocked' ? 'open' : ''}>
+      <summary>Before you apply${c.blockers.length + c.warnings.length ? `: ${plural(c.blockers.length + c.warnings.length, 'thing')} to cover` : ': nothing found to worry about'}</summary>
+      ${c.blockers.length + c.warnings.length ? `<ul>${checkItems(c)}</ul>` : ''}
+      <p class="meta">How to apply: ${esc(c.how)}</p></details>`;
+
+  const aa = { running: false, stop: false, results: [] };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // the jobs listed right now (with the filters), in their order, that can still be applied to
+  const aaCandidates = () => [...$('queueList').querySelectorAll('.job')].map((el) => matchesById[el.dataset.id])
+    .filter((m) => m && ['new', 'saved'].includes(m.status));
+
+  async function openAutoApply() {
+    if (aa.running) { $('autoApply').hidden = false; return; }
+    const list = aaCandidates();
+    if (!list.length) { flash('No jobs to prepare here: open "New" (or clear the filters), or click "Search now" first.', true); return; }
+    const opts = [10, 25, 50].filter((n) => n < list.length);
+    $('aaCount').innerHTML = opts.map((n) => `<option value="${n}">First ${n}</option>`).join('')
+      + `<option value="${list.length}" ${list.length <= 25 ? 'selected' : ''}>All ${plural(list.length, 'listed job')}</option>`;
+    if (list.length > 25) $('aaCount').value = '25';
+    if (!tailorInfo) await loadTailorInfo().catch(() => {});
+    $('aaEngine').textContent = isAi(tailorInfo)
+      ? `Letters and resumes are written by ${engineText(tailorInfo)}. Each job uses 1–2 AI requests.`
+      : 'No AI service is set up, so the built-in rules prepare each job (letter from your template, skills reordered). Set one up in Settings → Tailor (AI) for letters and resumes written for each job.';
+    $('aaSetup').hidden = false;
+    $('aaRun').hidden = !aa.results.length;
+    $('autoApply').hidden = false;
+    $('autoApply').scrollIntoView({ block: 'nearest' });
+  }
+
+  function aaRow(r) {
+    const m = r.match;
+    const j = m?.job || r.job;
+    if (r.error) return `<li class="aa-item bad"><div class="aa-head"><b>${esc(j.title)}</b> <span class="meta">${esc(j.company || '')}</span></div><p class="aa-err">Couldn't prepare it: ${esc(r.error)}</p></li>`;
+    const c = r.check;
+    const v = CHECK[c.level];
+    return `<li class="aa-item ${v.cls}" data-id="${esc(m.id)}">
+      <div class="aa-head"><span class="pill chk ${v.cls}">${v.icon} ${v.label}</span>
+        <a href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer"><b>${esc(j.title)}</b></a>
+        <span class="meta">${esc(j.company || '')}${j.location ? ` · ${esc(j.location)}` : ''} · ${esc(PLATFORM[j.platform] || j.platform || '')}${j.fit != null ? ` · ${j.fit}% fit` : ''}</span></div>
+      ${c.blockers.length + c.warnings.length ? `<ul class="aa-why">${checkItems(c)}</ul>` : ''}
+      <p class="meta">${esc(c.how)}${r.note ? ` <span class="aa-note">${esc(r.note)}</span>` : ''}</p>
+      <div class="tags actions-row">
+        <a class="btn small" href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer" data-aa="open">Open job ↗</a>
+        <button type="button" class="btn small" data-aa="copy">Copy letter</button>
+        ${m.resume ? `<a class="btn small" href="${resumeUrl(m, 'pdf')}" download>⤓ Resume PDF</a><a class="btn small" href="${resumeUrl(m, 'docx')}" download>⤓ Word</a>` : ''}
+        ${m.status === 'applied' ? '<span class="pill status-applied">Applied</span>' : '<button type="button" class="btn small good" data-aa="applied">✓ Mark applied</button>'}
+      </div></li>`;
+  }
+
+  // Counts, then the restrictions found across the batch: what to study or be ready for, with how many jobs ask.
+  function aaSummary(done) {
+    const ok = aa.results.filter((r) => !r.error);
+    const n = (lvl) => ok.filter((r) => r.check.level === lvl).length;
+    const failed = aa.results.length - ok.length;
+    $('aaCounts').innerHTML = `<span class="pill chk ok">✓ ${n('ready')} ready</span><span class="pill chk warn">⚠ ${n('review')} to check</span>`
+      + `<span class="pill chk bad">⛔ ${n('blocked')} need you</span>${failed ? `<span class="pill bad">${failed} failed</span>` : ''}`;
+    const kinds = {};
+    const skills = {};
+    for (const r of ok) {
+      for (const x of [...r.check.blockers, ...r.check.warnings]) if (x.kind !== 'skills') (kinds[x.kind] ||= []).push(r.match.job.title);
+      for (const sk of r.check.study) skills[sk] = (skills[sk] || 0) + 1;
+    }
+    const skillList = Object.entries(skills).sort((a, b) => b[1] - a[1]);
+    const kindList = Object.entries(kinds).sort((a, b) => b[1].length - a[1].length);
+    if (!skillList.length && !kindList.length) { $('aaAlert').hidden = true; return; }
+    $('aaAlert').hidden = false;
+    $('aaAlert').innerHTML = `<h4>${done ? 'Restrictions found: study and cover these before you apply' : 'Restrictions found so far'}</h4>
+      ${skillList.length ? `<p><b>Skills to study</b> (jobs asking): ${skillList.map(([sk, c]) => `<span class="pill stack">${esc(sk)} ×${c}</span>`).join(' ')}</p>` : ''}
+      ${kindList.length ? `<ul>${kindList.map(([kind, titles]) => `<li><b>${esc(KIND_LABEL[kind] || kind)}</b>: ${plural(titles.length, 'job')}
+        <span class="meta">(${esc([...new Set(titles)].slice(0, 4).join(', '))}${titles.length > 4 ? '…' : ''})</span></li>`).join('')}</ul>` : ''}`;
+  }
+
+  async function runAutoApply() {
+    const resume = $('aaResume').checked;
+    const skipDone = $('aaSkipDone').checked;
+    const list = aaCandidates().filter((m) => !(skipDone && m.check && m.tailored && (!resume || m.resume)))
+      .slice(0, Number($('aaCount').value) || 0);
+    if (!list.length) { flash('Every listed job is already prepared. Untick "Skip jobs already prepared" to do them again.'); return; }
+    Object.assign(aa, { running: true, stop: false, results: [] });
+    $('aaSetup').hidden = true;
+    $('aaRun').hidden = false;
+    $('aaList').innerHTML = '';
+    $('aaAlert').hidden = true;
+    $('aaNext').hidden = true;
+    $('aaStop').hidden = false;
+    $('autoApplyBtn').textContent = '⚡ Auto apply (running)';
+    const bar = $('aaBar');
+    bar.setAttribute('aria-valuemax', String(list.length));
+    const show = (i, text) => {
+      bar.setAttribute('aria-valuenow', String(i));
+      bar.firstElementChild.style.width = `${Math.round((i / list.length) * 100)}%`;
+      $('aaNow').textContent = text;
+    };
+    for (const [i, m] of list.entries()) {
+      if (aa.stop) break;
+      show(i, `Preparing ${i + 1} of ${list.length}: ${m.job.title}${m.job.company ? ` at ${m.job.company}` : ''}…`);
+      let r;
+      for (;;) {
+        try {
+          r = await api(`/api/matches/${encodeURIComponent(m.id)}/prepare`, { method: 'POST', body: { resume } });
+          break;
+        } catch (err) {
+          if (err.status === 429 && !aa.stop) {
+            show(i, `Waiting: Tailor allows only so many jobs a minute. Going on with ${i + 1} of ${list.length} shortly…`);
+            await sleep(20_000);
+            continue;
+          }
+          // the page is newer than the server's code (the server wasn't restarted after an update)
+          if (err.status === 404 && /unknown endpoint/i.test(err.message)) {
+            aa.stop = true;
+            flash('The server is running older code than this page: restart it (stop it, then run "npm start" again) and reload the page.', true, 0);
+          }
+          r = { error: err.message, job: m.job };
+          break;
+        }
+      }
+      if (r.match) matchesById[m.id] = r.match;
+      aa.results.push(r);
+      $('aaList').insertAdjacentHTML('beforeend', aaRow(r));
+      aaSummary(false);
+    }
+    const stopped = aa.stop;
+    aa.running = false;
+    show(aa.results.length, `${stopped ? 'Stopped' : 'Done'}: ${plural(aa.results.length, 'job')} prepared. Open each one, apply on the site, then click "Mark applied".`);
+    $('aaStop').hidden = true;
+    $('aaNext').hidden = !aa.results.some((r) => r.match && ['new', 'saved'].includes(r.match.status));
+    $('autoApplyBtn').textContent = '⚡ Auto apply';
+    aaSummary(true);
+    const ok = aa.results.filter((r) => !r.error);
+    const blocked = ok.filter((r) => r.check.level === 'blocked').length;
+    const review = ok.filter((r) => r.check.level === 'review').length;
+    flash(`Auto apply ${stopped ? 'stopped' : 'finished'}: ${ok.length - blocked - review} ready${review ? `, ${review} with restrictions to check` : ''}${blocked ? `, ${blocked} need you (see the list)` : ''}.`, Boolean(blocked), 15000);
+    await loadMatches().catch(() => {});
+  }
+
+  // ---------------------------------------------------------------- ▶ Apply one by one (guided)
+  // One job at a time: open it on its site, upload the tailored resume, paste the letter and answers, then
+  // "I applied — next". The person submits every application; this only removes the busywork around it.
+  const am = { list: [], i: 0, stats: { applied: 0, skipped: 0, later: 0 }, busy: false };
+  const amJob = () => am.list[am.i];
+
+  function startApplyMode(list) {
+    if (!list.length) { flash('No jobs to apply to here: they are all applied or skipped.', true); return; }
+    Object.assign(am, { list: list.map((m) => ({ ...m })), i: 0, stats: { applied: 0, skipped: 0, later: 0 } });
+    $('applyMode').hidden = false;
+    document.body.classList.add('am-open');
+    renderApplyMode();
+  }
+  // From Auto apply's results (ready, then to check, then needs you) or else the jobs listed in the queue.
+  function applyModeList() {
+    const order = { ready: 0, review: 1, blocked: 2 };
+    const fromRun = aa.results.filter((r) => r.match && ['new', 'saved'].includes(r.match.status))
+      .map((r) => matchesById[r.match.id] || r.match);
+    const list = fromRun.length ? fromRun : aaCandidates();
+    return list.map((m, n) => ({ m, n })).sort((a, b) => (order[a.m.check?.level] ?? 1) - (order[b.m.check?.level] ?? 1) || a.n - b.n).map((x) => x.m);
+  }
+  async function exitApplyMode() {
+    $('applyMode').hidden = true;
+    document.body.classList.remove('am-open');
+    const { applied, skipped } = am.stats;
+    if (applied || skipped) flash(`Applied to ${plural(applied, 'job')}${skipped ? `, skipped ${skipped}` : ''}. They are in Track applications.`, false, 10000);
+    counts();
+    await loadMatches().catch(() => {});
+  }
+
+  function renderApplyMode() {
+    const total = am.list.length;
+    const st = am.stats;
+    const top = `<div class="am-top">
+        <div><b id="amTitle">Apply one by one</b>
+          <span class="meta">${am.i < total ? `Job ${am.i + 1} of ${total}` : 'Finished'} · ${st.applied} applied · ${st.skipped} skipped · ${st.later} for later</span></div>
+        <div class="am-bar" role="progressbar" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${Math.min(am.i, total)}"><span style="width:${Math.round((Math.min(am.i, total) / total) * 100)}%"></span></div>
+        <button type="button" class="btn small" data-am="exit">Exit <kbd>Esc</kbd></button></div>`;
+    if (am.i >= total) {
+      $('amPanel').innerHTML = `${top}<div class="am-done"><h2>🎉 Done</h2>
+        <p>You applied to <b>${plural(st.applied, 'job')}</b>${st.skipped ? `, skipped ${st.skipped}` : ''}${st.later ? ` and left ${st.later} for later` : ''}.</p>
+        <p class="meta">Applied jobs are in Track applications. Move them along when you hear back.</p>
+        <div class="tags actions-row">${am.i > 0 ? '<button type="button" class="btn" data-am="back">← Back</button>' : ''}
+          <button type="button" class="primary" data-am="exit">Back to the queue</button></div></div>`;
+      $('amPanel').querySelector('[data-am="exit"].primary').focus();
+      return;
+    }
+    const m = amJob();
+    const j = m.job;
+    const c = m.check;
+    const t = m.tailored;
+    const site = PLATFORM[j.platform] || j.platform || 'the job site';
+    const sal = j.salaryMin || j.salaryMax ? `${k(j.salaryMin)}${j.salaryMax && j.salaryMax !== j.salaryMin ? `–${k(j.salaryMax)}` : ''}` : '';
+    const fields = Object.entries(m.packet?.fields || {}).filter(([, v]) => v);
+    if (t?.whyThisJob) fields.push(['Why this job?', t.whyThisJob]);
+    const needsDesc = c ? c.blockers.some((b) => b.kind === 'description') : String(m.description || '').length < 300;
+    const done = m.status === 'applied' ? '<span class="pill status-applied">Applied</span>' : m.status === 'skipped' ? '<span class="pill status-skipped">Skipped</span>' : '';
+    $('amPanel').innerHTML = `${top}
+      <div class="am-job">
+        <div class="am-head">
+          <div><h2>${j.fit != null ? `<span class="fit ${j.fit >= 70 ? 'hi' : j.fit >= 40 ? 'mid' : 'lo'}">${j.fit}% fit</span>` : ''}${esc(j.title)} ${done}</h2>
+            <div class="meta">${esc(j.company || '')}${j.location ? ` · ${esc(j.location)}` : ''} · ${esc(j.workType || '')} · ${esc(site)}${sal ? ` · ${sal}` : ''}</div></div>
+          ${c ? checkPill(c) : ''}
+        </div>
+        ${c && c.blockers.length + c.warnings.length ? `<ul class="am-why">${checkItems(c)}</ul>` : ''}
+        ${needsDesc ? `<div class="am-paste"><label class="label">Paste the job description
+            <span class="meta">The full description isn't available from ${esc(site)} here: open the job (step 1), copy its description and paste it below. The letter and resume are then written for it and its requirements checked.</span>
+            <textarea class="am-desc" rows="5" maxlength="30000" placeholder="Paste the full job description…"></textarea></label>
+          <button type="button" class="primary" data-am="prepare">⚡ Prepare with this description</button></div>`
+        : !t ? `<p class="am-prep">Not prepared yet: no cover letter or resume written for this job.
+          <button type="button" class="btn small" data-am="prepare">⚡ Prepare it now</button></p>` : ''}
+      </div>
+      <div class="am-steps">
+        <section class="am-step"><h3><span class="am-n">1</span>Open the job</h3>
+          <a class="primary am-open" data-am="open" href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer">Open on ${esc(site)} ↗ <kbd>O</kbd></a>
+          <p class="meta">${esc(c?.how || 'Apply on the job site. It may ask you to sign in or create an account.')}</p></section>
+        <section class="am-step"><h3><span class="am-n">2</span>Upload the resume</h3>
+          ${m.resume ? `<div class="tags"><a class="btn" href="${resumeUrl(m, 'pdf')}" download>⤓ PDF</a><a class="btn" href="${resumeUrl(m, 'docx')}" download>⤓ Word</a></div>
+            <p class="meta">Tailored for this job${m.resume.changes?.length ? `: ${esc(m.resume.changes[0])}` : ''}</p>`
+          : '<p class="meta">No resume tailored for this job: use your usual one, or click "Prepare it now".</p>'}</section>
+        <section class="am-step wide"><h3><span class="am-n">3</span>Cover letter <button type="button" class="btn small" data-am="copy-letter">Copy <kbd>C</kbd></button>
+          <span class="meta am-saved" aria-live="polite"></span></h3>
+          <textarea class="am-letter" rows="9" maxlength="6000" aria-label="Cover letter">${esc(m.packet?.coverLetter || '')}</textarea></section>
+        <section class="am-step wide"><h3><span class="am-n">4</span>Answers for the form</h3>
+          ${fields.length ? `<table class="site-table am-fields">${fields.map(([label, v]) => `<tr><th>${esc(label)}</th><td>${esc(v)}</td>
+            <td><button type="button" class="btn small" data-copy="${esc(v)}">Copy</button></td></tr>`).join('')}</table>`
+          : '<p class="meta">Fill in the profile\'s contact details and answers (Profiles & resume) to have them here.</p>'}
+          ${m.packet?.extra ? `<details><summary>Other answers</summary><pre>${esc(m.packet.extra)}</pre></details>` : ''}</section>
+      </div>
+      <div class="am-actions">
+        <button type="button" class="btn" data-am="back" ${am.i === 0 ? 'disabled' : ''}>← Back</button>
+        <span class="am-gap"></span>
+        <button type="button" class="btn ghost" data-am="skip" title="Not interested: move it to Skipped">Skip job <kbd>S</kbd></button>
+        <button type="button" class="btn" data-am="later" title="Leave it in the queue and go on">Not now <kbd>→</kbd></button>
+        <button type="button" class="primary" data-am="applied">✓ I applied — next <kbd>A</kbd></button>
+      </div>`;
+  }
+
+  // a letter edited here is saved before moving on (and when copied)
+  async function amSaveLetter() {
+    const m = amJob();
+    const ta = $('amPanel').querySelector('.am-letter');
+    if (!m || !ta || ta.value === (m.packet?.coverLetter || '') || !ta.value.trim()) return;
+    const r = await api(`/api/matches/${encodeURIComponent(m.id)}`, { method: 'PATCH', body: { coverLetter: ta.value } });
+    am.list[am.i] = r.match;
+    matchesById[m.id] = r.match;
+    const note = $('amPanel').querySelector('.am-saved');
+    if (note) note.textContent = 'Saved.';
+  }
+  async function amStatus(status) {
+    const m = amJob();
+    const r = await api(`/api/matches/${encodeURIComponent(m.id)}`, { method: 'PATCH', body: { status } });
+    am.list[am.i] = r.match;
+    matchesById[m.id] = r.match;
+  }
+
+  async function amAct(act, el) {
+    if (am.busy && act !== 'exit') return;
+    const m = amJob();
+    am.busy = true;
+    try {
+      if (act === 'exit') { await amSaveLetter().catch(() => {}); await exitApplyMode(); return; }
+      if (act === 'back') { await amSaveLetter(); am.i = Math.max(0, am.i - 1); renderApplyMode(); return; }
+      if (!m) return;
+      if (act === 'open') {
+        const r = await api(`/api/matches/${encodeURIComponent(m.id)}`, { method: 'PATCH', body: { opened: true, ...(m.status === 'new' && { status: 'saved' }) } }).catch(() => null);
+        if (r) { am.list[am.i] = r.match; matchesById[m.id] = r.match; }
+      } else if (act === 'copy-letter') {
+        await copy($('amPanel').querySelector('.am-letter').value);
+        await amSaveLetter();
+      } else if (act === 'prepare') {
+        const pasted = $('amPanel').querySelector('.am-desc')?.value.trim() || '';
+        if ($('amPanel').querySelector('.am-desc') && pasted.length < 100) { flash('Paste the whole job description first (open the job, copy it, paste it here).', true); return; }
+        el.disabled = true;
+        el.textContent = 'Preparing… (up to a minute)';
+        const r = await api(`/api/matches/${encodeURIComponent(m.id)}/prepare`, { method: 'POST', body: { resume: true, ...(pasted && { description: pasted }) } });
+        am.list[am.i] = r.match;
+        matchesById[m.id] = r.match;
+        renderApplyMode();
+        if (r.note) flash(r.note, false, 10000);
+      } else if (['applied', 'skip', 'later'].includes(act)) {
+        await amSaveLetter();
+        if (act === 'applied' && m.status !== 'applied') { await amStatus('applied'); am.stats.applied++; }
+        if (act === 'skip' && m.status !== 'skipped') { await amStatus('skipped'); am.stats.skipped++; }
+        if (act === 'later') am.stats.later++;
+        am.i++;
+        renderApplyMode();
+        $('amPanel').scrollTop = 0;
+      }
+    } catch (err) {
+      flash(err.message, true);
+      if (act === 'prepare') renderApplyMode();
+    } finally { am.busy = false; }
+  }
+
+  $('applyMode').addEventListener('click', (e) => {
+    const cp = e.target.closest('[data-copy]');
+    if (cp) { copy(cp.dataset.copy); return; }
+    const b = e.target.closest('[data-am]');
+    if (b) amAct(b.dataset.am, b);
+    else if (e.target === $('applyMode')) amAct('exit');
+  });
+  document.addEventListener('keydown', (e) => {
+    if ($('applyMode').hidden || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === 'Escape') { e.preventDefault(); amAct('exit'); return; }
+    if (e.target.closest('input, textarea, select')) return;
+    const key = { o: 'open', c: 'copy-letter', a: 'applied', s: 'skip', ArrowRight: 'later', ArrowLeft: 'back' }[e.key.length === 1 ? e.key.toLowerCase() : e.key];
+    if (!key) return;
+    e.preventDefault();
+    if (key === 'open') { $('amPanel').querySelector('[data-am="open"]')?.click(); return; }
+    amAct(key);
+  });
+  $('aaGuide').onclick = () => startApplyMode(applyModeList());
+  $('aaGuideDone').onclick = () => startApplyMode(applyModeList());
+
+  $('autoApplyBtn').onclick = () => openAutoApply().catch((err) => flash(err.message, true));
+  $('aaClose').onclick = () => { $('autoApply').hidden = true; };
+  $('aaStart').onclick = () => runAutoApply().catch((err) => { aa.running = false; flash(err.message, true); });
+  $('aaStop').onclick = () => { aa.stop = true; $('aaNow').textContent = 'Stopping after this job…'; };
+  $('aaList').addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-aa]');
+    if (!btn) return;
+    const id = btn.closest('[data-id]').dataset.id;
+    const r = aa.results.find((x) => x.match?.id === id);
+    try {
+      if (btn.dataset.aa === 'open') api(`/api/matches/${encodeURIComponent(id)}`, { method: 'PATCH', body: { opened: true } }).catch(() => {});
+      if (btn.dataset.aa === 'copy') await copy(r.match.packet.coverLetter);
+      if (btn.dataset.aa === 'applied') {
+        const u = await api(`/api/matches/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status: 'applied' } });
+        r.match = u.match;
+        btn.closest('.aa-item').outerHTML = aaRow(r);
+        flash(`Marked applied: ${u.match.job.title}.`);
+        counts();
+        loadMatches().catch(() => {});
+      }
+    } catch (err) { flash(err.message, true); }
+  });
+
+  // ---------------------------------------------------------------- tailor (job description -> fields, cover letter)
+  let tailorInfo = null;
+  let openTailor = null; // match id whose Tailor box opens after the next list render
+  const isAi = (t) => t?.engine === 'ai' || t?.engine === 'claude'; // 'claude': saved before other AI services
+  const engineText = (t) => (isAi(t) ? `${t.provider && t.provider !== 'anthropic' ? `${t.who} · ${t.model}` : t.modelLabel || 'Claude'}${t.own ? ' · your key' : ''}`
+    : t?.engine === 'none' ? 'AI only: not set up' : 'Built-in rules');
+  // who made a saved result: "Gemini (gemini-x-flash)", "Claude", "the built-in rules"
+  const madeBy = (r) => (isAi(r) ? `${r.who || 'Claude'}${r.model ? ` (${r.model})` : ''}` : 'the built-in rules');
+  const aiName = () => (isAi(tailorInfo) ? tailorInfo.who || 'Claude' : '');
+  async function loadTailorInfo() {
+    try { tailorInfo = await api('/api/me/tailor'); } catch { tailorInfo = { engine: 'rules' }; }
+    const el = $('tailorEngine');
+    el.textContent = engineText(tailorInfo);
+    el.className = `engine ${isAi(tailorInfo) ? 'ai' : tailorInfo.engine}`;
+    el.title = isAi(tailorInfo)
+      ? `${tailorInfo.who} reads the description and writes each cover letter. Change the service, model or mode in Settings → Tailor (AI).`
+      : tailorInfo.engine === 'none' ? `${tailorInfo.why} Change it in Settings → Tailor (AI).`
+        : 'Free built-in rules. Set up an AI service in Settings → Tailor (AI) (Gemini, Groq and OpenRouter have free plans) for better field reading and a cover letter written for each job.';
+    return tailorInfo;
+  }
+
+  const resumeUrl = (m, kind) => `/api/matches/${encodeURIComponent(m.id)}/resume.${kind}`;
+
+  function renderTailor(card, m) {
+    const box = card.querySelector('.tailor-box');
+    const t = m.tailored;
+    const desc = m.description || m.job.snippet || '';
+    const short = String(m.description || '').length < 400;
+    const list = (a) => (a || []).map((x) => `<li>${esc(x)}</li>`).join('');
+    box.innerHTML = `<div class="tb-head"><h4>Tailor this application</h4><span class="engine ${esc(tailorInfo?.engine || '')}">${esc(engineText(tailorInfo))}</span></div>
+      ${short ? `<div class="tb-desc-bar"><button type="button" class="btn small" data-act="load-desc">Load full description</button>
+        <span class="meta tb-desc-note" aria-live="polite">Only a short snippet so far.</span></div>` : ''}
+      <label class="label">Job description <span class="meta">${short ? '(the letter and resume follow this text: paste the full description if it can\'t be loaded)' : ''}</span>
+        <textarea class="tb-desc" rows="6" maxlength="30000" placeholder="Open the job, copy its full description and paste it here…">${esc(desc)}</textarea></label>
+      <div class="tags actions-row"><button type="button" class="primary" data-act="do-tailor">${t ? 'Tailor again' : '✨ Tailor'}</button>
+        <label class="check tb-resume-opt"><input type="checkbox" class="tb-resume" ${(m.resume || tailorInfo?.settings?.resume !== false) ? 'checked' : ''}> the resume too</label>
+        <span class="meta tb-note" aria-live="polite">${m.tailorError ? `Auto bid couldn't tailor this job: ${esc(m.tailorError)}` : ''}</span></div>
+      ${t ? `<div class="tb-results">
+        <div class="tb-cols">
+          ${t.highlights?.length ? `<div><h4>What to highlight</h4><ul class="tb-list">${list(t.highlights)}</ul></div>` : ''}
+          <div><h4>Skills</h4>
+            <div class="tags">${(t.matchedSkills || []).map((x) => `<span class="pill stack">${esc(x)}</span>`).join('') || '<span class="muted">none of the job\'s skills found in the profile</span>'}</div>
+            ${t.missingSkills?.length ? `<p class="meta">Lacks: ${esc(t.missingSkills.join(', '))}</p>` : ''}
+            ${t.keywords?.length ? `<p class="meta">Words to use: ${esc(t.keywords.join(', '))}</p>` : ''}
+          </div>
+        </div>
+        ${t.whyThisJob ? `<h4>Why do you want this job? <button type="button" class="btn small" data-copy="${esc(t.whyThisJob)}">Copy</button></h4><pre>${esc(t.whyThisJob)}</pre>` : ''}
+        <h4>Cover letter <span class="meta">edit it if you like, then save</span></h4>
+        <textarea class="tb-letter" rows="12" maxlength="6000">${esc(m.packet.coverLetter)}</textarea>
+        <div class="tags actions-row">
+          <button type="button" class="btn" data-act="save-letter">Save letter</button>
+          <button type="button" class="btn" data-act="copy-letter">Copy</button>
+          <span class="meta">Tailored ${esc(when(t.at))} with ${esc(madeBy(t))}</span>
+        </div>
+      </div>` : ''}
+      ${m.resume ? `<div class="tb-resume-out">
+        <h4>Tailored resume <span class="meta">${isAi(m.resume) ? `rewritten for this job by ${esc(madeBy(m.resume))}` : 'built-in rules'} · ${esc(when(m.resume.at))}</span></h4>
+        ${m.resume.changes?.length ? `<ul class="tb-list">${list(m.resume.changes)}</ul>` : ''}
+        <div class="tags actions-row">
+          <a class="primary" href="${resumeUrl(m, 'pdf')}" download>⤓ PDF</a>
+          <a class="btn" href="${resumeUrl(m, 'docx')}" download>⤓ Word (.docx)</a>
+          <a class="btn" href="${resumeUrl(m, 'txt')}" download>⤓ Text</a>
+          <span class="meta">Check it, then upload it with your application.</span>
+        </div>
+        <details><summary>Preview</summary><pre>${esc(m.resume.text)}</pre></details>
+      </div>` : ''}`;
+    box.hidden = false;
+    if (short && !descTried.has(m.id)) { descTried.add(m.id); loadFullDescription(card, m); }
+  }
+
+  // The full description: stored, or read from the company's job board (Greenhouse, Lever, …). LinkedIn, Indeed and
+  // ZipRecruiter pages are never read: the server says to paste it.
+  const descTried = new Set();
+  async function loadFullDescription(card, m) {
+    const note = card.querySelector('.tb-desc-note');
+    const btn = card.querySelector('[data-act="load-desc"]');
+    if (!note) return;
+    if (btn) btn.disabled = true;
+    note.textContent = 'Loading the full description…';
+    try {
+      const r = await api(`/api/matches/${encodeURIComponent(m.id)}/description`, { method: 'POST', body: {} });
+      const ta = card.querySelector('.tb-desc');
+      if (r.from === 'board' || (r.description?.length >= 400 && r.description.length > (m.description || '').length)) {
+        if (!ta.value.trim() || ta.value.trim() === String(m.job.snippet || '').trim()) ta.value = r.description;
+        matchesById[m.id] = { ...matchesById[m.id], description: r.description };
+        note.textContent = r.from === 'board' ? 'Full description loaded from the company\'s job board.' : 'Full description loaded.';
+        btn?.remove();
+      } else {
+        note.textContent = r.why || 'No longer description found: paste it below.';
+      }
+    } catch (err) {
+      note.textContent = err.message;
+    } finally { if (btn) btn.disabled = false; }
+  }
+
+  async function doTailor(card, m) {
+    const btn = card.querySelector('[data-act="do-tailor"]');
+    const note = card.querySelector('.tb-note');
+    let description = card.querySelector('.tb-desc').value.trim();
+    if (description === String(m.job.snippet || '').trim()) description = ''; // not pasted: the server looks for the full one
+    btn.disabled = true;
+    note.textContent = aiName() ? `${aiName()} is reading the job and writing the letter (about 10–30 seconds)…` : 'Tailoring…';
+    try {
+      const resume = card.querySelector('.tb-resume').checked;
+      if (resume && aiName()) note.textContent = `${aiName()} is reading the job and writing the letter and the resume (about 20–50 seconds)…`;
+      const r = await api(`/api/matches/${encodeURIComponent(m.id)}/tailor`, { method: 'POST', body: { description, resume } });
+      matchesById[m.id] = r.match;
+      renderTailor(card, r.match);
+      if (r.note) card.querySelector('.tb-note').textContent = r.note;
+      flash('Tailored. The cover letter in "Copy cover letter" and "Application details" is the new one.');
+    } catch (err) {
+      note.textContent = '';
+      flash(err.message, true);
+    } finally { btn.disabled = false; }
+  }
+
+  // Add a job from its description
+  function resetAddJob() {
+    $('addJob').reset();
+    $('ajFields').hidden = true;
+    $('ajFit').innerHTML = '';
+    $('ajNote').textContent = '';
+    $('addJob').hidden = true;
+  }
+  $('addJobBtn').onclick = async () => {
+    if (!$('addJob').hidden) { resetAddJob(); return; }
+    $('addJob').hidden = false;
+    $('ajText').focus();
+    await loadTailorInfo();
+    $('ajTailor').checked = tailorInfo.settings?.autoTailor !== false;
+  };
+  $('ajCancel').onclick = resetAddJob;
+  $('ajRead').onclick = async () => {
+    const text = $('ajText').value.trim();
+    if (text.length < 40) { flash('Paste the job description first (at least a few lines).', true); $('ajText').focus(); return; }
+    $('ajRead').disabled = true;
+    $('ajNote').textContent = '';
+    flash(aiName() ? `${aiName()} is reading the description…` : 'Reading the description…', false, 0);
+    try {
+      const r = await api(`/api/profiles/${encodeURIComponent(queueProfile.id)}/jobs/parse`, { method: 'POST', body: { text, url: $('ajUrl').value.trim() } });
+      const f = r.fields;
+      $('ajTitle').value = f.title || '';
+      $('ajCompany').value = f.company || '';
+      $('ajLocation').value = f.location || '';
+      $('ajWork').value = f.workType || 'onsite';
+      $('ajMin').value = f.salaryMin ?? '';
+      $('ajMax').value = f.salaryMax ?? '';
+      $('ajSkills').value = (f.skills || []).join(', ');
+      if (!$('ajUrl').value && f.url) $('ajUrl').value = f.url;
+      const fit = r.fit;
+      $('ajFit').innerHTML = `<span class="fit ${fit.fit >= 70 ? 'hi' : fit.fit >= 40 ? 'mid' : 'lo'}">${fit.fit}% fit</span>`
+        + (fit.matchedSkills.length ? ` ${fit.matchedSkills.map((x) => `<span class="pill stack">${esc(x)}</span>`).join('')}` : '')
+        + (fit.missingSkills.length ? ` <span class="muted">lacks ${esc(fit.missingSkills.join(', '))}</span>` : '')
+        + (f.years ? ` <span class="muted">· asks for ${f.years}+ years</span>` : '');
+      $('ajNote').textContent = `Filled in by ${madeBy(r)}. Check the fields, then add the job.${r.note ? ` ${r.note}` : ''}`;
+      $('ajFields').hidden = false;
+      flash('');
+      $('ajTitle').focus();
+    } catch (err) { flash(err.message, true); } finally { $('ajRead').disabled = false; }
+  };
+  $('addJob').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if ($('ajFields').hidden) { $('ajRead').click(); return; }
+    const body = {
+      title: $('ajTitle').value, company: $('ajCompany').value, location: $('ajLocation').value, url: $('ajUrl').value.trim(),
+      workType: $('ajWork').value, salaryMin: $('ajMin').value, salaryMax: $('ajMax').value, skills: $('ajSkills').value,
+      description: $('ajText').value, tailor: $('ajTailor').checked,
+    };
+    $('ajAdd').disabled = true;
+    if (body.tailor) flash(aiName() ? `Adding the job; ${aiName()} is tailoring the application…` : 'Adding the job…', false, 0);
+    try {
+      const r = await api(`/api/profiles/${encodeURIComponent(queueProfile.id)}/jobs`, { method: 'POST', body });
+      resetAddJob();
+      flash(`Added "${r.match.job.title}" to New.${r.note ? ` ${r.note}` : ''}`, false, 10000);
+      queueStatus = 'new';
+      openTailor = r.match.tailored ? r.match.id : null;
+      counts();
+      await showQueue(queueProfile.id);
+    } catch (err) { flash(err.message, true); } finally { $('ajAdd').disabled = false; }
+  });
 
   async function setStatus(id, status) {
     await api(`/api/matches/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status } });
@@ -530,8 +1131,9 @@
     if (!m) return;
     const act = el.dataset.act;
     try {
-      if (act === 'open' && m.status === 'new') {
-        api(`/api/matches/${encodeURIComponent(m.id)}`, { method: 'PATCH', body: { status: 'saved' } }).catch(() => {});
+      if (act === 'open') {
+        // opened: the autofill extension fills this job's application form (and "new" moves to "saved")
+        api(`/api/matches/${encodeURIComponent(m.id)}`, { method: 'PATCH', body: { opened: true, ...(m.status === 'new' && { status: 'saved' }) } }).catch(() => {});
       } else if (act === 'copy') {
         await copy(m.packet.coverLetter);
       } else if (act === 'packet') {
@@ -541,8 +1143,25 @@
           .map(([label, v]) => `<tr><th>${esc(label)}</th><td>${esc(v)}</td><td><button type="button" class="btn small" data-copy="${esc(v)}">Copy</button></td></tr>`).join('');
         box.innerHTML = `<table class="site-table packet-table">${rows}</table>
           <h4>Cover letter</h4><textarea rows="10" readonly>${esc(m.packet.coverLetter)}</textarea>
-          ${m.packet.extra ? `<h4>Other answers</h4><pre>${esc(m.packet.extra)}</pre>` : ''}`;
+          ${m.packet.extra ? `<h4>Other answers</h4><pre>${esc(m.packet.extra)}</pre>` : ''}
+          ${m.resume ? `<h4>Resume tailored for this job</h4><p class="tags"><a class="btn" href="${resumeUrl(m, 'pdf')}" download>⤓ PDF</a><a class="btn" href="${resumeUrl(m, 'docx')}" download>⤓ Word (.docx)</a></p>` : ''}`;
         box.hidden = false;
+      } else if (act === 'tailor') {
+        const box = card.querySelector('.tailor-box');
+        if (!box.hidden) { box.hidden = true; return; }
+        if (!tailorInfo) await loadTailorInfo();
+        renderTailor(card, m);
+        card.querySelector(m.tailored ? '.tb-letter' : '.tb-desc')?.focus();
+      } else if (act === 'do-tailor') {
+        await doTailor(card, m);
+      } else if (act === 'load-desc') {
+        await loadFullDescription(card, m);
+      } else if (act === 'save-letter') {
+        const r = await api(`/api/matches/${encodeURIComponent(m.id)}`, { method: 'PATCH', body: { coverLetter: card.querySelector('.tb-letter').value } });
+        matchesById[m.id] = r.match;
+        flash('Cover letter saved.');
+      } else if (act === 'copy-letter') {
+        await copy(card.querySelector('.tb-letter').value);
       } else if (act === 'applied') {
         await setStatus(m.id, 'applied');
       } else if (act === 'skip') {
@@ -704,7 +1323,7 @@
       parts.push(`<div class="meta">checked ${esc(since(q.at))}${u.calls ? ` · ${n0(u.calls)} used here` : ''}</div>`);
     } else {
       if (u.exhaustedAt) parts.push('<div class="status-bad">Credits used up or rate-limited</div>');
-      const why = k.reports === 'headers' ? 'shown after the first search with it (or Check)' : `${esc(k.label)} doesn't report what's left`;
+      const why = k.reports === 'headers' ? `shown after the first ${k.group === 'tailor' ? 'Tailor' : 'search'} with it${k.group === 'tailor' ? '' : ' (or Check)'}` : `${esc(k.label)} doesn't report what's left`;
       parts.push(`<div class="big">${n0(u.calls || 0)} used here</div>`);
       parts.push(`<div class="meta">${u.since ? `since ${esc(day(u.since))} · ` : ''}${why}</div>`);
       parts.push(`<div class="meta">${esc(k.free)}</div>`);
@@ -722,11 +1341,21 @@
     return `<span class="pill">Not set</span>${k.server ? '<div class="meta">the service has one</div>' : ''}`;
   }
 
+  // Job-search keys go in Gmail & account; the AI keys (group "tailor") in Settings → Tailor.
   function renderKeys(keys) {
     keysData = keys;
+    for (const [id, group, credits] of [['keyList', 'search', 'Free credits left'], ['tailorKeyList', 'tailor', 'Usage']]) {
+      // the Tailor page shows only the AI service picked there
+      const list = Object.entries(keys).filter(([s, k]) => (k.group || 'search') === group && (group !== 'tailor' || s === tsProvider()));
+      if ($(id)) $(id).innerHTML = keyRows(list, credits);
+    }
+    if (keyEditing) document.querySelector('.key-edit input')?.focus();
+  }
+
+  function keyRows(entries, credits) {
     const head = '<div class="key-row head" role="row"><div role="columnheader">Service</div><div role="columnheader">Your key</div>'
-      + '<div role="columnheader">Free credits left</div><div role="columnheader"><span class="sr-only">Actions</span></div></div>';
-    $('keyList').innerHTML = head + Object.entries(keys).map(([service, k]) => {
+      + `<div role="columnheader">${esc(credits)}</div><div role="columnheader"><span class="sr-only">Actions</span></div></div>`;
+    return head + entries.map(([service, k]) => {
       const link = k.url ? ` · <a href="${esc(safeUrl(k.url))}" target="_blank" rel="noopener noreferrer">get a key</a>` : '';
       const edit = keyEditing === service ? `
         <form class="key-edit" data-service="${esc(service)}" autocomplete="off">
@@ -750,10 +1379,9 @@
         ${edit}
       </div>`;
     }).join('');
-    if (keyEditing) $('keyList').querySelector('.key-edit input')?.focus();
   }
 
-  $('keyList').addEventListener('click', async (e) => {
+  async function onKeyClick(e) {
     const btn = e.target.closest('button[data-act]');
     if (!btn) return;
     const service = btn.closest('[data-service]').dataset.service;
@@ -761,6 +1389,7 @@
     const act = btn.dataset.act;
     if (act === 'edit') { keyEditing = keyEditing === service ? null : service; renderKeys(keysData); return; }
     if (act === 'cancel') { keyEditing = null; renderKeys(keysData); return; }
+    if (act === 'check' && k.group === 'tailor') { $('tsTest').click(); return; }
     if (act === 'check') {
       btn.disabled = true;
       flash(`Checking your ${k.label} key…`, false, 0);
@@ -778,9 +1407,10 @@
       if (!confirm(`Remove your ${k.label} key from this service?`)) return;
       const body = { [service]: Object.fromEntries(Object.keys(k.fields).map((f) => [f, ''])) };
       try { keyEditing = null; renderKeys((await api('/api/me/keys', { method: 'PUT', body })).keys); flash(`${k.label} key removed.`); } catch (err) { flash(err.message, true); }
+      keysChanged();
     }
-  });
-  $('keyList').addEventListener('submit', async (e) => {
+  }
+  async function onKeySubmit(e) {
     e.preventDefault();
     const form = e.target.closest('.key-edit');
     const { service } = form.dataset;
@@ -789,9 +1419,242 @@
       const { keys } = await api('/api/me/keys', { method: 'PUT', body: { [service]: values } });
       keyEditing = null;
       renderKeys(keys);
-      flash(`${keys[service].label} key saved. Your searches use it from now on. Click Check to test it.`, false, 10000);
+      if (keys[service].group === 'tailor') delete modelLists[service]; // the key may list other models
+      flash(keys[service].group === 'tailor'
+        ? `${keys[service].label} key saved. Pick a model, save, then click "Check key and model" to test it.`
+        : `${keys[service].label} key saved. Your searches use it from now on. Click Check to test it.`, false, 10000);
+      keysChanged();
     } catch (err) { flash(err.message, true); }
+  }
+  for (const id of ['keyList', 'tailorKeyList']) {
+    $(id).addEventListener('click', onKeyClick);
+    $(id).addEventListener('submit', onKeySubmit);
+  }
+  // the Tailor page's status line and model list depend on the AI key
+  const keysChanged = () => {
+    if ($('view-tailor').hidden) return;
+    loadTailorPage(false).then(() => showModelsFor(tsProvider(), tsForm().model, !tsForm().model)).catch(() => {});
+  };
+
+  // ---------------------------------------------------------------- Settings → Tailor
+  let tsData = null;
+  const CUSTOM = '__custom';
+  const FREE_PROVIDERS = ['gemini', 'groq', 'openrouter'];
+  const modelLists = {}; // provider -> { models } | { error }
+  // The AI service picked on the page (maybe not saved yet): its key row and model list follow it.
+  const tsProvider = () => document.querySelector('input[name="tsProvider"]:checked')?.value || tsData?.provider || 'anthropic';
+  const providerOf = (id) => tsData?.providers?.find((p) => p.id === id) || { id, label: id, short: id, free: '' };
+
+  function tsStatusHtml(t) {
+    const st = t.settings;
+    if (t.engine === 'rules' && st.mode === 'rules') return '<b>Tailor uses the built-in rules.</b> <span class="meta">Free, no AI. Switch the mode to use an AI service.</span>';
+    if (t.engine === 'ai') {
+      return `<span class="dot on"></span><b>Tailor uses ${esc(t.provider === 'anthropic' ? t.modelLabel : `${t.who} · ${t.model}`)}</b> with ${t.own ? 'your' : 'the service\'s'} ${esc(t.who)} key`
+        + `<span class="meta"> · ${st.mode === 'ai' ? 'AI only' : 'built-in rules if a call fails'}</span>`;
+    }
+    if (t.engine === 'none') return `<span class="dot bad"></span><b>Tailor is stopped:</b> ${esc(t.why)} <span class="meta">(mode "AI only")</span>`;
+    return `<span class="dot"></span><b>Tailor uses the built-in rules for now.</b> <span class="meta">${esc(t.why)}</span>`;
+  }
+
+  function renderProviders(t, picked) {
+    $('tsProviders').innerHTML = t.providers.map((p) => {
+      const tags = [
+        FREE_PROVIDERS.includes(p.id) && '<span class="pill free">free plan</span>',
+        p.own && '<span class="pill ok">your key</span>',
+        !p.own && p.server && '<span class="pill">service key</span>',
+      ].filter(Boolean).join('');
+      return `<label class="provider-card"><input type="radio" name="tsProvider" value="${esc(p.id)}" ${p.id === picked ? 'checked' : ''}>
+        <b>${esc(p.label)}</b>${tags ? `<span class="pc-tags">${tags}</span>` : ''}<span>${esc(p.free)}</span></label>`;
+    }).join('');
+  }
+
+  // Key panel: the picked service's key row, how to get one, and the "service's key" switch.
+  function renderTsKey() {
+    const p = providerOf(tsProvider());
+    $('tsKeyTitle').textContent = `${p.short} API key`;
+    $('tsKeyHint').innerHTML = (p.id === 'anthropic'
+      ? 'Your own key from the Claude Console (platform.claude.com → Settings → API keys; the API is prepaid, separate from a claude.ai subscription).'
+      : `Your own key from ${esc(p.label)}${p.url ? ` (<a href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener noreferrer">get a key</a>)` : ''}.`)
+      + ' Stored encrypted, used only for your account, never shown again in full.';
+    $('tsServerKeyWho').textContent = p.short;
+    $('tsServerKeyRow').hidden = !p.server;
+    if (keysData) renderKeys(keysData);
+  }
+
+  // Model panel: Claude = presets as radios; others = their live list in a select (+ a custom ID).
+  function renderModels(t, provider, model) {
+    const claude = provider === 'anthropic';
+    $('tsModels').hidden = !claude;
+    $('tsModelPick').hidden = claude;
+    $('tsEffortRow').hidden = !claude;
+    $('tsCustom').placeholder = claude ? 'e.g. claude-sonnet-5-5' : 'e.g. a model ID from the service\'s docs';
+    const p = providerOf(provider);
+    if (claude) {
+      const presets = t.models.map((m) => m.id);
+      const custom = model && !presets.includes(model);
+      const def = t.models.find((m) => m.id === p.serverModel);
+      $('tsModels').innerHTML = [
+        { id: '', label: `Service default: ${def?.label || p.serverModel}`, note: 'Follows what the administrator sets (ANTHROPIC_MODEL)' },
+        ...t.models,
+        { id: CUSTOM, label: 'Custom model ID', note: 'Any Claude model, e.g. a newer one' },
+      ].map((m) => `<label class="model-opt"><input type="radio" name="tsModel" value="${esc(m.id)}" ${(custom ? m.id === CUSTOM : m.id === model) ? 'checked' : ''}>
+        <span><b>${esc(m.label)}</b>${m.id && m.id !== CUSTOM ? ` <code>${esc(m.id)}</code>` : ''}<span class="meta">${esc(m.note)}</span></span></label>`).join('');
+      $('tsCustom').value = custom ? model : '';
+      return;
+    }
+    $('tsFreeRow').hidden = !p.freeList;
+    const list = modelLists[provider];
+    const freeOnly = p.freeList && $('tsFreeOnly').checked;
+    const models = (list?.models || []).filter((m) => !freeOnly || m.free);
+    const known = (list?.models || []).some((m) => m.id === model);
+    const custom = model && !known && model !== p.serverModel;
+    const opt = (id, label, sel) => `<option value="${esc(id)}" ${sel ? 'selected' : ''}>${esc(label)}</option>`;
+    const sugg = models.filter((m) => m.suggested);
+    const rest = models.filter((m) => !m.suggested);
+    const label = (m) => `${m.label !== m.id ? `${m.label} — ${m.id}` : m.id}${m.free && !/free/i.test(m.label + m.id) ? ' (free)' : ''}`;
+    $('tsModelSel').innerHTML = [
+      !list ? opt('', 'Loading models…', true) : opt('', p.serverModel ? `Service default: ${p.serverModel}` : 'Choose a model…', !model),
+      sugg.length ? `<optgroup label="${p.freeList ? 'Free' : 'Suggested: fast and cheap'}">${sugg.map((m) => opt(m.id, label(m), m.id === model)).join('')}</optgroup>` : '',
+      rest.length ? `<optgroup label="${p.freeList ? 'Paid' : 'Other models'}">${rest.map((m) => opt(m.id, label(m), m.id === model)).join('')}</optgroup>` : '',
+      // keep a saved model the filter hides
+      known && !models.some((m) => m.id === model) ? opt(model, model, true) : '',
+      opt(CUSTOM, 'Custom model ID…', custom),
+    ].join('');
+    $('tsCustom').value = custom ? model : '';
+    $('tsModelNote').textContent = list?.error || (list && !list.models.length ? 'The service listed no models: type a model ID.' : '')
+      || (provider === 'openrouter' ? 'Free models: about 50 requests a day in all (1,000 after buying $10 of credits). Each ✨ Tailor uses 1–2.' : '')
+      || (provider === 'groq' ? 'Free plan: limits per minute and per day; a long resume may need a smaller model.' : '')
+      || (provider === 'gemini' ? 'Free with an AI Studio key: Flash models are the free ones.' : '');
+  }
+
+  async function loadModelList(provider, fresh = false) {
+    if (provider === 'anthropic' || (modelLists[provider] && !fresh)) return;
+    delete modelLists[provider];
+    try {
+      modelLists[provider] = await api(`/api/me/tailor/models?provider=${encodeURIComponent(provider)}`);
+    } catch (err) {
+      modelLists[provider] = { models: [], error: err.message };
+    }
+  }
+
+  // After the list loads for a newly picked service, choose its first suggested (or free) model.
+  async function showModelsFor(provider, model, autoPick) {
+    renderModels(tsData, provider, model);
+    tsSync();
+    if (provider === 'anthropic') return;
+    await loadModelList(provider);
+    if (tsProvider() !== provider) return; // switched again meanwhile
+    const first = modelLists[provider].models.find((m) => m.suggested);
+    renderModels(tsData, provider, model || (autoPick && !providerOf(provider).serverModel && first ? first.id : ''));
+    tsSync();
+  }
+
+  async function loadTailorPage(fillForm = true) {
+    const t = await api('/api/me/tailor');
+    tsData = t;
+    $('tsStatus').innerHTML = tsStatusHtml(t);
+    keysData = { ...keysData, [t.provider]: t.key };
+    if (!fillForm) {
+      renderProviders(t, tsProvider());
+      renderTsKey();
+      tsSync();
+      return t;
+    }
+    const st = t.settings;
+    for (const r of document.getElementsByName('tsMode')) r.checked = r.value === st.mode;
+    renderProviders(t, t.provider);
+    renderTsKey();
+    $('tsEffort').value = st.effort;
+    $('tsLength').value = st.length;
+    $('tsTone').value = st.tone;
+    $('tsInstructions').value = st.instructions;
+    $('tsResumeInstructions').value = st.resumeInstructions || '';
+    tsCount();
+    $('tsServerKey').checked = st.serverKey;
+    $('tsAutoTailor').checked = st.autoTailor;
+    $('tsResume').checked = st.resume;
+    await showModelsFor(t.provider, st.model, false);
+    $('tsDirty').hidden = true;
+    return t;
+  }
+
+  function tsForm() {
+    const mode = document.querySelector('input[name="tsMode"]:checked')?.value || 'auto';
+    const provider = tsProvider();
+    const pick = provider === 'anthropic' ? document.querySelector('input[name="tsModel"]:checked')?.value ?? '' : $('tsModelSel').value;
+    return {
+      mode, provider, model: pick === CUSTOM ? $('tsCustom').value.trim() : pick, effort: $('tsEffort').value,
+      length: $('tsLength').value, tone: $('tsTone').value, instructions: $('tsInstructions').value,
+      resumeInstructions: $('tsResumeInstructions').value,
+      serverKey: $('tsServerKey').checked, autoTailor: $('tsAutoTailor').checked, resume: $('tsResume').checked,
+    };
+  }
+  const customPicked = () => (tsProvider() === 'anthropic'
+    ? document.querySelector('input[name="tsModel"]:checked')?.value === CUSTOM : $('tsModelSel').value === CUSTOM);
+  // AI options are dimmed in "rules only" mode; the custom ID box is on only for "Custom model ID".
+  function tsSync() {
+    const f = tsForm();
+    document.querySelectorAll('#view-tailor .ts-ai').forEach((el) => el.classList.toggle('off', f.mode === 'rules'));
+    const customOn = customPicked();
+    $('tsCustom').disabled = !customOn;
+    $('tsCustom').closest('.field').classList.toggle('off', !customOn);
+    document.querySelectorAll('#tsMode .mode-card').forEach((c) => c.classList.toggle('on', c.querySelector('input').checked));
+  }
+
+  async function showTailorSettings() {
+    const { keys } = await api('/api/me/keys');
+    keysData = keys;
+    await loadTailorPage();
+  }
+
+  $('view-tailor').addEventListener('change', (e) => {
+    if (e.target.closest('.key-edit')) return;
+    $('tsDirty').hidden = false;
+    if (e.target.name === 'tsProvider') {
+      keyEditing = null;
+      renderTsKey();
+      const saved = tsData.provider === e.target.value ? tsData.settings.model : '';
+      showModelsFor(e.target.value, saved, !saved).catch(() => {});
+      return;
+    }
+    if (e.target.id === 'tsFreeOnly') renderModels(tsData, tsProvider(), tsForm().model);
+    tsSync();
+    if (e.target.value === CUSTOM) $('tsCustom').focus();
   });
+  const tsCount = () => { const n = $('tsResumeInstructions').value.length; $('tsResumeCount').textContent = n ? `${n} / 3000` : ''; };
+  $('view-tailor').addEventListener('input', (e) => {
+    if (e.target.matches('#tsCustom, #tsInstructions, #tsResumeInstructions')) $('tsDirty').hidden = false;
+    if (e.target.id === 'tsResumeInstructions') tsCount();
+  });
+  $('tsReload').onclick = async () => {
+    const p = tsProvider();
+    const model = tsForm().model;
+    await loadModelList(p, true);
+    renderModels(tsData, p, model);
+    tsSync();
+    flash(modelLists[p].error || `${modelLists[p].models.length} ${providerOf(p).short} models listed.`, Boolean(modelLists[p].error));
+  };
+  $('tsSave').onclick = async () => {
+    const f = tsForm();
+    if (customPicked() && !f.model) { flash('Type the custom model ID.', true); $('tsCustom').focus(); return; }
+    $('tsSave').disabled = true;
+    try {
+      await api('/api/me/tailor', { method: 'PUT', body: f });
+      const t = await loadTailorPage();
+      tailorInfo = t;
+      flash(`Tailor settings saved. ${t.engine === 'ai' ? `Tailor uses ${t.provider === 'anthropic' ? t.modelLabel : `${t.who} (${t.model})`}.` : t.engine === 'none' ? t.why : `Tailor uses the built-in rules${t.why && f.mode !== 'rules' ? `: ${t.why}` : '.'}`}`, false, 10000);
+    } catch (err) { flash(err.message, true); } finally { $('tsSave').disabled = false; }
+  };
+  $('tsTest').onclick = async () => {
+    if (!$('tsDirty').hidden) { flash('Save the settings first, then check.', true); return; }
+    $('tsTest').disabled = true;
+    flash(`Checking the ${tsData?.who || 'AI'} key and model…`, false, 0);
+    try {
+      const r = await api('/api/me/tailor/test', { method: 'POST', body: {} });
+      flash(r.note, false, 12000);
+      await loadTailorPage(false);
+    } catch (err) { flash(err.message, true); } finally { $('tsTest').disabled = false; }
+  };
 
   // ---------------------------------------------------------------- Gmail job alerts
   function renderGmail(g, profiles) {

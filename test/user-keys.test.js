@@ -151,7 +151,7 @@ test('every job-search key: listed, used for the customer, usage counted, credit
   const SA = 'serpapikey0123456789abcdef';
   let r = await alice.put('/api/me/keys', { jsearch: { key: JS }, serpapi: { key: SA } });
   assert.equal(r.status, 200);
-  assert.deepEqual(Object.keys(r.json.keys), ['serper', 'serpapi', 'jsearch', 'adzuna', 'brave', 'ziprecruiter']);
+  assert.deepEqual(Object.keys(r.json.keys), ['serper', 'serpapi', 'jsearch', 'adzuna', 'brave', 'ziprecruiter', 'anthropic', 'gemini', 'groq', 'openrouter', 'openai', 'xai', 'mistral', 'deepseek']);
   assert.ok(Object.values(r.json.keys).every((k) => k.label && k.adds && k.free && k.fields));
 
   mockCalls.length = 0;

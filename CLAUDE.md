@@ -49,12 +49,59 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   must be on the site's own domain. Refresh token sealed (auth.js `seal`, AES-GCM from the session secret). Queues via
   autopilot `queueJobs`. Email layouts were written from typical alerts, NOT checked against real ones yet
 - `src/user-keys.js` — customers' own keys for every job-search service (`USER_KEY_SERVICES`: serper, serpapi, jsearch,
-  adzuna, brave, ziprecruiter; Settings → Gmail & account list, `GET|PUT /api/me/keys`, `POST /api/me/keys/test`):
+  adzuna, brave, ziprecruiter + one per AI service in group "tailor", listed on the Tailor page; Settings → Gmail & account list, `GET|PUT /api/me/keys`, `POST /api/me/keys/test`):
   sealed on the user (`apiKeys`), never returned (last 4 only). `withUserKeys(opts, user)` puts them (+ a usage
   recorder) on search options under Symbols (`src/sources/keys.js` `KEYS`/`USAGE`/`apiKey`/`usage`/`adzunaCreds`: not
   in JSON or cache keys); server search + autopilot `runProfile` attach them; the customer's key beats the server's.
   Adapters with `userKey: true` take `enabled(opts)` and pass `usage(opts, ENV)` to getJson (`onHeaders`) ->
   `user.apiUsage[service]` {calls, quota}. Credits left: SerpApi Account API (free), RapidAPI / Brave headers
+- `src/tailor.js` — Tailor: `parseJob` (pasted job description -> job fields + fit, for "+ Add job" ->
+  `POST /api/profiles/:id/jobs`) and `tailorMatch` (one queued job -> cover letter, highlights, matched/missing
+  skills, keywords, missing fields; saved as `match.tailored` + `packet.coverLetter`, the description as
+  `match.description`). Raw HTTP (no SDKs: no deps). Per-user settings `user.tailor`
+  (Settings → Tailor (AI), `#tailor`, `GET|PUT /api/me/tailor`): mode auto|ai|rules (old 'claude' = ai), provider
+  (`src/ai-providers.js`: anthropic, gemini, groq, openrouter, openai, xai, mistral, deepseek; '' = env TAILOR_PROVIDER
+  or anthropic), model (Claude: `TAILOR_MODELS` presets or a typed `claude-*` ID; others: from `listModels` =
+  `GET /api/me/tailor/models` live /models lists, cached 10 min; '' = `<SERVICE>_MODEL`), effort (Claude only), letter
+  length/tone/instructions, serverKey, autoTailor. Switching provider clears the model. `tailorPlan(user)` decides
+  engine ai|rules|none + key (own key in user-keys, group "tailor", service id = provider id, else the env key).
+  `aiJson` -> `claudeJson` (Messages API, structured outputs; fallbacks "default" only for presets that support it)
+  or `openaiJson` (chat completions at a FIXED base URL per provider: json_schema strict or json_object + schema in the
+  prompt; a 400 retries once with the schema in the prompt only; `looseJson` strips <think>/``` ). Groq is `serial`
+  (resume after the letter: tight TPM). Results carry `engine: 'ai'`, `provider`, `who`, `model`. Auto mode falls back
+  to `parseJobRules` on any `AiError`. Free tiers researched 2026-12-17 (Gemini, Groq, OpenRouter :free; Grok/OpenAI
+  none). Mocked in dev/mock-fetch.js; NONE tested against the live APIs.
+  Tailored resume (`settings.resume`, `{resume}` on the tailor call): a second Claude call in parallel (RESUME_SCHEMA;
+  rules: `resumeRules` = matched skills first) from `profile.resumeText` -> `match.resume` {doc, text, changes};
+  files from `src/resume-doc.js` (PDF with Helvetica/WinAnsi, .docx = stored zip, text), `GET /api/matches/:id/resume.*`.
+  Resume instructions: `settings.resumeInstructions` (≤3000 chars) appended to RESUME_RULES in <resume_instructions>.
+  Full descriptions: `queueJobs` keeps `match.description` (≤8000) for the best QUEUE_DESCRIPTIONS (30) new matches of a
+  run when the listing had >400 chars; `trim` drops untailored ones past the newest 300 (Redis loads the queue whole).
+  `loadDescription` (+ `POST /api/matches/:id/description`, auto-run when the Tailor box opens and inside tailorMatch):
+  stored, else boards.js `boardDescription` (the board's cached list by job id / URL / id in the URL; SmartRecruiters'
+  single-posting API). LinkedIn/Indeed/ZipRecruiter/… pages are NEVER read: the user pastes (message says why).
+    Auto bid = profile `auto.tailor` off|letter|all + `auto.tailorMax`: `queueJobs` marks the best new matches
+  `tailorPending` (+ keeps `description`), `tick()` runs `tailorPendingMatches({deadline})`. Never submits anything
+- `src/apply-check.js` — ⚡ Auto apply (Review & apply): `applyCheck(profile, match)` -> `match.check` {level ready|review|
+  blocked, blockers, warnings (skills, years, worktype, location, salary, clearance, citizenship, sponsorship, degree,
+  certification, travel, language, shift, drug), study, how (where/how to apply per site)}. `POST /api/matches/:id/prepare`
+  = description + tailor (letter, resume) if needed + check; the page loops over the listed jobs with a progress bar
+  (waits on 429), then shows the restrictions across the batch. It NEVER submits: the person applies on each site
+  "▶ Apply one by one" (dashboard.js `am`, overlay #applyMode): guided screen per job: open (new -> saved), resume
+  downloads, editable letter (saved on move), packet answers with Copy, paste-a-description -> prepare
+  `{description}`; "I applied — next" / Skip / Not now; keys O C A S ← → Esc. Never submits
+- `extension/` — Chrome MV3 autofill (see extension/README.md): `fill.js` (`JCFill`: label rules -> field keys, 'skip'
+  for EEO/consent, never overwrites, React-safe setValue, files via DataTransfer), `content.js` (ATS hosts in the
+  manifest; refuses LinkedIn/Indeed/ZipRecruiter/Glassdoor/Dice; panel; marks applied on a confirmation page),
+  `background.js` (Bearer API token, server origin as an optional host permission). Server: `src/apply-lookup.js`
+  `findMatchForUrl` (URL/id keys, else the job opened (`PATCH {opened:true}` -> openedAt) in the last 30 min) +
+  `autofillData` -> `GET /api/me/autofill?url=`. NEVER clicks Submit. Checked in headless Chrome on a fake form only.
+  Learned answers: content.js records fields the person touched (trusted input/change events only), `collectAnswers`
+  on Submit/Next/Continue/Save clicks or "Remember" -> `POST /api/me/autofill/learn` -> `profile.learnedAnswers`
+  [{q, label, kind text|select|radio, value, company, at}] (`learnAnswers`/`cleanLearned`, newest per q, ≤200).
+  `normQuestion` (twice: fill.js + apply-lookup.js, a test keeps them equal) = lower case, no punctuation/"required",
+  company -> {company}. Fill: exact q match beats the rules; skipped when the value names the other company.
+  NEVER_LEARN (both files) + 'skip' questions never stored. Editor: profile → Standard answers list (sent only if edited)
 - `src/users-cli.js` — `npm run users -- list|approve|reject|suspend|make-admin|reset-password`
 - `public/` — vanilla JS UI as a workflow: `nav.js` builds the sidebar shell (Overview · 1 Profiles & resume · 2 Find jobs ·
   3 Review & apply · 4 Track · Settings). `app.html`+`dashboard.js` hash views `#overview` (default) `#profiles` `#edit/<id>`

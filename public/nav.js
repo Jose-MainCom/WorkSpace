@@ -26,6 +26,7 @@
       ${item('queue', '/app.html#queue', 'Review &amp; apply', num(3))}
       ${item('pipeline', '/app.html#pipeline', 'Track applications', num(4))}
       <div class="side-group">Settings</div>
+      ${item('tailor', '/app.html#tailor', 'Tailor (AI)', ico('✨'))}
       ${item('account', '/app.html#account', 'Gmail &amp; account', ico('⚙'))}
       ${user.role === 'admin' ? item('admin', '/app.html#admin', 'Admin', ico('◆')) : ''}
       <div class="side-user">

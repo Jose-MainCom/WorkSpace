@@ -1,5 +1,6 @@
 // Job-search API keys a customer adds in Settings → Gmail & account: their own Serper, SerpApi, JSearch,
-// Adzuna, Brave and ZipRecruiter keys (the same ones the server can have in .env). Their searches and their
+// Adzuna, Brave and ZipRecruiter keys, plus keys for Tailor's AI services (tailor.js, ai-providers.js: Claude, Gemini,
+// Groq, OpenRouter, ChatGPT, Grok, Mistral, DeepSeek) (the same ones the server can have in .env). Their searches and their
 // profiles' autopilot runs use their own keys first (their credits, not the service's), then the server's.
 //
 // Stored on the user record, sealed (auth.js seal: AES-256-GCM, key from the session secret). The API never
@@ -12,6 +13,8 @@
 //   SerpApi  its Account API (free, not counted): searches left this month. Read when Settings opens (cached 10 min).
 //   JSearch  RapidAPI's x-ratelimit-requests-remaining / -limit headers, from the last request with the key.
 //   Brave    X-RateLimit-Remaining / -Limit headers (2nd value = month), only on plans with a monthly quota.
+//   Groq     x-ratelimit-remaining-requests / -limit-requests headers: requests left today.
+//   OpenRouter its key API (free), checked by "Test": free-model requests left today when it says.
 //   Serper, Adzuna, ZipRecruiter don't report it: we show how many requests this service made with the key.
 
 import { seal, unseal } from './auth.js';
@@ -19,6 +22,7 @@ import { getDb } from './store.js';
 import { getJson } from './sources/http.js';
 import { UserError } from './options.js';
 import { KEYS, USAGE } from './sources/keys.js';
+import { AI_PROVIDERS } from './ai-providers.js';
 
 export { KEYS, apiKey, isOwnKey, ownKeyNames, adzunaCreds } from './sources/keys.js';
 
@@ -54,6 +58,12 @@ export const USER_KEY_SERVICES = {
     adds: 'ZipRecruiter\'s own job search',
     free: 'not free: only for approved ZipRecruiter partners',
   },
+  // Tailor (AI): one key per AI service, listed on the Tailor page (ai-providers.js)
+  ...Object.fromEntries(Object.entries(AI_PROVIDERS).map(([id, p]) => [id, {
+    label: p.label, fields: { key: p.env }, quota: id === 'groq' ? 'headers' : 'none', url: p.url, group: 'tailor',
+    adds: 'Tailor: reads job descriptions, fills in the job fields, writes a cover letter and tailors the resume for each job',
+    free: p.free,
+  }])),
 };
 const ALL_FIELDS = Object.entries(USER_KEY_SERVICES)
   .flatMap(([service, s]) => Object.entries(s.fields).map(([field, env]) => ({ service, field, env })));
@@ -94,6 +104,11 @@ export function quotaFromHeaders(service, headers) {
     const remaining = num(h('x-ratelimit-requests-remaining'));
     const limit = num(h('x-ratelimit-requests-limit'));
     return remaining == null ? null : { remaining, limit };
+  }
+  if (service === 'groq') {
+    const remaining = num(h('x-ratelimit-remaining-requests'));
+    const limit = num(h('x-ratelimit-limit-requests'));
+    return remaining == null ? null : { remaining, limit, period: 'day' };
   }
   if (service === 'brave') {
     // "per-second, per-month": a monthly limit of 0 means the plan has no monthly quota (pay as you go).
@@ -169,7 +184,7 @@ export function keysView(user) {
     const set = readable.length === envs.length;
     const u = user?.apiUsage?.[service];
     view[service] = {
-      label: s.label, adds: s.adds, free: s.free, url: s.url, reports: s.quota,
+      label: s.label, adds: s.adds, free: s.free, url: s.url, reports: s.quota, group: s.group || 'search',
       fields: Object.fromEntries(Object.entries(s.fields).map(([f]) => [f, FIELD_LABEL[f] || f])),
       set,
       // stored but can't be decrypted any more (the session secret changed): has to be entered again
@@ -274,6 +289,28 @@ export async function testKey(user, service) {
       const qs = new URLSearchParams({ app_id: keys.ADZUNA_APP_ID, app_key: keys.ADZUNA_APP_KEY, what: 'developer', results_per_page: '1', 'content-type': 'application/json' });
       const d = await getJson(`https://api.adzuna.com/v1/api/jobs/us/search/1?${qs}`, http);
       return { ok: true, note: `Adzuna works (${Number(d.count || 0).toLocaleString('en-US')} US developer jobs listed).` };
+    }
+    if (service === 'anthropic') {
+      // The Models API lists the models this key can use and costs nothing.
+      const d = await getJson('https://api.anthropic.com/v1/models?limit=5', {
+        headers: { 'x-api-key': key, 'anthropic-version': '2026-10-21' }, timeoutMs: 15000, retries: 0,
+      });
+      return { ok: true, note: `Claude works (${(d.data || []).length ? 'the key can use the API' : 'key accepted'}; this check is free).` };
+    }
+    if (service === 'openrouter') {
+      // Its key API is free and says how much of the free daily allowance is left (when it reports it).
+      const d = (await getJson('https://openrouter.ai/api/v1/key', { headers: { Authorization: `Bearer ${key}` }, timeoutMs: 15000, retries: 0 }))?.data || {};
+      const f = d.free_model_daily_requests || d.rate_limit_free || null;
+      const remaining = num(f?.remaining);
+      if (remaining != null) setQuota(user.id, 'openrouter', { remaining, limit: num(f.limit), used: num(f.used), period: 'day' });
+      const tier = d.is_free_tier ? ' Free tier: about 50 requests a day to ":free" models (1,000 after buying $10 of credits).' : '';
+      return { ok: true, note: `OpenRouter works${remaining != null ? `: ${remaining} free-model requests left today` : ''} (this check is free).${tier}` };
+    }
+    if (AI_PROVIDERS[service]) {
+      // The others list their models with the key: free, and proves the key works.
+      const d = await getJson(`${AI_PROVIDERS[service].base}/models`, { headers: { Authorization: `Bearer ${key}` }, timeoutMs: 15000, retries: 0 });
+      const n = (d?.data || d?.models || []).length;
+      return { ok: true, note: `${s.label} works (${n ? `${n} models available` : 'key accepted'}; this check is free).` };
     }
     if (service === 'ziprecruiter') {
       const qs = new URLSearchParams({ search: 'developer', location: 'United States', jobs_per_page: '1', page: '1', api_key: key });

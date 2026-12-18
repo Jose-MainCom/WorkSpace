@@ -10,9 +10,15 @@ import { normalizeUrl } from './normalize.js';
 import { getDb } from './store.js';
 import { searchOptions, applicationPacket } from './profiles.js';
 import { withUserKeys } from './user-keys.js';
+import { tailorPendingMatches, cleanDescription } from './tailor.js';
 
 export const MATCH_STATUSES = ['new', 'saved', 'applied', 'interview', 'offer', 'rejected', 'skipped'];
 const KEEP_PER_PROFILE = 1000;
+// Full job descriptions (for ✨ Tailor) are kept for the best new matches of each run and for the newest matches
+// of a profile; older ones keep only a 400-character snippet, so the stored queue stays small (Redis loads it whole).
+const DESCRIBE_PER_RUN = () => Number(process.env.QUEUE_DESCRIPTIONS) || 30;
+const KEEP_DESCRIPTIONS = 300;
+const MAX_DESCRIPTION = 8000;
 const titleKey = (j) => `${j.title}|${j.company}`.toLowerCase().replace(/\s+/g, ' ');
 
 const running = new Set(); // profile ids being run right now
@@ -89,8 +95,15 @@ export function queueJobs(profile, jobs, { runAt = new Date().toISOString(), rea
     fresh.push(j);
   }
   const added = [];
+  // Auto bid: the best new matches of a search get their letter (and resume) tailored in the background.
+  const autoTailor = ['letter', 'all'].includes(profile.auto?.tailor) && ['schedule', 'manual', 'gmail'].includes(reason)
+    ? Math.min(profile.auto.tailorMax || 5, 20) : 0;
   for (const [rank, job] of fresh.slice(0, limit).entries()) {
     const { description, ...slim } = job;
+    const pending = rank < autoTailor;
+    // the listing's full text, when the source gave more than a snippet (boards, JSearch, SerpApi, Remotive…)
+    const full = rank < Math.max(DESCRIBE_PER_RUN(), autoTailor) && String(description || '').length > 400
+      ? cleanDescription(description).slice(0, MAX_DESCRIPTION) : '';
     added.push(matches.insert({
       profileId: profile.id,
       runAt, // jobs of one run share it; `rank` keeps the run's best-first order
@@ -102,6 +115,8 @@ export function queueJobs(profile, jobs, { runAt = new Date().toISOString(), rea
       job: { ...slim, snippet: String(description || '').slice(0, 400) },
       packet: applicationPacket(profile, job),
       foundBy: reason,
+      ...(full && { description: full }),
+      ...(pending && { tailorPending: profile.auto.tailor, description: full || cleanDescription(description).slice(0, MAX_DESCRIPTION) }),
     }));
   }
   trim(profile.id);
@@ -112,6 +127,11 @@ export function queueJobs(profile, jobs, { runAt = new Date().toISOString(), rea
 function trim(profileId) {
   const { matches } = getDb();
   const mine = matches.filter((m) => m.profileId === profileId);
+  // descriptions nobody tailored with, past the newest KEEP_DESCRIPTIONS: drop the text (a board job's can be fetched again)
+  mine.filter((m) => m.description && !m.tailored && !m.tailorPending)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .slice(KEEP_DESCRIPTIONS)
+    .forEach((m) => matches.update(m.id, { description: null }));
   if (mine.length <= KEEP_PER_PROFILE) return;
   const droppable = mine.filter((m) => m.status === 'new' || m.status === 'skipped')
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -147,6 +167,9 @@ export async function tick({ deadline = Infinity, ...opts } = {}) {
         console.error(`[autopilot] ${p.label} (${p.id.slice(0, 8)}) failed: ${e.message}`);
       }
     }
+    // Auto bid: tailor what the runs marked, while there is time.
+    const t = await tailorPendingMatches({ deadline });
+    if (t) console.log(`[auto bid] tailored ${t} job${t === 1 ? '' : 's'}`);
   } finally {
     ticking = false;
   }

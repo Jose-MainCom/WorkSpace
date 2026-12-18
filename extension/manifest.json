@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "Job Collector Autofill",
+  "version": "1.0.0",
+  "description": "Fills job application forms from your Job Collector profile and attaches the tailored resume. You check the form and click Submit.",
+  "permissions": ["storage", "activeTab", "scripting"],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
+  "background": { "service_worker": "background.js" },
+  "options_page": "options.html",
+  "action": { "default_popup": "popup.html", "default_title": "Job Collector Autofill" },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://boards.greenhouse.io/*", "https://job-boards.greenhouse.io/*",
+        "https://jobs.lever.co/*", "https://jobs.ashbyhq.com/*",
+        "https://apply.workable.com/*", "https://jobs.smartrecruiters.com/*",
+        "https://*.recruitee.com/*", "https://*.bamboohr.com/*", "https://*.breezy.hr/*",
+        "https://*.applytojob.com/*", "https://*.teamtailor.com/*", "https://*.pinpointhq.com/*",
+        "https://*.myworkdayjobs.com/*", "https://ats.rippling.com/*", "https://*.jobvite.com/*"
+      ],
+      "js": ["fill.js", "content.js"],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ]
+}

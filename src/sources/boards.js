@@ -7,9 +7,9 @@
 
 import { getJson, sleep } from './http.js';
 import {
-  detectWorkType, plainText, payRange, countriesIn, countryCode, toNum,
+  detectWorkType, plainText, payRange, countriesIn, countryCode, toNum, normalizeUrl,
 } from '../normalize.js';
-import { getStore, parseSiteRef, boardsInText, siteId, ATS_NAMES } from '../sites.js';
+import { getStore, parseSiteRef, parseBoardUrl, boardsInText, siteId, ATS_NAMES } from '../sites.js';
 
 const env = (k, d) => (process.env[k] != null && process.env[k] !== '' ? Number(process.env[k]) : d);
 const REFRESH_MS = () => env('BOARD_REFRESH_MINUTES', 180) * 60_000;
@@ -284,6 +284,54 @@ export async function collectBoards({ waitMs = WAIT_MS() } = {}) {
 /** Start fetching every board (server start-up), without waiting. */
 export function warmBoards() {
   for (const site of getStore().enabled()) refresh(site);
+}
+
+// ---------------------------------------------------------------- one job's full description
+
+/** The job's own id in a board link: Greenhouse gh_jid or /jobs/123, Lever / Ashby UUIDs, SmartRecruiters 744000…-title. */
+function jobIdInUrl(u) {
+  let url;
+  try { url = new URL(u); } catch { return ''; }
+  if (url.searchParams.get('gh_jid')) return url.searchParams.get('gh_jid');
+  const seg = url.pathname.split('/').filter(Boolean);
+  for (const x of seg.slice(1).reverse()) {
+    if (/^\d{4,}$/.test(x) || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(x)) return x;
+    const sr = x.match(/^(\d{6,})-/);
+    if (sr) return sr[1];
+  }
+  return '';
+}
+
+/**
+ * A queued job's full description from its company board's public JSON API (the board's job list, from the cache
+ * when fresh, else fetched now; SmartRecruiters' list has no descriptions, so its single-posting API is asked).
+ * Works for jobs found on a board and for board links found elsewhere (Google results). '' when the job isn't on
+ * a Greenhouse / Lever / Ashby / Workable / SmartRecruiters / Recruitee board, or is gone.
+ */
+export async function boardDescription(job) {
+  const ref = (job.board && parseSiteRef(job.board)) || parseBoardUrl(job.url);
+  if (!ref) return '';
+  const id = siteId(ref.ats, ref.token);
+  const site = getStore().get(id) || { id, ats: ref.ats, token: ref.token, company: job.company || '' };
+  let e = cache.get(site.id);
+  if (!e?.jobs || Date.now() - e.at > REFRESH_MS()) {
+    await refresh(site);
+    e = cache.get(site.id);
+  }
+  const want = normalizeUrl(job.url);
+  const tail = jobIdInUrl(job.url);
+  const hit = (e?.jobs || []).find((j) => j.id === job.id || normalizeUrl(j.url) === want
+    || (tail && (j.id.endsWith(`:${tail}`) || String(j.url).includes(tail))));
+  if (hit?.description) return hit.description;
+  if (site.ats === 'smartrecruiters' && (hit || tail)) {
+    const pid = hit ? hit.id.split(':').pop() : tail;
+    const d = await getJson(`https://api.smartrecruiters.com/v1/companies/${encodeURIComponent(site.token)}/postings/${encodeURIComponent(pid)}`, { timeoutMs: 15000, retries: 0 });
+    const sec = d?.jobAd?.sections || {};
+    // HTML on purpose: the caller (tailor.js cleanDescription) keeps its headings and lists as lines
+    return ['companyDescription', 'jobDescription', 'qualifications', 'additionalInformation']
+      .map((k) => sec[k]?.text && `<h3>${sec[k].title || ''}</h3>${sec[k].text}`).filter(Boolean).join('\n').slice(0, 20000);
+  }
+  return '';
 }
 
 export function boardCacheInfo(id) {

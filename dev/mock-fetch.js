@@ -113,7 +113,14 @@ function boardFixture(url) {
   else if (u.host === 'api.lever.co') [ats, token] = ['lever', seg[2]];
   else if (u.host === 'api.ashbyhq.com') [ats, token] = ['ashby', seg[2]];
   else if (u.host === 'apply.workable.com') [ats, token] = ['workable', seg[4]];
-  else if (u.host === 'api.smartrecruiters.com') [ats, token] = ['smartrecruiters', seg[2]];
+  else if (u.host === 'api.smartrecruiters.com' && seg[3] === 'postings' && seg[4]) {
+    // one posting (its list has no descriptions)
+    return seg[2].toLowerCase() === 'heliotech' && seg[4] === '7440001' ? { id: '7440001', name: 'React Developer', jobAd: { sections: {
+      companyDescription: { title: 'Company Description', text: '<p>Helio Tech builds solar monitoring software.</p>' },
+      jobDescription: { title: 'Job Description', text: '<p>Build dashboards in React and TypeScript.</p><ul><li>Work with our Node.js API</li></ul>' },
+      qualifications: { title: 'Qualifications', text: '<p>3+ years of React.</p>' },
+    } } } : null;
+  } else if (u.host === 'api.smartrecruiters.com') [ats, token] = ['smartrecruiters', seg[2]];
   else if (u.host.endsWith('.recruitee.com')) [ats, token] = ['recruitee', u.host.split('.')[0]];
   else return undefined;
   const fx = BOARDS[ats]?.[String(token).toLowerCase()];
@@ -127,6 +134,7 @@ const json = (body, status = 200, headers = {}) =>
 const QUOTA_HEADERS = {
   'jsearch.p.rapidapi.com': { 'x-ratelimit-requests-limit': '200', 'x-ratelimit-requests-remaining': '187' },
   'api.search.brave.com': { 'X-RateLimit-Limit': '1, 2000', 'X-RateLimit-Remaining': '0, 1890' },
+  'api.groq.com': { 'x-ratelimit-limit-requests': '1000', 'x-ratelimit-remaining-requests': '996' },
 };
 
 // What a Google search for job pages returns: LinkedIn / Indeed / ZipRecruiter / Dice pages, a company
@@ -141,7 +149,94 @@ const WEB_RESULTS = [
   { title: 'React Developer Jobs, Employment | Indeed.com', link: 'https://www.indeed.com/q-react-developer-jobs.html', snippet: 'Search React developer jobs.' },
 ];
 
-const FIXTURES_ALL = { ...FIXTURES, ...FIXTURES_MORE };
+// Claude Messages API (Tailor). The answer depends on which schema the request asks for:
+// job fields only (parse), or job fields + cover letter (tailor). Key "sk-ant-bad" gets a 401.
+const CLAUDE_JOB = {
+  title: 'Senior .NET Developer', company: 'Cobalt Freight', location: 'Austin, TX', workType: 'hybrid',
+  salaryMin: 125000, salaryMax: 150000, salaryText: '$125,000 - $150,000 a year',
+  skills: ['C#', '.NET', 'ASP.NET Core', 'Azure', 'SQL Server', 'React'], yearsRequired: 5,
+};
+const CLAUDE_RESUME = {
+  headline: 'Backend engineer · C#, .NET, Azure',
+  contact: ['Austin, TX', 'alice.candidate@example.com', '555-0100'],
+  summary: 'Backend engineer with six years of C# and ASP.NET Core, recently moving services to Azure. (tailored by the mock)',
+  skills: [{ group: 'Languages & frameworks', items: ['C#', '.NET', 'ASP.NET Core'] }, { group: 'Cloud', items: ['Azure'] }],
+  experience: [
+    { title: 'Senior Software Engineer', company: 'Birch Payments', location: 'Austin, TX', dates: '2021 – present', bullets: ['Moved the billing services to Azure App Service', 'Built ASP.NET Core APIs used by 40 teams'] },
+    { title: 'Software Engineer', company: 'Maple Systems', location: 'Remote', dates: '2018 – 2021', bullets: ['Wrote C# services for order processing', 'Cut report times from minutes to seconds'] },
+  ],
+  education: [{ degree: 'B.S. Computer Science', school: 'Texas State University', dates: '2018', details: '' }],
+  extra: [{ heading: 'Certifications', items: ['Azure Developer Associate'] }],
+  changes: ['Put Azure and ASP.NET Core first', 'Led with the Azure migration bullet'],
+};
+function claudeFixture(u, init) {
+  if (u.pathname.startsWith('/v1/models/')) { const id = decodeURIComponent(u.pathname.split('/').pop()); return { id, type: 'model', display_name: id.replace(/^claude-/, 'Claude ').replace(/-(\d+)-(\d+)$/, ' $1.$2') }; }
+  if (u.pathname.startsWith('/v1/models')) return { data: [{ id: 'claude-opus-5-5', type: 'model' }], has_more: false };
+  const body = JSON.parse(init.body || '{}');
+  const props = body.output_config?.format?.schema?.properties || {};
+  const out = props.experience ? CLAUDE_RESUME : props.coverLetter
+    ? {
+      job: CLAUDE_JOB,
+      coverLetter: 'Dear Cobalt Freight hiring team,\n\nI am applying for the Senior .NET Developer role. (tailored by the mock)\n\nBest regards,\nAlice Example',
+      highlights: ['Six years of C# and ASP.NET Core', 'Moved services to Azure'],
+      matchedSkills: ['C#', '.NET', 'Azure'], missingSkills: ['SQL Server'],
+      keywords: ['microservices', 'Azure'], whyThisJob: 'Freight software at scale. A team that ships weekly.',
+    }
+    : CLAUDE_JOB;
+  return {
+    id: 'msg_mock', type: 'message', role: 'assistant', model: body.model, stop_reason: 'end_turn',
+    content: [{ type: 'text', text: JSON.stringify(out) }],
+    usage: { input_tokens: 900, output_tokens: 300 },
+  };
+}
+
+// OpenAI-style chat completions (Gemini, Groq, OpenRouter, OpenAI, xAI, Mistral, DeepSeek): the same answers as Claude.
+// Groq's answer comes in a ``` fence after a <think> block (some models do that); the JSON has to be dug out.
+const CHAT_MODELS = {
+  'generativelanguage.googleapis.com': ['models/gemini-mock-flash', 'models/gemini-mock-pro', 'models/text-embedding-mock'],
+  'api.groq.com': ['openai/gpt-oss-mock', 'whisper-mock'],
+  'api.openai.com': ['gpt-mock-mini', 'gpt-mock', 'dall-e-mock'],
+  'api.x.ai': ['grok-mock-fast'], 'api.mistral.ai': ['mistral-small-mock'], 'api.deepseek.com': ['deepseek-chat'],
+};
+function tailorAnswer(props) {
+  return props.experience ? CLAUDE_RESUME : props.coverLetter
+    ? {
+      job: CLAUDE_JOB,
+      coverLetter: 'Dear Cobalt Freight hiring team,\n\nI am applying for the Senior .NET Developer role. (tailored by the mock)\n\nBest regards,\nAlice Example',
+      highlights: ['Six years of C# and ASP.NET Core', 'Moved services to Azure'],
+      matchedSkills: ['C#', '.NET', 'Azure'], missingSkills: ['SQL Server'],
+      keywords: ['microservices', 'Azure'], whyThisJob: 'Freight software at scale. A team that ships weekly.',
+    }
+    : CLAUDE_JOB;
+}
+function chatFixture(u, init) {
+  if (u.host === 'openrouter.ai' && u.pathname === '/api/v1/models') {
+    return { data: [
+      { id: 'meta-llama/llama-mock:free', name: 'Llama Mock (free)', pricing: { prompt: '0', completion: '0' }, context_length: 131072, architecture: { output_modalities: ['text'] } },
+      { id: 'openai/gpt-mock', name: 'GPT Mock', pricing: { prompt: '0.000001', completion: '0.000004' }, context_length: 400000, architecture: { output_modalities: ['text'] } },
+      { id: 'x-ai/grok-mock', name: 'Grok Mock', pricing: { prompt: '0.000002', completion: '0.00001' }, architecture: { output_modalities: ['text'] } },
+      { id: 'google/image-mock', name: 'Image Mock', pricing: { prompt: '0', completion: '0' }, architecture: { output_modalities: ['image'] } },
+    ] };
+  }
+  if (u.host === 'openrouter.ai' && u.pathname === '/api/v1/key') {
+    return { data: { label: 'sk-or-v1-...', usage: 0, limit: null, is_free_tier: true, free_model_daily_requests: { used: 3, limit: 50, remaining: 47 } } };
+  }
+  if (u.pathname.endsWith('/models')) return { object: 'list', data: (CHAT_MODELS[u.host] || []).map((id) => ({ id, object: 'model' })) };
+  const body = JSON.parse(init.body || '{}');
+  const sys = body.messages?.[0]?.content || '';
+  const props = body.response_format?.json_schema?.schema?.properties
+    || { experience: /"experience"/.test(sys) || undefined, coverLetter: /"coverLetter"/.test(sys) || undefined };
+  let text = JSON.stringify(tailorAnswer(props));
+  if (u.host === 'api.groq.com') text = `<think>Reading the posting.</think>\n\`\`\`json\n${text}\n\`\`\``;
+  return {
+    id: 'chatcmpl-mock', object: 'chat.completion', model: body.model,
+    choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: text } }],
+    usage: { prompt_tokens: 900, completion_tokens: 300 },
+  };
+}
+const CHAT_HOSTS = ['generativelanguage.googleapis.com', 'api.groq.com', 'openrouter.ai', 'api.openai.com', 'api.x.ai', 'api.mistral.ai', 'api.deepseek.com'];
+
+const FIXTURES_ALL = { ...FIXTURES, ...FIXTURES_MORE, 'api.anthropic.com': claudeFixture, ...Object.fromEntries(CHAT_HOSTS.map((h) => [h, chatFixture])) };
 
 /** Every request the mock answered: { host, method, url, body } — lets tests count API calls. */
 export const mockCalls = [];
@@ -154,6 +249,22 @@ export function installMockFetch() {
     const board = boardFixture(url);
     if (board === null) return json({ error: 'not found' }, 404);
     if (board !== undefined) return json(board);
+    if (u.host === 'api.anthropic.com' && /bad/.test(init.headers?.['x-api-key'] || '')) {
+      return json({ type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } }, 401);
+    }
+    // a model that doesn't exist (Models API lookup, or a message to it)
+    if (u.host === 'api.anthropic.com' && (/\/v1\/models\/.*missing/.test(u.pathname) || /"model":"[^"]*missing/.test(init.body || ''))) {
+      return json({ type: 'error', error: { type: 'not_found_error', message: 'model not found' } }, 404);
+    }
+    if (CHAT_HOSTS.includes(u.host)) {
+      const auth = init.headers?.authorization || init.headers?.Authorization || '';
+      if (/bad/.test(auth)) return json({ error: { message: 'Invalid API key', type: 'invalid_request_error' } }, 401);
+      const sent = init.body || '';
+      if (/"model":"[^"]*missing/.test(sent)) return json({ error: { message: 'The model does not exist', code: 'model_not_found' } }, 404);
+      if (/"model":"[^"]*limited/.test(sent)) return json({ error: { message: 'Rate limit reached for requests per day' } }, 429, { 'retry-after': '30' });
+      // a model that takes no response_format: 400, then the schema in the prompt works
+      if (/"model":"[^"]*noformat/.test(sent) && /"response_format"/.test(sent)) return json({ error: { message: 'response_format is not supported by this model' } }, 400);
+    }
     const fx = FIXTURES_ALL[u.host];
     if (!fx) return new Response('not mocked', { status: 503 });
     return json(fx(u, init), 200, QUOTA_HEADERS[u.host]);
