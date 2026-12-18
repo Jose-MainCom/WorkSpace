@@ -181,12 +181,21 @@ const CLAUDE_RESUME = {
   extra: [{ heading: 'Certifications', items: ['Azure Developer Associate'] }],
   changes: ['Put Azure and ASP.NET Core first', 'Led with the Azure migration bullet'],
 };
+// form questions (form-answers.js): an option with "Yes" (else the first), checkboxes the first option, text a
+// sentence naming the question; a question about "references" is left empty. Skill notes: one for C#.
+function formAnswers(prompt) {
+  const qs = JSON.parse(String(prompt).match(/<questions>\n([\s\S]*?)\n<\/questions>/)?.[1] || '[]');
+  return { answers: qs.map((q) => (/reference/i.test(q.label) ? { id: q.id, value: '', values: [] }
+    : q.kind === 'checkbox' ? { id: q.id, value: '', values: [q.options[0]] }
+      : { id: q.id, value: q.options ? q.options.find((o) => /^yes/i.test(o)) || q.options[0] : `Mock answer to "${q.label}" from the resume.`, values: [] })) };
+}
+const SKILL_NOTES = { notes: [{ skill: 'C#', years: 6, text: 'I have written C# services for six years at Birch Payments and Maple Systems. (mock)' }] };
 function claudeFixture(u, init) {
   if (u.pathname.startsWith('/v1/models/')) { const id = decodeURIComponent(u.pathname.split('/').pop()); return { id, type: 'model', display_name: id.replace(/^claude-/, 'Claude ').replace(/-(\d+)-(\d+)$/, ' $1.$2') }; }
   if (u.pathname.startsWith('/v1/models')) return { data: [{ id: 'claude-opus-5-5', type: 'model' }], has_more: false };
   const body = JSON.parse(init.body || '{}');
   const props = body.output_config?.format?.schema?.properties || {};
-  const out = props.experience ? CLAUDE_RESUME : props.coverLetter
+  const out = props.answers ? formAnswers(body.messages?.[0]?.content) : props.notes ? SKILL_NOTES : props.experience ? CLAUDE_RESUME : props.coverLetter
     ? {
       job: CLAUDE_JOB,
       coverLetter: 'Dear Cobalt Freight hiring team,\n\nI am applying for the Senior .NET Developer role. (tailored by the mock)\n\nBest regards,\nAlice Example',
@@ -238,7 +247,8 @@ function chatFixture(u, init) {
   const sys = body.messages?.[0]?.content || '';
   const props = body.response_format?.json_schema?.schema?.properties
     || { experience: /"experience"/.test(sys) || undefined, coverLetter: /"coverLetter"/.test(sys) || undefined };
-  let text = JSON.stringify(tailorAnswer(props));
+  const user = body.messages?.find((x) => x.role === 'user')?.content || '';
+  let text = JSON.stringify(props.answers ? formAnswers(user) : props.notes ? SKILL_NOTES : tailorAnswer(props));
   if (u.host === 'api.groq.com') text = `<think>Reading the posting.</think>\n\`\`\`json\n${text}\n\`\`\``;
   return {
     id: 'chatcmpl-mock', object: 'chat.completion', model: body.model,

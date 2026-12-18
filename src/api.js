@@ -21,6 +21,9 @@
 //                                                      (+ what to fill in); apply-lookup.js
 //   POST   /api/me/autofill/learn {matchId, answers:[{label, kind, value}]}  -> remember answers the person typed on
 //                                                      that job's form (profile.learnedAnswers; filled next time)
+//   POST   /api/me/autofill/answer {matchId, questions:[{id, label, kind, options, required, max}]}  -> answers for the
+//                                                      questions the extension's rules don't know (form-answers.js)
+//   POST   /api/profiles/:id/skill-notes {skills?}  -> "Experience by skill" written from the resume (AI or rules; not saved)
 //   GET    /api/me/tailor/models?provider=          -> that AI service's models (live list, free ones marked)
 //   POST   /api/me/tailor/test                      -> check the key + chosen model (free Models APIs)
 //   POST   /api/profiles/:id/jobs/parse {text, url?} -> job fields read from a pasted description (+ fit)
@@ -57,6 +60,7 @@ import { UserError } from './options.js';
 import { validateProfile, profilesFor, canAccess, MAX_PROFILES, resumeFileName } from './profiles.js';
 import { applyCheck } from './apply-check.js';
 import { findMatchForUrl, autofillData, learnAnswers, cleanLearned } from './apply-lookup.js';
+import { answerQuestions, skillNotes } from './form-answers.js';
 import { runProfile, queueJobs, MATCH_STATUSES } from './autopilot.js';
 import { resumeText, ResumeError, MAX_UPLOAD } from './resume-text.js';
 import { readResume, jobFit, candidateFrom } from './skills.js';
@@ -211,6 +215,16 @@ export async function handleApi(req, res, url, ctx) {
       if (saved) getDb().profiles.update(profile.id, { learnedAnswers: learned });
       return json(res, 200, { saved, total: learned.length, learned: learned.map(({ q, label, kind, value, company }) => ({ q, label, kind, value, company })) }), true;
     }
+    if (pathname === '/api/me/autofill/answer' && m === 'POST') {
+      if (ctx.rateLimited(`answer:${user.id}`, 30)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
+      const body = await readJson(req, 200_000);
+      const match = getDb().matches.get(String(body.matchId || ''));
+      const profile = match && getDb().profiles.get(match.profileId);
+      if (!match || !canAccess(user, profile)) return json(res, 404, { error: 'No such job in your queue.' }), true;
+      const r = await answerQuestions(user, profile, match, body.questions);
+      getDb().matches.update(match.id, { formAnswers: r.formAnswers });
+      return json(res, 200, { answers: r.answers, engine: r.engine, why: r.why, who: r.who, model: r.model }), true;
+    }
     if (pathname === '/api/me/tailor/models' && m === 'GET') {
       if (ctx.rateLimited(`models:${user.id}`, 20)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
       return json(res, 200, await listModels(user, url.searchParams.get('provider') || '')), true;
@@ -272,6 +286,11 @@ export async function handleApi(req, res, url, ctx) {
         profiles.remove(p.id);
         matches.removeWhere((x) => x.profileId === p.id);
         return json(res, 200, { ok: true }), true;
+      }
+      if (seg[3] === 'skill-notes' && seg.length === 4 && m === 'POST') {
+        if (ctx.rateLimited(`notes:${user.id}`, 6)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
+        const body = await readJson(req);
+        return json(res, 200, await skillNotes(user, p, { skills: Array.isArray(body.skills) ? body.skills : [] })), true;
       }
       if (seg[3] === 'run' && m === 'POST') {
         if (ctx.rateLimited(`run:${user.id}`, 6)) return json(res, 429, { error: 'Too many manual runs — wait a minute.' }), true;

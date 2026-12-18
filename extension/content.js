@@ -23,7 +23,7 @@
   const FORM_READY = 'input[type="email"], input[type="file"], input[name*="name" i], input[autocomplete="given-name"], textarea';
   const DONE_TEXT = /thank(s| you) for (applying|your application|your interest)|application (has been |was )?(submitted|received)|we('ve| have) received your application|application complete/i;
   const send = (msg) => new Promise((resolve) => chrome.runtime.sendMessage(msg, (r) => resolve(r || { ok: false, error: chrome.runtime.lastError?.message || 'No answer from the extension.' })));
-  const state = { data: null, report: null, cfg: {}, remembered: 0 };
+  const state = { data: null, report: null, cfg: {}, remembered: 0, smart: [], asked: new Set(), smartWhy: '' };
   // fields the person filled in themselves (the extension's own events aren't trusted, so they don't count)
   const touched = new Set();
   for (const type of ['input', 'change']) {
@@ -71,7 +71,8 @@
         <li class="ok">✓ Filled ${r.filled.length} field${r.filled.length === 1 ? '' : 's'}${r.filled.length ? `: ${esc([...new Set(r.filled)].map((k) => LABEL[k] || k).join(', '))}` : ''}</li>
         ${r.learned.length ? `<li class="ok">✓ ${r.learned.length} from your saved answers: ${esc(r.learned.slice(0, 4).map((q) => `"${q.length > 40 ? `${q.slice(0, 38)}…` : q}"`).join(', '))}${r.learned.length > 4 ? '…' : ''}</li>` : ''}
         ${r.stale ? `<li class="m">${r.stale} saved answer${r.stale === 1 ? ' names' : 's name'} another company, so ${r.stale === 1 ? 'it was' : 'they were'} left for you.</li>` : ''}
-        ${r.files.length ? `<li class="ok">✓ Attached ${esc(r.files.join(', '))}</li>` : `<li class="warn">${j.hasResume ? 'Attach the resume yourself (this form didn\'t take it)' : 'No tailored resume for this job: attach yours'}</li>`}
+        ${smartLine()}
+        ${r.files.length ? `<li class="ok">✓ Attached ${esc([...new Set(r.files)].join(', '))}</li>` : `<li class="warn">${j.hasResume ? 'Attach the resume yourself (this form didn\'t take it)' : 'No tailored resume for this job: attach yours'}</li>`}
         ${r.todo.length ? `<li class="bad">⚠ ${r.todo.length} required field${r.todo.length === 1 ? '' : 's'} left for you (orange outline)</li>` : ''}
         ${r.skipped ? `<li class="m">Personal questions (gender, veteran status…) are left for you to answer or decline.</li>` : ''}
         ${warn}
@@ -81,6 +82,16 @@
       <div class="b"><button class="a" data-act="fill">Fill again</button>
         ${state.cfg.learn ? '<button class="a" data-act="learn">💾 Remember my answers</button>' : ''}
         ${j.status === 'applied' ? '<span class="ok">Applied ✓</span>' : '<button class="a pri" data-act="applied">✓ Mark applied</button>'}</div>`);
+  }
+
+  // ✨ the questions Job Collector answered (saved answers, also reworded; the resume; the AI service)
+  function smartLine() {
+    const s = state.smart;
+    const by = (src) => s.filter((x) => x.source === src).length;
+    const parts = [by('ai') && `${by('ai')} written by AI`, by('saved') && `${by('saved')} from your saved answers`,
+      by('resume') && `${by('resume')} from your resume`, by('cached') && `${by('cached')} as before`].filter(Boolean);
+    return (s.length ? `<li style="color:#6d28d9">✨ Answered ${s.length} more question${s.length === 1 ? '' : 's'} (${esc(parts.join(', '))}): violet outline, check them</li>` : '')
+      + (state.smartWhy && state.report?.todo.length ? `<li class="m">${esc(state.smartWhy)}</li>` : '');
   }
 
   async function act(what, btn) {
@@ -152,14 +163,46 @@
       if (look.data.fields.coverLetter) {
         files.coverLetter = new File([look.data.fields.coverLetter], look.data.match.coverLetterFile || look.data.match.resumeFile.replace(/-?Resume/, '-Cover-Letter').replace(/\.pdf$/, '.txt'), { type: 'text/plain' });
       }
+      state.files = files;
+      state.smart = [];
+      state.asked = new Set();
       state.report = JCFill.fillPage(document, look.data, files);
       showReport();
       watchButtons();
+      await smartFill();
+      await checkUploads();
       if (auto) await autoSubmit(auto, files);
     } catch (e) {
       panel(`<p class="bad">${esc(e.message)}</p>`);
       if (auto) report(auto, 'error', e.message);
     }
+  }
+
+  /** ✨ Questions the rules didn't fill: Job Collector answers them (saved answers, resume, the AI service). */
+  async function smartFill() {
+    if (!state.cfg.smart || !state.data) return;
+    const questions = JCFill.openQuestions(document, state.asked);
+    if (!questions.length) return;
+    for (const q of questions) state.asked.add(q.label);
+    showReport(`<div class="m">✨ Answering ${questions.length} question${questions.length === 1 ? '' : 's'} from your profile and resume…</div>`);
+    const r = await send({ type: 'answer', id: state.data.match.id, questions });
+    if (!r.ok) { state.smartWhy = r.error; showReport(); return; }
+    state.smart.push(...JCFill.applyAnswers(document, questions, r.data.answers));
+    state.smartWhy = r.data.why ? `Some questions are left for you: ${r.data.why}` : '';
+    state.report.todo = JCFill.requiredLeft(document);
+    showReport();
+  }
+
+  /** Upload boxes that took the file into their own list and emptied the input are fine; others get the file dropped on. */
+  async function checkUploads() {
+    const ups = state.report?.uploads || [];
+    if (!ups.length) return;
+    await sleep(1500);
+    for (const u of ups) {
+      if (JCFill.attached(document, u.file.name) || !u.zone?.isConnected) continue;
+      try { JCFill.dropFile(u.zone, u.file); } catch { /* the person attaches it */ }
+    }
+    state.report.uploads = [];
   }
 
   // ------------------------------------------------------------ 🤖 submitting for the person (a run's job)
@@ -249,16 +292,17 @@
   }
 
   /** Fills again (questions that show up later, and the saved answers for them); the report adds up. */
-  function refill(files) {
+  async function refill(files) {
     const more = JCFill.fillPage(document, state.data, { ...files, attached: state.report.files.length > 0 });
     state.report = { ...more, filled: [...state.report.filled, ...more.filled], learned: [...state.report.learned, ...more.learned], files: [...state.report.files, ...more.files] };
     showReport();
+    await smartFill();
+    await checkUploads();
   }
   /** Why the form can't be sent yet ('' = it can). */
   function notReady() {
     if (state.report.todo.length) return `${state.report.todo.length} required question${state.report.todo.length === 1 ? '' : 's'} it couldn't answer (orange outline). Your answers are remembered for next time.`;
-    const resumeField = [...document.querySelectorAll('input[type="file"]')].find((i) => /resume|r[ée]sum[ée]|\bcv\b/i.test(JCFill.describe(i)));
-    if (resumeField && !resumeField.files?.length) return 'The resume couldn\'t be attached to this form.';
+    if (JCFill.asksResume(document) && !JCFill.attached(document, state.files?.resume?.name)) return 'The resume couldn\'t be attached to this form.';
     if (!submitButton()) return 'No Submit button found.';
     return '';
   }
@@ -266,14 +310,14 @@
   async function autoSubmit(auto, files) {
     if (state.data.match.id !== auto.matchId || state.data.guess) return stopFor(auto, 'This page doesn\'t match the queued job.');
     await sleep(2000); // questions that show up after the resume is attached
-    refill(files);
+    await refill(files);
     const why = notReady();
     if (why) return stopFor(auto, why);
     let secs = auto.countdown;
     if (anyShown(CAPTCHA) && !solved()) {
       const out = await waitForPerson(auto, 'This form has a CAPTCHA: solve it here (just the CAPTCHA, not Submit).', () => solved() || !anyShown(CAPTCHA));
       if (out !== 'ok') return waitStop(auto, out);
-      refill(files); // anything the form added meanwhile
+      await refill(files); // anything the form added meanwhile
       const still = notReady();
       if (still) return stopFor(auto, still);
       secs = Math.min(secs, 3); // a solved CAPTCHA expires after about 2 minutes

@@ -212,6 +212,44 @@
   // answers the autofill extension learned (profile.learnedAnswers); sent back on save only when edited here
   let editingLearned = [];
   let learnedDirty = false;
+  // "Experience by skill" (profile.skillNotes): written from the resume, edited here, used by the extension's answers
+  let editingNotes = [];
+  function renderNotes() {
+    $('notesCount').textContent = editingNotes.length ? `(${editingNotes.length})` : '';
+    const list = $('notesList');
+    if (!editingNotes.length) {
+      list.innerHTML = '<p class="meta empty-learned">None yet. Click ✨ Write from my resume, or add one yourself.</p>';
+      return;
+    }
+    list.innerHTML = editingNotes.map((n, i) => `<div class="learned-row note-row">
+        <div class="lq"><input maxlength="60" data-nskill="${i}" value="${esc(n.skill)}" aria-label="Skill" placeholder="Skill">
+          <label class="meta">Years <input type="number" min="0" max="60" step="0.5" data-nyears="${i}" value="${n.years ?? ''}" aria-label="Years with ${esc(n.skill)}"></label></div>
+        <textarea rows="3" maxlength="1200" data-ntext="${i}" aria-label="Experience with ${esc(n.skill)}">${esc(n.text)}</textarea>
+        <button type="button" class="btn ghost small" data-ndel="${i}" aria-label="Remove ${esc(n.skill)}">✕</button>
+      </div>`).join('');
+    list.querySelectorAll('[data-nskill]').forEach((el) => { el.oninput = () => { editingNotes[Number(el.dataset.nskill)].skill = el.value; }; });
+    list.querySelectorAll('[data-nyears]').forEach((el) => { el.oninput = () => { editingNotes[Number(el.dataset.nyears)].years = el.value === '' ? null : Number(el.value); }; });
+    list.querySelectorAll('[data-ntext]').forEach((el) => { el.oninput = () => { editingNotes[Number(el.dataset.ntext)].text = el.value; }; });
+    list.querySelectorAll('[data-ndel]').forEach((b) => { b.onclick = () => { editingNotes.splice(Number(b.dataset.ndel), 1); renderNotes(); }; });
+  }
+  $('notesAdd').onclick = () => { editingNotes.push({ skill: '', years: null, text: '' }); renderNotes(); $('notesList').querySelector('[data-nskill]:last-of-type')?.focus(); };
+  $('notesGen').onclick = async () => {
+    const msg = (t, err) => { $('notesMsg').textContent = t; $('notesMsg').className = `site-msg${err ? ' err' : ''}`; };
+    if (!editing) { msg('Save the profile first (with its resume), then click again.', true); return; }
+    if (editingNotes.some((n) => n.text.trim()) && !confirm('Replace these notes with new ones written from the saved resume?')) return;
+    $('notesGen').disabled = true;
+    msg('Writing from your resume…');
+    try {
+      const r = await api(`/api/profiles/${encodeURIComponent(editing)}/skill-notes`, { method: 'POST', body: {} });
+      editingNotes = r.notes.map((n) => ({ ...n }));
+      renderNotes();
+      msg(r.notes.length
+        ? `${r.engine === 'ai' ? `Written by ${r.who}` : 'Made from your resume\'s bullets'}: ${r.notes.length} skill${r.notes.length === 1 ? '' : 's'}. Check them, then save the profile.${r.engine !== 'ai' && r.why ? ` (${r.why})` : ''}`
+        : 'The saved resume doesn\'t show your skills in its job bullets. Add notes yourself.', !r.notes.length);
+    } catch (err) { msg(err.message, true); }
+    $('notesGen').disabled = false;
+  };
+
   function renderLearned() {
     const box = $('learnedBox');
     box.hidden = !editing;
@@ -262,6 +300,9 @@
     editingResumeText = p.resumeText || '';
     set('pResumeName', p.resumeFileName || '');
     editingLearned = (p.learnedAnswers || []).map((a) => ({ ...a }));
+    editingNotes = (p.skillNotes || []).map((n) => ({ ...n }));
+    $('notesMsg').textContent = '';
+    renderNotes();
     learnedDirty = false;
     renderLearned();
     $('pResumeMsg').textContent = '';
@@ -295,6 +336,7 @@
       auto: { enabled: $('autoOn').checked, everyHours: Number(v('autoEvery')), maxPerRun: Number(v('autoMax')), depth: $('autoDepth').value, tailor: v('autoTailor'), tailorMax: Number(v('autoTailorMax')) },
       // only when edited here: the extension may have learned new answers since the editor opened
       ...(learnedDirty && { learnedAnswers: editingLearned.filter((a) => a.value.trim()) }),
+      skillNotes: editingNotes.filter((n) => n.skill.trim() && n.text.trim()),
     };
   }
 

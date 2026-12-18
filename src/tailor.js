@@ -157,7 +157,7 @@ export function tailorPlan(user) {
 }
 
 /** Effort for one Claude call: the user's choice, else low (reading fields) / medium (letters); unset for unknown models. */
-function effortFor(plan, task) {
+export function effortFor(plan, task) {
   if (plan.provider !== 'anthropic') return undefined; // the other services' APIs have no such setting
   const e = plan.settings.effort;
   if (e !== 'auto') return task === 'parse' && plan.preset ? 'low' : e;
@@ -394,7 +394,7 @@ function errorText(d) {
 }
 
 /** One call that must answer with JSON matching `schema`, on the user's chosen AI service. */
-function aiJson(plan, userId, opts) {
+export function aiJson(plan, userId, opts) {
   return plan.provider === 'anthropic' ? claudeJson(plan, userId, opts) : openaiJson(plan, userId, opts);
 }
 
@@ -558,7 +558,7 @@ const TAILOR_SCHEMA = obj({
   whyThisJob: str,
 });
 
-function profileBlock(p) {
+export function profileBlock(p) {
   return [
     `Name: ${p.fullName}`,
     p.headline && `Headline: ${p.headline}`,

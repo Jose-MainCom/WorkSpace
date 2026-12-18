@@ -1,4 +1,4 @@
-const DEFAULTS = { server: '', token: '', autoFill: true, markApplied: true, learn: true, dailyLimit: 25, countdown: 10 };
+const DEFAULTS = { server: '', token: '', autoFill: true, markApplied: true, learn: true, smart: true, dailyLimit: 25, countdown: 10 };
 const $ = (id) => document.getElementById(id);
 const msg = (text, ok) => { $('msg').textContent = text; $('msg').className = ok ? 'ok' : 'bad'; };
 
@@ -8,6 +8,7 @@ chrome.storage.sync.get(DEFAULTS).then((c) => {
   $('autoFill').checked = c.autoFill;
   $('markApplied').checked = c.markApplied;
   $('learn').checked = c.learn;
+  $('smart').checked = c.smart;
   $('dailyLimit').value = c.dailyLimit;
   $('countdown').value = c.countdown;
 });
@@ -20,7 +21,7 @@ async function save() {
   // permission to talk to that one server (asked once; a host's pattern covers all its ports)
   const granted = await chrome.permissions.request({ origins: [`${new URL(origin).protocol}//${new URL(origin).hostname}/*`] });
   if (!granted) { msg('The extension needs permission to reach your Job Collector server.'); return false; }
-  await chrome.storage.sync.set({ server: origin, token: $('token').value.trim(), autoFill: $('autoFill').checked, markApplied: $('markApplied').checked, learn: $('learn').checked,
+  await chrome.storage.sync.set({ server: origin, token: $('token').value.trim(), autoFill: $('autoFill').checked, markApplied: $('markApplied').checked, learn: $('learn').checked, smart: $('smart').checked,
     dailyLimit: Math.min(Math.max(Math.round(Number($('dailyLimit').value) || 25), 1), 200),
     countdown: Math.min(Math.max(Math.round(Number($('countdown').value) || 10), 5), 60) });
   await chrome.runtime.sendMessage({ type: 'bridge' }); // lets the Job Collector page start 🤖 automatic applying

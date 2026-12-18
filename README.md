@@ -178,7 +178,12 @@ What "Testing" means:
     and attaches the tailored resume PDF. Personal questions (gender, veteran status…) and custom questions are
     left for you, with required ones outlined in orange. You click Submit (or let 🤖 Start applying do it). The job
     is marked applied when the site confirms. What you type into questions it doesn't know is remembered on the profile (when you click
-    Submit / Next) and filled in next time the same question comes up; edit them in the profile's Standard answers. It does nothing on LinkedIn, Indeed, ZipRecruiter, Glassdoor or Dice. Install and setup:
+    Submit / Next) and filled in next time the same question comes up, also when another form words it differently;
+    edit them in the profile's Standard answers. Questions it still doesn't know are answered from the profile's
+    **Experience by skill** notes and resume, then by your AI service (Settings → Tailor), as you would answer them
+    and only from your facts (violet outline). Upload boxes without a visible file field get the resume dropped on
+    them. **Experience by skill** (profile editor → Standard answers): a few sentences per skill, written from the
+    resume with ✨ Write from my resume (your AI service, or the resume's own bullets) and editable. It does nothing on LinkedIn, Indeed, ZipRecruiter, Glassdoor or Dice. Install and setup:
     [extension/README.md](extension/README.md).
   - **Tailored resume:** ✨ Tailor can also rewrite the profile's resume (the text saved with **Fill from
     resume**) for that job. It puts the skills the job asks for first, leads with the most relevant bullets and

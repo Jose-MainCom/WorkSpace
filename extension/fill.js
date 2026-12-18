@@ -7,6 +7,10 @@
 // Learned answers: what the person types into questions the rules don't know is sent to Job Collector (content.js,
 // on Submit / Next or "Remember"), kept on the profile and filled the next time a form asks the same question
 // (same wording once `normQuestion` has dropped case, punctuation, "required" and the company's name).
+// Questions still empty after that (`openQuestions`) are answered by Job Collector (saved answers also when reworded,
+// the resume, the AI service: src/form-answers.js) and filled by `applyAnswers` (violet outline).
+// Files: hidden inputs inside upload boxes are read with the labels around them (`contextText`); boxes with no input
+// get the file dropped on them (`dropZones`, `dropFile`).
 
 (() => {
   if (globalThis.JCFill) return;
@@ -90,6 +94,22 @@
     parts.push(el.getAttribute('placeholder'), el.getAttribute('name'), el.id, el.getAttribute('autocomplete'), el.getAttribute('data-automation-id'));
     return clean(parts.filter(Boolean).join(' | ')).slice(0, 400);
   }
+  /**
+   * Text near an element (a hidden file input, a drop zone): its own describe() plus, going up a few levels, the
+   * labels and headings just before it ("Resume/CV *" above a "Choose a file or drop it here" box).
+   */
+  function contextText(el) {
+    const parts = [el.tagName === 'INPUT' ? describe(el) : clean(el.textContent).slice(0, 200)];
+    let node = el;
+    for (let i = 0; i < 6 && node && node !== el.ownerDocument.body; i++, node = node.parentElement) {
+      const lab = node.querySelector?.(':scope > label, :scope > legend, :scope > [class*="label" i], :scope > h3, :scope > h4');
+      if (lab && !lab.contains(el)) parts.push(clean(lab.textContent).slice(0, 150));
+      const prev = node.previousElementSibling;
+      if (prev && clean(prev.textContent).length <= 150) parts.push(clean(prev.textContent));
+      if (/resume|r[ée]sum[ée]|\bcv\b|curriculum|cover/i.test(parts.join(' '))) break;
+    }
+    return clean(parts.filter(Boolean).join(' | ')).slice(0, 600);
+  }
   // radios: the question is the group's, not the option's ("Yes")
   function groupQuestion(el) {
     const box = el.closest('fieldset, [role="radiogroup"], [role="group"], .field, .application-question, [class*="question" i], li');
@@ -142,6 +162,31 @@
     dt.items.add(file);
     input.files = dt.files;
     for (const type of ['input', 'change']) input.dispatchEvent(new Event(type, { bubbles: true }));
+  }
+
+  /** Drops a file on a drag-and-drop box the way a person's drag would (for boxes with no file input to set). */
+  function dropFile(zone, file) {
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    for (const type of ['dragenter', 'dragover', 'drop']) zone.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+  }
+  const DROP_TEXT = /drag (and|&|or|n) drop|drop (your |a |the )?(files?|resume|cv|it|document)s?( here)?|choose (a )?file|select (a )?file|browse (files|your)|upload (a |your )?(file|resume|cv|document)|attach (a |your )?(file|resume|cv)/i;
+  /** Drag-and-drop boxes with no file input of their own: the smallest elements saying "drop it here", "choose a file"… */
+  function dropZones(doc) {
+    const hits = [...doc.querySelectorAll('div, section, label, button, span, p')]
+      .filter((el) => visible(el) && DROP_TEXT.test(clean(el.textContent).slice(0, 200)) && clean(el.textContent).length <= 200);
+    return hits.filter((el) => !hits.some((o) => o !== el && el.contains(o)))
+      .map((el) => el.closest('[class*="drop" i], [class*="upload" i], [role="button"], label, button') || el)
+      .filter((z, i, all) => all.indexOf(z) === i && !z.querySelector('input[type="file"]') && !z.parentElement?.querySelector(':scope > input[type="file"]')); // inputs: set above
+  }
+  /** Whether the form asks for a resume / CV anywhere (a file input or an upload box under such a label). */
+  const asksResume = (doc) => [...doc.querySelectorAll('input[type="file"]')].some((i) => /resume|r[ée]sum[ée]|\bcv\b|curriculum/i.test(contextText(i)))
+    || dropZones(doc).some((z) => /resume|r[ée]sum[ée]|\bcv\b|curriculum/i.test(contextText(z)));
+  /** Whether a file named `name` looks attached: a file input holds it, or the page shows its name (upload widgets do). */
+  function attached(doc, name) {
+    if (!name) return false;
+    if ([...doc.querySelectorAll('input[type="file"]')].some((i) => [...(i.files || [])].some((f) => f.name === name))) return true;
+    return (doc.body?.innerText || '').includes(name);
   }
 
   const textValue = (key, f) => {
@@ -217,27 +262,127 @@
       if (pick) { pick.click(); putByUs.set(pick, optionText(pick)); out.filled.push(key); }
     }
 
-    // files: the resume, and a cover letter where there's a file field for it but no text box
+    // files: the resume, and a cover letter where there's a file field for it but no text box. File inputs are often
+    // hidden inside a "Choose a file or drop it here" box: the text around them says what they are for.
+    const pick = (what) => {
+      if (/cover/.test(what)) return files.coverLetter && !attached(doc, files.coverLetter.name) ? files.coverLetter : null;
+      if (/photo|picture|avatar|headshot|image|transcript|portfolio|sample|writing/.test(what) && !/resume|r[ée]sum[ée]|\bcv\b/.test(what)) return null;
+      const r = files.resume;
+      if (!r || attached(doc, r.name)) return null;
+      return /resume|r[ée]sum[ée]|\bcv\b|curriculum/.test(what) || !files.attached ? r : null;
+    };
+    out.uploads = [];
     for (const input of doc.querySelectorAll('input[type="file"]')) {
-      if (input.files?.length) continue;
-      const what = describe(input).toLowerCase();
-      const isCover = /cover/.test(what);
-      const file = isCover ? files.coverLetter : /resume|r[ée]sum[ée]|\bcv\b|curriculum/.test(what) || !files.attached ? files.resume : null;
+      if (input.files?.length || input.disabled) continue;
+      const what = contextText(input).toLowerCase();
+      const file = pick(what);
       if (!file) continue;
-      try { setFile(input, file); out.files.push(file.name); if (!isCover) files.attached = true; } catch { /* the site blocks it: the person attaches it */ }
+      try {
+        setFile(input, file);
+        out.files.push(file.name);
+        out.uploads.push({ input, file, zone: input.closest('[class*="drop" i], [class*="upload" i], [class*="file" i], .field, li') || input.parentElement });
+        if (file === files.resume) files.attached = true;
+      } catch { /* the site blocks it: the person attaches it */ }
+    }
+    // drag-and-drop boxes without a file input: drop the file on them
+    for (const zone of dropZones(doc)) {
+      const file = pick(contextText(zone).toLowerCase());
+      if (!file) continue;
+      try { dropFile(zone, file); out.files.push(file.name); if (file === files.resume) files.attached = true; } catch { /* left for the person */ }
     }
 
-    // required fields still empty: show them
+    out.todo = requiredLeft(doc);
+    return out;
+  }
+
+  const isRequired = (el) => el.required || el.getAttribute('aria-required') === 'true' || /\*\s*$/.test(clean(describe(el).split(' | ')[0]));
+  /** Required fields still empty (orange outline): their names. */
+  function requiredLeft(doc) {
+    const todo = [];
     for (const el of doc.querySelectorAll('input, textarea, select')) {
       const type = (el.getAttribute('type') || '').toLowerCase();
-      if (['hidden', 'submit', 'button', 'image', 'reset'].includes(type) || !visible(el)) continue;
-      const required = el.required || el.getAttribute('aria-required') === 'true' || /\*\s*$/.test(clean(describe(el).split(' | ')[0]));
-      if (!required) continue;
+      if (['hidden', 'submit', 'button', 'image', 'reset'].includes(type) || !visible(el) || !isRequired(el)) continue;
       const empty = type === 'radio' || type === 'checkbox'
         ? !doc.querySelector(`input[name="${CSS.escape(el.name)}"]:checked`) : type === 'file' ? !el.files?.length : !String(el.value || '').trim();
-      if (empty && !out.todo.includes(el.name || el.id)) { out.todo.push(el.name || el.id || describe(el).slice(0, 40)); mark(el, false); }
+      const id = el.name || el.id || describe(el).slice(0, 40);
+      if (empty && !todo.includes(id)) { todo.push(id); el.style.outline = '2px solid #f59e0b'; el.style.outlineOffset = '1px'; }
+    }
+    return todo;
+  }
+
+  // ------------------------------------------------------------ questions the rules don't know (answered by Job Collector)
+  const CONSENT = /\b(agree|consent|acknowledge|certify|attest|confirm|understand|accept)\b|terms|privacy|policy|gdpr|data processing/i;
+  let asked = new Map(); // id -> the field(s), from the last openQuestions()
+  /**
+   * The questions still empty after fillPage: [{ id, label, kind: text|textarea|select|radio|checkbox, options,
+   * required, max }]. Left out: personal questions, consents, files, passwords, CAPTCHAs, custom dropdowns, and
+   * questions in `skipLabels` (already asked on this page).
+   */
+  function openQuestions(doc, skipLabels = new Set()) {
+    asked = new Map();
+    const out = [];
+    const add = (els, kind, options) => {
+      const raw = questionText(els[0]);
+      const label = raw.replace(/\s*(\*|\((required|optional)\))\s*$/i, '').slice(0, 500);
+      const all = `${raw} | ${describe(els[0])}`.toLowerCase();
+      if (!label || label.length < 3 || skipLabels.has(label) || keyFor(all) === 'skip' || NEVER_LEARN.test(all)) return;
+      if (out.some((q) => q.label === label && q.kind === kind)) return;
+      const id = `q${out.length + 1}`;
+      asked.set(id, { els, kind });
+      out.push({ id, label, kind, options, required: els.some(isRequired), max: Number(els[0].maxLength) > 0 ? Number(els[0].maxLength) : 0 });
+    };
+    const groups = new Map();
+    for (const el of doc.querySelectorAll('input, textarea, select')) {
+      const type = (el.getAttribute('type') || '').toLowerCase();
+      if (['hidden', 'submit', 'button', 'file', 'password', 'search', 'image', 'reset', 'email', 'tel', 'date', 'month', 'week', 'time', 'datetime-local', 'color', 'range'].includes(type)
+        || el.disabled || el.readOnly || !visible(el) || isCaptcha(el)) continue;
+      if (el.getAttribute('role') === 'combobox' || el.closest('[role="combobox"]')) continue; // custom dropdowns: the person picks
+      if (type === 'radio' || type === 'checkbox') {
+        const k = `${type}:${el.name || el.closest('fieldset, [role="group"], [role="radiogroup"]')?.id || questionText(el)}`;
+        groups.set(k, [...(groups.get(k) || []), el]);
+        continue;
+      }
+      if (el.tagName === 'SELECT') {
+        if (el.value && el.selectedIndex > 0) continue;
+        const options = [...el.options].filter((o) => o.value !== '' && !/^(select|choose|please|--)/i.test(clean(o.textContent))).map((o) => clean(o.textContent));
+        if (options.length) add([el], 'select', options.slice(0, 60));
+        continue;
+      }
+      if (String(el.value || '').trim()) continue;
+      add([el], el.tagName === 'TEXTAREA' ? 'textarea' : 'text', []);
+    }
+    for (const [k, els] of groups) {
+      if (els.some((e) => e.checked)) continue;
+      const options = els.map(optionText);
+      if (k.startsWith('checkbox:') && (els.length < 2 || CONSENT.test(`${questionText(els[0])} ${options.join(' ')}`))) continue; // a single box = a consent
+      add(els, k.startsWith('radio:') ? 'radio' : 'checkbox', options.slice(0, 60));
     }
     return out;
+  }
+
+  /** Fills Job Collector's answers into the fields openQuestions() found (violet outline). Returns the labels filled. */
+  function applyAnswers(doc, questions, answers) {
+    const done = [];
+    for (const a of answers || []) {
+      const f = asked.get(a.id);
+      const q = questions.find((x) => x.id === a.id);
+      if (!f || !q) continue;
+      const [el] = f.els;
+      let ok = false;
+      if (f.kind === 'select') ok = !(el.value && el.selectedIndex > 0) && chooseOption(el, a.value, false);
+      else if (f.kind === 'radio') {
+        const r = f.els.find((x) => optionText(x).toLowerCase() === String(a.value).toLowerCase());
+        if (r && !f.els.some((x) => x.checked)) { r.click(); ok = true; }
+      } else if (f.kind === 'checkbox') {
+        const want = new Set((a.values || []).map((v) => String(v).toLowerCase()));
+        for (const c of f.els) if (want.has(optionText(c).toLowerCase()) && !c.checked) { c.click(); ok = true; }
+      } else if (!String(el.value || '').trim() && a.value) { setValue(el, a.value); ok = true; }
+      if (!ok) continue;
+      for (const x of f.els) { x.style.outline = '2px solid #8b5cf6'; x.style.outlineOffset = '1px'; }
+      putByUs.set(f.kind === 'radio' ? f.els.find((x) => x.checked) || el : el, f.kind === 'select' ? el.value : a.value); // not "learned" unless changed
+      done.push({ label: q.label, source: a.source });
+    }
+    return done;
   }
 
   /**
@@ -303,5 +448,8 @@
     return url.href;
   }
 
-  globalThis.JCFill = { RULES, keyFor, describe, normQuestion, questionText, fillPage, collectAnswers, setValue, setFile, NEVER_LEARN, applyFormUrl };
+  globalThis.JCFill = {
+    RULES, keyFor, describe, contextText, normQuestion, questionText, fillPage, collectAnswers, setValue, setFile, dropFile, attached, asksResume,
+    requiredLeft, openQuestions, applyAnswers, NEVER_LEARN, applyFormUrl,
+  };
 })();

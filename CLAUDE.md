@@ -141,6 +141,18 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   `normQuestion` (twice: fill.js + apply-lookup.js, a test keeps them equal) = lower case, no punctuation/"required",
   company -> {company}. Fill: exact q match beats the rules; skipped when the value names the other company.
   NEVER_LEARN (both files) + 'skip' questions never stored. Editor: profile → Standard answers list (sent only if edited)
+  ✨ Smart answers (2026-12-18 user request; Options `smart`, default on): after fillPage, `JCFill.openQuestions` (empty
+  text/textarea/select/radio/checkbox-group questions; not skip/consent/files/date/combobox) -> background 'answer' ->
+  `POST /api/me/autofill/answer` -> `src/form-answers.js` `answerQuestions`: cached `match.formAnswers` (incl. 'none' =
+  the AI had nothing, not asked again) -> saved answers by `similarity` ≥ 0.75 (stop words, SAME synonyms, avg of
+  shared/longer + shared/shorter, 0 when the questions name different skills) -> skill notes / resume (yes-no "worked
+  with X", "how many years", "describe your experience" textareas) -> one AI call (`aiJson`, ANSWER_RULES: only facts,
+  options copied exactly, '' when unknown, never EEO/consents) -> `applyAnswers` (violet outline, putByUs so not learned
+  unless changed). `profile.skillNotes` [{skill, years, text}] ("Experience by skill", editor + `POST
+  /api/profiles/:id/skill-notes`: AI or `skillNotesRules` from parseExperience bullets). Files: `contextText` (labels
+  above hidden inputs), `dropZones` (upload boxes without an input -> `dropFile` DragEvent), `checkUploads` drops on the
+  box when the input didn't take it, `attached()` = input holds it or the page shows its name; `asksResume` for the
+  auto-submit resume check
 - `src/users-cli.js` — `npm run users -- list|approve|reject|suspend|make-admin|reset-password`
 - `public/` — vanilla JS UI as a workflow: `nav.js` builds the sidebar shell (Overview · 1 Profiles & resume · 2 Find jobs ·
   3 Review & apply · 4 Track · Settings). `app.html`+`dashboard.js` hash views `#overview` (default) `#profiles` `#edit/<id>`

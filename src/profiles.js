@@ -23,6 +23,20 @@ const str = (v, max = 200) => String(v ?? '').trim().slice(0, max);
 const fileBase = (v) => String(v ?? '').replace(/\.[A-Za-z0-9]{1,5}$/, '').replace(/[^\w .()-]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 80);
 const slug = (t) => String(t || '').normalize('NFKD').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
 
+export const MAX_SKILL_NOTES = 30;
+/** A profile's skill notes, cleaned (the profile editor sends them back edited). */
+export function cleanSkillNotes(list) {
+  const out = new Map();
+  for (const n of Array.isArray(list) ? list : []) {
+    const skill = str(n?.skill, 60);
+    const body = String(n?.text ?? '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, 1200);
+    if (!skill || !body) continue;
+    const y = Number(n?.years);
+    out.set(skill.toLowerCase(), { skill, years: n?.years != null && n?.years !== '' && Number.isFinite(y) && y >= 0 && y <= 60 ? Math.round(y * 10) / 10 : null, text: body });
+  }
+  return [...out.values()].slice(0, MAX_SKILL_NOTES);
+}
+
 /**
  * The tailored resume's file name: the name of the resume the person uploaded to the profile ("Jane Doe Resume" ->
  * "Jane Doe Resume.pdf"), else "Jane-Doe-Resume-Acme". `kind` = pdf | docx | txt.
@@ -91,6 +105,7 @@ export function validateProfile(input = {}, old = {}) {
     },
     resumeText: str(v.resumeText, 20000),
     resumeFileName: fileBase(v.resumeFileName), // the uploaded resume's name: tailored resumes keep it
+    skillNotes: cleanSkillNotes(v.skillNotes), // "Experience by skill": answers to "describe your experience with X"
     // what to search for
     skills,
     match: v.match === 'all' ? 'all' : 'any',

@@ -10,7 +10,7 @@
 
 importScripts('fill.js'); // JCFill.applyFormUrl
 
-const DEFAULTS = { server: '', token: '', autoFill: true, markApplied: true, learn: true, dailyLimit: 25, countdown: 10 };
+const DEFAULTS = { server: '', token: '', autoFill: true, markApplied: true, learn: true, smart: true, dailyLimit: 25, countdown: 10 };
 const cfg = () => chrome.storage.sync.get(DEFAULTS);
 const PAUSE_MS = 6000; // between two applications
 const WATCHDOG = 'jc-run-watchdog';
@@ -259,12 +259,13 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         const c = await cfg();
         const run = await getRun();
         const auto = run?.active && run.current && sender.tab?.id === run.tabId ? { matchId: run.current, countdown: run.countdown } : null;
-        return { ready: Boolean(c.server && c.token), autoFill: c.autoFill, markApplied: c.markApplied, learn: c.learn, auto };
+        return { ready: Boolean(c.server && c.token), autoFill: c.autoFill, markApplied: c.markApplied, learn: c.learn, smart: c.smart, auto };
       }
       case 'test': return call('/api/me');
       case 'bridge': await registerBridge(); return { ok: true };
       case 'lookup': return call(`/api/me/autofill?url=${encodeURIComponent(msg.url)}${msg.match ? `&match=${encodeURIComponent(msg.match)}` : ''}`);
       case 'resume': return call(`/api/matches/${encodeURIComponent(msg.id)}/resume.pdf`, { raw: true });
+      case 'answer': return call('/api/me/autofill/answer', { method: 'POST', body: { matchId: msg.id, questions: msg.questions } });
       case 'learn': return call('/api/me/autofill/learn', { method: 'POST', body: { matchId: msg.id, answers: msg.answers } });
       case 'applied': return call(`/api/matches/${encodeURIComponent(msg.id)}`, { method: 'PATCH', body: { status: 'applied' } });
       case 'auto-wait': await waitFor(msg.id, msg.reason, sender.tab?.id); return { ok: true };
