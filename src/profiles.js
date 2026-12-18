@@ -45,9 +45,17 @@ export function resumeFileName(profile, match, kind = 'pdf') {
   const base = fileBase(profile?.resumeFileName) || [slug(profile?.fullName), 'Resume', slug(match?.job?.company)].filter(Boolean).join('-');
   return `${base}.${kind}`;
 }
-/** The cover letter's file name: "Jane-Doe-Cover-Letter-Acme.txt". */
-export function coverLetterFileName(profile, match) {
-  return `${[slug(profile?.fullName), 'Cover-Letter', slug(match?.job?.company)].filter(Boolean).join('-')}.txt`;
+/**
+ * The cover letter's file name, next to the resume's: "Jane_Doe_Resume" -> "Jane_Doe_Cover_Letter.pdf", else
+ * "Jane-Doe-Cover-Letter-Acme.pdf".
+ */
+export function coverLetterFileName(profile, match, kind = 'pdf') {
+  const up = fileBase(profile?.resumeFileName);
+  const re = /r[ée]sum[ée]|\bcv\b/i;
+  const base = up && re.test(up)
+    ? up.replace(re, `Cover${/_/.test(up) ? '_' : /\s/.test(up) ? ' ' : '-'}Letter`)
+    : [slug(profile?.fullName), 'Cover-Letter', slug(match?.job?.company)].filter(Boolean).join('-');
+  return `${base}.${kind}`;
 }
 const httpUrl = (v) => {
   const s = str(v, 500);
@@ -127,6 +135,8 @@ export function validateProfile(input = {}, old = {}) {
       willingToRelocate: str(v.answers?.willingToRelocate, 20),
       noticePeriod: str(v.answers?.noticePeriod, 100),
       salaryExpectation: str(v.answers?.salaryExpectation, 100),
+      heardFrom: str(v.answers?.heardFrom, 100), // "How did you hear about us?" ('' = the site the job was found on)
+      acknowledgePolicies: str(v.answers?.acknowledgePolicies, 10), // "Yes" = tick required privacy-notice boxes
       extra: str(v.answers?.extra, 3000),
     },
     coverLetter: str(v.coverLetter, 5000) || DEFAULT_COVER_LETTER,

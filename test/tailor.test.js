@@ -440,6 +440,17 @@ test('Tailor the resume: rules and Claude, file downloads, auto bid', async () =
   assert.equal((await bob.get(`/api/matches/${m.id}/resume.pdf`)).status, 404);
   const plain = await alice.post(`/api/profiles/${pid}/jobs`, { title: 'QA Engineer', url: 'https://x.example/qa', description: '' });
   assert.equal((await alice.get(`/api/matches/${plain.json.match.id}/resume.pdf`)).status, 404, 'not tailored yet');
+  // the cover letter as files to attach, named after the resume ("… Resume 2026" -> "… Cover Letter 2026")
+  r = await alice.get(`/api/matches/${m.id}/cover-letter.pdf`);
+  assert.equal(r.status, 200, r.body);
+  assert.equal(r.headers['content-type'], 'application/pdf');
+  assert.match(r.headers['content-disposition'], /filename="Alice Example Cover Letter 2026\.pdf"$/);
+  assert.ok(r.body.startsWith('%PDF') && r.body.includes('Cover Letter'));
+  assert.match((await alice.get(`/api/matches/${m.id}/cover-letter.docx`)).headers['content-type'], /wordprocessingml/);
+  const letterTxt = (await alice.get(`/api/matches/${m.id}/cover-letter.txt`)).body;
+  assert.ok(letterTxt.trim().length > 50 && !/Alice Example\n.*@example\.com/.test(letterTxt.split('\n\n')[0]), 'the text file is the letter only');
+  assert.equal((await bob.get(`/api/matches/${m.id}/cover-letter.pdf`)).status, 404);
+  assert.equal((await alice.get(`/api/matches/${plain.json.match.id}/cover-letter.pdf`)).status, 200, 'not tailored: the profile\'s letter');
 
   // auto bid: "Search now" marks the best 2 new matches; the scheduler tailors them
   r = await alice.post(`/api/profiles/${pid}/run`, {});
@@ -676,6 +687,52 @@ We are unable to provide visa sponsorship. ${'Our team builds React and Node.js 
   for (const kind of ['clearance', 'sponsorship', 'years']) assert.ok(ks.includes(kind), kind);
   assert.equal(r.json.match.resume, undefined, 'resume: false');
 
+  // Check first → confirm reasons: the same reasons on many jobs in one request; a job is ready once all are confirmed
+  r = await alice.post(`/api/profiles/${pid}/confirm`, { items: [{ id: k8.id, kinds: ['sponsorship', 'clearance'] }, { id: 'nope', kinds: ['travel'] }] });
+  assert.equal(r.status, 200, r.body);
+  assert.deepEqual([r.json.matches.length, r.json.ready, r.json.matches[0].check.level], [1, 0, 'review'], 'years still to confirm');
+  assert.deepEqual(r.json.matches[0].check.warnings.filter((w) => w.confirmed).map((w) => w.kind).sort(), ['clearance', 'sponsorship']);
+  r = await alice.patch(`/api/matches/${k8.id}`, { confirm: ['years'] });
+  assert.equal(r.json.match.check.level, 'ready', 'all reasons confirmed: Ready to apply');
+  r = await alice.post(`/api/matches/${k8.id}/prepare`, { resume: false });
+  assert.equal(r.json.check.level, 'ready', 'checked again: the confirmations hold');
+  r = await alice.patch(`/api/matches/${k8.id}`, { unconfirm: ['years'] });
+  assert.deepEqual([r.json.match.check.level, Object.keys(r.json.match.confirmed).sort()], ['review', ['clearance', 'sponsorship']]);
+  assert.equal((await bob.post(`/api/profiles/${pid}/confirm`, { items: [{ id: k8.id, kinds: ['years'] }] })).status, 404);
+
+  // skip jobs with an alert, many in one request (one, the ticked ones, or every job with the same alert); undo puts
+  // back the status they had
+  await alice.patch(`/api/matches/${gh.id}`, { status: 'saved' });
+  r = await alice.post(`/api/profiles/${pid}/skip`, { ids: [k8.id, gh.id, k8.id, 'nope'] });
+  assert.equal(r.status, 200, r.body);
+  assert.deepEqual(r.json.ids, [k8.id, gh.id], 'deduped; unknown ids left out');
+  let mine = (await alice.get(`/api/profiles/${pid}/matches?status=skipped`)).json.matches.map((x) => x.id).sort();
+  assert.deepEqual(mine, [k8.id, gh.id].sort());
+  assert.deepEqual((await alice.post(`/api/profiles/${pid}/skip`, { ids: [k8.id] })).json.ids, [], 'skipped already');
+  assert.equal((await bob.post(`/api/profiles/${pid}/skip`, { ids: [k8.id] })).status, 404, "not bob's profile");
+  assert.equal((await alice.post(`/api/profiles/${pid}/skip`, { ids: 'x' })).status, 400);
+  r = await alice.post(`/api/profiles/${pid}/skip`, { ids: [k8.id, gh.id], undo: true });
+  assert.deepEqual(r.json.ids, [k8.id, gh.id]);
+  const back = Object.fromEntries((await alice.get(`/api/profiles/${pid}/matches?limit=1000`)).json.matches.map((x) => [x.id, x.status]));
+  assert.deepEqual([back[k8.id], back[gh.id]], ['new', 'saved'], 'each back to the status it had');
+  await alice.patch(`/api/matches/${gh.id}`, { status: 'new' });
+
+  // 🤖 a job-board link (Himalayas): the same job found on the company's own Greenhouse board -> a form to submit
+  const hi = (await alice.post(`/api/profiles/${pid}/jobs`, { title: 'Senior Frontend Engineer, React', company: 'Acme Cloud, Inc.', url: 'https://himalayas.app/companies/acme-cloud/jobs/senior-frontend-engineer', workType: 'remote', description: desc })).json.match;
+  const calls0 = mockCalls.length;
+  r = await alice.post(`/api/matches/${hi.id}/form`, {});
+  assert.equal(r.status, 200, r.body);
+  assert.deepEqual([r.json.found, r.json.url, r.json.match.job.companyUrl], [true, 'https://job-boards.greenhouse.io/acmecloud/jobs/9001', 'https://job-boards.greenhouse.io/acmecloud/jobs/9001']);
+  assert.ok(mockCalls.slice(calls0).every((c) => !c.host.includes('himalayas')), 'the job board page is never read');
+  // a company with no board we know: remembered, not looked up again for a week
+  const nobody = (await alice.post(`/api/profiles/${pid}/jobs`, { title: 'C# Engineer', company: 'Zzyzx Unknown Labs', url: 'https://himalayas.app/companies/zzyzx/jobs/c-engineer', workType: 'remote' })).json.match;
+  r = await alice.post(`/api/matches/${nobody.id}/form`, {});
+  assert.deepEqual([r.json.found, r.json.match.formLookup.found], [false, false]);
+  const calls1 = mockCalls.length;
+  r = await alice.post(`/api/matches/${nobody.id}/form`, {});
+  assert.deepEqual([r.json.found, r.json.cached, mockCalls.length], [false, true, calls1]);
+  assert.equal((await bob.post(`/api/matches/${hi.id}/form`, {})).status, 404);
+
   // LinkedIn with only a snippet: needs you (paste the description)
   const li = await add('React Developer', 'https://www.linkedin.com/jobs/view/4099', '');
   r = await alice.post(`/api/matches/${li.id}/prepare`, {});
@@ -684,6 +741,58 @@ We are unable to provide visa sponsorship. ${'Our team builds React and Node.js 
   assert.equal(r.json.check.blockers[0].kind, 'description');
   assert.match(r.json.check.how, /LinkedIn/);
   assert.equal((await bob.post(`/api/matches/${li.id}/prepare`, {})).status, 404);
+});
+
+test('✍ Greenhouse form questions: answered before applying, the rest asked once and remembered', async () => {
+  const r0 = await alice.post('/api/profiles', { ...PROFILE, label: 'Form questions', skills: 'react, node', resumeText: RESUME, yearsExperience: 6,
+    answers: { workAuthorization: 'US citizen', needsSponsorship: 'No' } });
+  assert.equal(r0.status, 201, r0.body);
+  const pid = r0.json.profile.id;
+  await alice.put('/api/me/tailor', { mode: 'rules' });
+  const desc = `Senior Frontend Engineer\n${'We build React and TypeScript apps with a Node.js API. '.repeat(8)}`;
+  const add = async (url) => (await alice.post(`/api/profiles/${pid}/jobs`, { title: 'Senior Frontend Engineer (React)', company: 'Acme Cloud', url, workType: 'remote', description: desc })).json.match;
+  const job = await add('https://job-boards.greenhouse.io/acmecloud/jobs/9001');
+  const calls0 = mockCalls.length;
+  let r = await alice.post(`/api/matches/${job.id}/prepare`, {});
+  assert.equal(r.status, 200, r.body);
+  assert.ok(mockCalls.slice(calls0).some((c) => c.url === 'https://boards-api.greenhouse.io/v1/boards/acmecloud/jobs/9001?questions=true'), 'the form\'s questions: public API');
+  const gaps = r.json.match.formGaps;
+  // filled by the rules: names, files, worked here before (No), employer (resume), export rule (US citizen), work
+  // authorization, sponsorship, location; left: the office hub (nobody knows it) and the privacy box (not allowed)
+  assert.deepEqual(gaps.map((g) => [g.label, g.why]), [['Personal Information Policy', 'consent'], ['Which of our office hubs would you report to?', 'open']]);
+  const w = r.json.check.warnings.find((x) => x.kind === 'questions');
+  assert.ok(w && /office hubs/.test(w.text) && /privacy-notice box/.test(w.text), w?.text);
+  assert.equal(r.json.check.level, 'review');
+  assert.equal(r.json.match.formQuestions.list.length, 16);
+
+  // ✍ answered once: a saved answer; the job is checked again
+  r = await alice.post(`/api/matches/${job.id}/answers`, { answers: [{ label: 'Which of our office hubs would you report to?', value: 'Austin hub', kind: 'select' }, { label: 'Made up question', value: 'x' }] });
+  assert.equal(r.status, 200, r.body);
+  assert.equal(r.json.saved, 1, 'only the form\'s open questions are saved');
+  const mine = r.json.matches.find((x) => x.id === job.id);
+  assert.deepEqual(mine.formGaps.map((g) => g.why), ['consent']);
+  const prof = (await alice.get('/api/profiles')).json.profiles.find((p) => p.id === pid);
+  assert.ok(prof.learnedAnswers.some((a) => a.value === 'Austin hub' && a.q === 'which of our office hubs would you report to'));
+  assert.equal((await alice.post(`/api/matches/${job.id}/answers`, { answers: [] })).status, 400);
+  assert.equal((await bob.post(`/api/matches/${job.id}/answers`, { answers: [{ label: 'x', value: 'y' }] })).status, 404);
+
+  // the privacy box: ticked for the person only when the profile allows it
+  r = await alice.put(`/api/profiles/${pid}`, { ...prof, answers: { ...prof.answers, acknowledgePolicies: 'Yes' } });
+  assert.equal(r.status, 200, r.body);
+  const calls1 = mockCalls.length;
+  r = await alice.post(`/api/matches/${job.id}/prepare`, {});
+  assert.deepEqual(r.json.match.formGaps, []);
+  assert.equal(r.json.check.warnings.find((x) => x.kind === 'questions'), undefined);
+  assert.ok(!mockCalls.slice(calls1).some((c) => c.host === 'boards-api.greenhouse.io' && c.url.includes('questions')), 'questions read once a week');
+
+  // the autofill data: the new answers, and the answers worked out for this form
+  const { token } = (await alice.post('/api/me/token', {})).json;
+  const a = (await alice.get(`/api/me/autofill?url=${encodeURIComponent('https://job-boards.greenhouse.io/acmecloud/jobs/9001')}&match=${job.id}`, { headers: { Authorization: `Bearer ${token}` }, cookies: false })).json;
+  assert.equal(a.match.id, job.id);
+  assert.deepEqual([a.fields.formerEmployee, a.fields.usPerson, a.fields.exportAffected, a.fields.country, a.fields.acknowledgePolicies, a.fields.heardFrom],
+    ['no', 'yes', 'no', 'United States', 'yes', 'Company website']);
+  assert.ok(a.learned.some((x) => x.q === 'which of our office hubs would you report to' && x.value === 'Austin hub'));
+  await alice.put('/api/me/tailor', { mode: 'auto' });
 });
 
 test('▶ Apply one by one: a LinkedIn job is prepared from a pasted description', async () => {
@@ -869,12 +978,23 @@ test('Missing skills: 1-3 added to the tailored resume (the person\'s setting), 
   const { applyCheck } = await import('../src/apply-check.js');
   const profile = { resumeText: 'x', yearsExperience: 5 };
   const desc = 'x'.repeat(400);
-  const gap = applyCheck(profile, { description: desc, job: { missingSkills: ['Go', 'Rust'] }, tailored: { missingSkills: ['Kafka', 'go', 'Terraform'] } });
+  const gap = applyCheck(profile, { description: desc, job: { missingSkills: ['Go', 'Rust'] }, tailored: { engine: 'ai', missingSkills: ['Kafka', 'go', 'Terraform'] } });
   assert.equal(gap.level, 'blocked');
   assert.match(gap.blockers[0].text, /Skill gap: the job asks for 4 skills your resume doesn't show \(Kafka, go, Terraform, Rust\)/);
   const added = applyCheck(profile, { description: desc, job: { missingSkills: ['Kafka', 'Go'] }, resume: { added: ['Kafka', 'Go'] } });
-  assert.equal(added.level, 'review');
+  assert.equal(added.level, 'ready', 'a note only: still ready (🤖 automatic applying sends it too)');
   assert.match(added.warnings.find((w) => w.kind === 'skills').text, /Added to your tailored resume: Kafka, Go/);
+  assert.equal(applyCheck({ ...profile, yearsExperience: 2 }, { description: `${desc} 8+ years of experience`, job: { missingSkills: ['Kafka'] }, resume: { added: ['Kafka'] } }).level, 'review', 'a real restriction: check first');
+  // the lists were made when the job was found: skills the profile shows now (its skills, other skills, resume) aren't missing
+  const now = applyCheck({ ...profile, skills: ['go'], knownSkills: ['Kafka'], resumeText: 'Built Terraform modules.' },
+    { description: desc, job: { missingSkills: ['Go', 'Rust'] }, tailored: { engine: 'ai', missingSkills: ['Kafka', 'go', 'Terraform'] } });
+  assert.deepEqual([now.level, now.study], ['ready', ['Rust']]);
+  // an AI's list of domain words ("scheduling", "accounting") isn't a skill gap on a job that fits
+  const words = { description: desc, job: { fit: 85, missingSkills: [] }, tailored: { engine: 'ai', missingSkills: ['Scheduling', 'Dispatch', 'Accounting', 'Optimization'] } };
+  assert.equal(applyCheck(profile, words).level, 'ready');
+  assert.equal(applyCheck(profile, { ...words, job: { fit: 30, missingSkills: [] } }).level, 'blocked', 'on a job that fits badly it is');
+  // the built-in rules' list was the job's own (kept up to date): only the job's counts
+  assert.deepEqual(applyCheck(profile, { description: desc, job: { missingSkills: ['Rust'] }, tailored: { engine: 'rules', missingSkills: ['Rust', 'Azure', 'Kafka', 'Go'] } }).study, ['Rust']);
 
   // turned off in Settings → Tailor: nothing added
   const r0 = await alice.post('/api/profiles', { ...PROFILE, label: 'No added skills', skills: 'react, node', knownSkills: 'C#, .NET, ASP.NET Core, Azure', resumeText: RESUME });

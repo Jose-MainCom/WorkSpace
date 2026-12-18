@@ -32,10 +32,18 @@
     document.title = `${title} · Job Collector`;
   }
 
-  function flash(text, err = false, keepMs = 6000) {
-    $('flash').textContent = text;
-    $('flash').className = `site-msg${err ? ' err' : ''}`;
-    if (text && !err && keepMs) setTimeout(() => { if ($('flash').textContent === text) flash(''); }, keepMs);
+  /** A message under the header; `action` {label, run}: a button after it (e.g. Undo), gone with the message. */
+  function flash(text, err = false, keepMs = 6000, action = null) {
+    const el = $('flash');
+    el.textContent = text;
+    el.className = `site-msg${err ? ' err' : ''}`;
+    if (text && action) {
+      const b = Object.assign(document.createElement('button'), { type: 'button', className: 'btn small flash-act', textContent: action.label });
+      b.onclick = () => { b.disabled = true; flash(''); action.run(); };
+      el.append(' ', b);
+    }
+    const shown = el.textContent;
+    if (text && !err && keepMs) setTimeout(() => { if (el.textContent === shown) flash(''); }, keepMs);
   }
 
   async function api(path, { method = 'GET', body } = {}) {
@@ -105,15 +113,16 @@
     if (me.role === 'admin') api('/api/admin/overview').then((o) => showSetup(o.setup)).catch(() => {});
     header('Overview', `Welcome back, ${me.name.split(' ')[0]}. Here is where every profile stands.`, [['Workspace']],
       '<a class="btn" href="/">Find jobs</a><a class="primary" href="#edit/new">+ New profile</a>');
-    const { profiles } = await api('/api/profiles');
+    const [{ profiles }, replies] = await Promise.all([api('/api/profiles'), api('/api/gmail/replies').catch(() => null)]);
     const sum = (s) => profiles.reduce((n, p) => n + (p.counts?.[s] || 0), 0);
     const auto = profiles.filter((p) => p.auto?.enabled).length;
+    const rate = replies?.trackReplies && replies.stats.responseRate != null ? `${replies.stats.responseRate}% got an answer` : 'waiting for an answer';
     const tile = (label, value, foot, href, cls = '') => `<a class="kpi ${cls}" href="${href}"><div class="k-label">${label}</div><div class="k-value">${value}</div><div class="k-foot">${foot}</div></a>`;
     $('kpis').innerHTML = [
       tile('Profiles', profiles.length, `${auto} on autopilot`, '#profiles'),
       tile('To review', sum('new'), 'new matches in the queues', '#queue', 'accent'),
       tile('Saved', sum('saved'), 'opened, not applied yet', '#queue'),
-      tile('Applied', sum('applied'), 'waiting for an answer', '#pipeline'),
+      tile('Applied', sum('applied'), rate, '#pipeline'),
       tile('Interviews', sum('interview'), plural(sum('offer'), 'offer'), '#pipeline'),
     ].join('');
 
@@ -310,6 +319,7 @@
     set('pExclude', (p.exclude || []).join(', ')); set('pPlatforms', (p.platforms || []).join(', '));
     set('aAuth', p.answers?.workAuthorization); set('aSponsor', p.answers?.needsSponsorship); set('aRelocate', p.answers?.willingToRelocate);
     set('aNotice', p.answers?.noticePeriod); set('aSalary', p.answers?.salaryExpectation); set('aExtra', p.answers?.extra);
+    set('aHeard', p.answers?.heardFrom); set('aPolicies', p.answers?.acknowledgePolicies);
     set('pCover', p.coverLetter || '');
     $('autoOn').checked = Boolean(p.auto?.enabled);
     $('autoDepth').value = autoDepth(p.auto);
@@ -331,6 +341,7 @@
       answers: {
         workAuthorization: v('aAuth'), needsSponsorship: v('aSponsor'), willingToRelocate: v('aRelocate'),
         noticePeriod: v('aNotice'), salaryExpectation: v('aSalary'), extra: v('aExtra'),
+        heardFrom: v('aHeard'), acknowledgePolicies: v('aPolicies'),
       },
       coverLetter: $('pCover').value,
       auto: { enabled: $('autoOn').checked, everyHours: Number(v('autoEvery')), maxPerRun: Number(v('autoMax')), depth: $('autoDepth').value, tailor: v('autoTailor'), tailorMax: Number(v('autoTailorMax')) },
@@ -635,6 +646,7 @@
           <button type="button" class="btn" data-act="packet">Application details</button>
           <button type="button" class="btn tailor-btn" data-act="tailor" title="Read the job description and tailor the cover letter, answers and resume to it">✨ Tailor</button>
           ${m.resume ? `<a class="btn" href="${resumeUrl(m, 'pdf')}" download title="The resume tailored for this job, ready to upload">⤓ Resume</a>` : ''}
+          ${m.packet?.coverLetter ? `<a class="btn" href="${letterUrl(m, 'pdf')}" download title="The cover letter as a PDF, ready to attach">⤓ Cover letter</a>` : ''}
           ${['new', 'saved'].includes(m.status) ? '<button type="button" class="btn good" data-act="applied">✓ Mark applied</button>' : ''}
           ${m.status === 'new' ? '<button type="button" class="btn ghost" data-act="skip">Skip</button>' : ''}
           <span class="meta">${esc(NEXT_STEP[m.status] || '')}</span>
@@ -663,13 +675,14 @@
     salary: 'Pay below your minimum', clearance: 'Security clearance', citizenship: 'US citizens only', sponsorship: 'No visa sponsorship',
     degree: 'Degree required', certification: 'Certification mentioned', travel: 'Travel', language: 'Language', shift: 'On-call / shifts',
     drug: 'Background check', description: 'Full description missing', shortdesc: 'Short description', resume: 'No resume in the profile', tailor: 'Tailoring failed',
+    questions: 'Form questions to answer',
   };
   const checkPill = (c) => {
     const v = CHECK[c.level] || CHECK.review;
-    const n = c.blockers.length + c.warnings.length;
+    const n = c.blockers.length + c.warnings.filter((w) => !w.confirmed).length;
     return `<span class="pill chk ${v.cls}" title="Before you apply: ${esc([...c.blockers, ...c.warnings].map((x) => x.text).join(' ') || 'nothing found to worry about')}">${v.icon} ${v.label}${n ? ` · ${n}` : ''}</span>`;
   };
-  const checkItems = (c) => [...c.blockers.map((x) => `<li class="bad">${esc(x.text)}</li>`), ...c.warnings.map((x) => `<li>${esc(x.text)}</li>`)].join('');
+  const checkItems = (c) => [...c.blockers.map((x) => `<li class="bad">${esc(x.text)}</li>`), ...c.warnings.map((x) => `<li${x.confirmed ? ' class="ok"' : ''}>${x.confirmed ? '✓ confirmed: ' : ''}${esc(x.text)}</li>`)].join('');
   const checkDetails = (c) => `<details class="check-box ${CHECK[c.level]?.cls || ''}" ${c.level === 'blocked' ? 'open' : ''}>
       <summary>Before you apply${c.blockers.length + c.warnings.length ? `: ${plural(c.blockers.length + c.warnings.length, 'thing')} to cover` : ': nothing found to worry about'}</summary>
       ${c.blockers.length + c.warnings.length ? `<ul>${checkItems(c)}</ul>` : ''}
@@ -678,7 +691,7 @@
   // Three steps, one screen each: 1 Prepare (POST /api/matches/:id/prepare for each job: full description, letter,
   // resume, the "before you apply" check) · 2 Review (how well each job fits, what each one asks for) · 3 Apply (the
   // autofill extension submits company forms, or ▶ one by one). The server never submits anything.
-  const aa = { running: false, stop: false, results: [], step: 1, filter: '', count: 0, pool: [] };
+  const aa = { running: false, stop: false, results: [], step: 1, filter: '', count: 0, pool: [], selected: new Set() };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // every job of this stage with the filters (all pages, in their order) that can still be applied to
   async function loadPool() {
@@ -839,7 +852,12 @@
     const reasons = [...c.blockers.map((x) => ({ ...x, bad: true })), ...c.warnings].filter((x) => x.kind !== 'skills');
     const auto = autoUrl(m);
     const site = PLATFORM[j.platform] || j.platform || 'the job site';
-    return `<li class="aa-job ${v.cls}" data-id="${esc(m.id)}">
+    const pick = PICK_VIEWS.has(aa.filter) && JCPlan.skippable(m); // Check first / Needs you: tick jobs, then confirm or skip them
+    const canConfirm = aa.filter === 'review' && JCPlan.selectable(m);
+    const gaps = (m.formGaps || []).filter((g) => g.why === 'open'); // the form's required questions with no answer yet
+    const picked = pick && aa.selected.has(m.id);
+    return `<li class="aa-job ${v.cls}${pick ? ' pickable' : ''}${picked ? ' picked' : ''}" data-id="${esc(m.id)}">
+      ${pick ? `<label class="aa-pick" title="Select"><input type="checkbox" data-pick ${picked ? 'checked' : ''} aria-label="Select ${esc(j.title)}"></label>` : ''}
       ${fitRing(j.fit)}
       <div class="aa-job-main">
         <a class="aa-job-title" href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer" data-aa="open">${esc(j.title)}</a>
@@ -847,8 +865,10 @@
         ${have.length + miss.length ? `<div class="aa-skills">${have.map((s) => `<span class="sk have" title="On your resume">✓ ${esc(s)}</span>`).join('')}${miss.map((s) => (added.has(s)
           ? `<span class="sk add" title="Not on your resume: added to the tailored resume. Study it before an interview.">+ ${esc(s)}</span>`
           : `<span class="sk miss" title="The job asks for it; your resume doesn't show it">✗ ${esc(s)}</span>`)).join('')}</div>` : ''}
-        ${reasons.length ? `<div class="aa-tags">${reasons.map((x) => `<span class="why ${x.bad ? 'bad' : 'warn'}" title="${esc(x.text)}">${x.bad ? '⛔' : '⚠'} ${esc(KIND_LABEL[x.kind] || x.kind)}</span>`).join('')}</div>
-          <details class="aa-more"><summary>Details</summary><ul>${reasons.map((x) => `<li class="${x.bad ? 'bad' : ''}">${esc(x.text)}</li>`).join('')}</ul></details>` : ''}
+        ${reasons.length ? `<div class="aa-tags">${reasons.map((x) => (x.confirmed
+          ? `<span class="why ok" title="You confirmed it: ${esc(x.text)}">✓ ${esc(KIND_LABEL[x.kind] || x.kind)}<button type="button" class="why-x" data-aa="unconfirm" data-kind="${esc(x.kind)}" title="Not confirmed after all: back to Check first" aria-label="Undo">×</button></span>`
+          : `<span class="why ${x.bad ? 'bad' : 'warn'}" title="${esc(x.text)}">${x.bad ? '⛔' : '⚠'} ${esc(KIND_LABEL[x.kind] || x.kind)}</span>`)).join('')}</div>
+          <details class="aa-more"><summary>Details</summary><ul>${reasons.map((x) => `<li class="${x.bad ? 'bad' : ''}">${x.confirmed ? '✓ confirmed: ' : ''}${esc(x.text)}</li>`).join('')}</ul></details>` : ''}
       </div>
       <div class="aa-job-side">
         <span class="pill chk ${v.cls}">${v.icon} ${v.label}</span>
@@ -856,21 +876,35 @@
         <div class="tags">
           ${j.companyUrl ? `<a class="btn small" href="${esc(safeUrl(j.companyUrl))}" target="_blank" rel="noopener noreferrer" data-aa="open" title="The same job on the company's own careers site">Company site ↗</a>` : `<a class="btn small" href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer" data-aa="open">Open ↗</a>`}
           ${m.resume ? `<a class="btn small" href="${resumeUrl(m, 'pdf')}" download title="Tailored resume (PDF)">⤓ Resume</a>` : ''}
+          ${m.packet?.coverLetter ? `<a class="btn small" href="${letterUrl(m, 'pdf')}" download title="Cover letter (PDF), to attach">⤓ Letter</a>` : ''}
           ${m.packet?.coverLetter ? '<button type="button" class="btn small" data-aa="copy" title="Copy the cover letter">Copy letter</button>' : ''}
+          ${gaps.length ? `<button type="button" class="btn small primary-soft" data-aa="answer" title="Its application form asks ${gaps.length === 1 ? 'a required question' : 'required questions'} with no answer yet: answer once, remembered for every form">✍ Answer ${gaps.length}</button>` : ''}
+          ${canConfirm ? '<button type="button" class="btn small" data-aa="confirm" title="Its reasons are fine for you: move it to Ready to apply">✓ Confirm…</button>' : ''}
+          ${JCPlan.skippable(m) ? '<button type="button" class="btn small" data-aa="skip" title="Not for you: skip this job (it leaves the list; Undo brings it back)">Skip</button>' : ''}
           <button type="button" class="btn small good" data-aa="applied" title="Mark it applied">✓ Applied</button>
         </div>
       </div></li>`;
   }
 
-  function renderReview() {
-    const list = preparedJobs();
+  function renderTiles(list = preparedJobs()) {
     const n = (lvl) => list.filter((m) => m.check.level === lvl).length;
-    const failed = aa.results.filter((r) => r.error);
     const tiles = [['', 'All prepared', list.length, '', '☰'], ['ready', 'Ready to apply', n('ready'), 'ok', '✓'],
       ['review', 'Check first', n('review'), 'warn', '⚠'], ['blocked', 'Needs you', n('blocked'), 'bad', '⛔']];
     $('aaTiles').innerHTML = tiles.map(([key, label, count, cls, icon]) => `<button type="button" class="aa-tile ${cls} ${aa.filter === key ? 'on' : ''}" data-filter="${key}" aria-pressed="${aa.filter === key}">
       <b>${count}</b><span>${icon} ${label}</span></button>`).join('');
+  }
+  function renderReview() {
+    const list = preparedJobs();
+    const failed = aa.results.filter((r) => r.error);
+    renderTiles(list);
     const shown = aa.filter ? list.filter((m) => m.check.level === aa.filter) : list;
+    // Check first / Needs you: tick jobs, then confirm (Check first) or skip them (only jobs of this view stay selected)
+    const picking = PICK_VIEWS.has(aa.filter);
+    const ok = new Set(picking ? pickable().map((m) => m.id) : []);
+    for (const id of aa.selected) if (!ok.has(id)) aa.selected.delete(id);
+    $('aaSelBar').hidden = !ok.size;
+    renderReasons();
+    updateSel();
     $('aaList').innerHTML = !list.length
       ? '<li class="aa-empty">No prepared jobs yet. <button type="button" class="btn" data-go="1">← 1 · Prepare</button></li>'
       : shown.map(aaRow).join('') + (!aa.filter || aa.filter === 'blocked' ? failed.map((r) => `<li class="aa-job bad"><div class="fit-ring none"><span>!</span></div>
@@ -906,15 +940,288 @@
     try {
       if (btn.dataset.aa === 'open') api(`/api/matches/${encodeURIComponent(id)}`, { method: 'PATCH', body: { opened: true } }).catch(() => {});
       if (btn.dataset.aa === 'copy') { await copy(m.packet.coverLetter); flash('Cover letter copied.'); }
+      if (btn.dataset.aa === 'confirm') openConfirm([id]);
+      if (btn.dataset.aa === 'skip') await skipJobs([id]);
+      if (btn.dataset.aa === 'answer') openAnswers(id);
+      if (btn.dataset.aa === 'unconfirm') {
+        const u = await api(`/api/matches/${encodeURIComponent(id)}`, { method: 'PATCH', body: { unconfirm: [btn.dataset.kind] } });
+        applyChecks([u.match]);
+        flash(`"${KIND_LABEL[btn.dataset.kind] || btn.dataset.kind}" not confirmed any more${u.match.check.level === 'review' ? ': back in Check first' : ''}.`);
+      }
       if (btn.dataset.aa === 'applied') {
         const u = await api(`/api/matches/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status: 'applied' } });
         matchesById[id] = u.match;
         flash(`Marked applied: ${u.match.job.title}. It's in Track applications.`);
         counts();
-        await loadMatches().catch(() => {});
-        renderReview();
+        dropRow(id); // only this row and the counters change
       }
     } catch (err) { flash(err.message, true); }
+  });
+
+  // ---- ✍ a job's form questions with no answer yet (src/form-preflight.js): answered once, they're saved answers for
+  // every form; the other jobs whose forms ask the same question are checked again by the server
+  let answering = null;
+  function openAnswers(id) {
+    const m = matchesById[id];
+    const gaps = (m?.formGaps || []).filter((g) => g.why === 'open');
+    if (!gaps.length) return;
+    answering = { id, gaps };
+    $('aanTitle').textContent = `${m.job.title}${m.job.company ? ` · ${m.job.company}` : ''}`;
+    $('aanList').innerHTML = gaps.map((g, i) => {
+      const fid = `aan${i}`;
+      const input = g.options.length
+        ? `<select id="${fid}"><option value="">—</option>${g.options.map((o) => `<option>${esc(o)}</option>`).join('')}</select>`
+        : g.kind === 'textarea' ? `<textarea id="${fid}" rows="3" maxlength="3000"></textarea>` : `<input id="${fid}" maxlength="300">`;
+      return `<li class="field"><label for="${fid}">${esc(g.label)}</label>${input}</li>`;
+    }).join('');
+    $('aanGo').disabled = false;
+    $('aaAnswer').showModal();
+    $('aanList').querySelector('select, input, textarea')?.focus();
+  }
+  $('aanCancel').onclick = () => $('aaAnswer').close();
+  $('aanGo').onclick = async () => {
+    if (!answering) return;
+    const answers = answering.gaps.map((g, i) => ({ label: g.label, value: $(`aan${i}`).value.trim(), kind: g.options.length ? 'select' : 'text' })).filter((a) => a.value);
+    if (!answers.length) { flash('Answer at least one question first.', true); return; }
+    $('aanGo').disabled = true;
+    try {
+      const r = await api(`/api/matches/${encodeURIComponent(answering.id)}/answers`, { method: 'POST', body: { answers } });
+      applyChecks(r.matches);
+      $('aaAnswer').close();
+      const others = r.matches.filter((x) => x.id !== answering.id).length;
+      flash(`✍ ${plural(r.saved, 'answer')} saved: filled in on every form that asks${others ? `; ${plural(others, 'other job')} checked again` : ''}.`);
+    } catch (err) {
+      flash(err.status === 404 && /unknown endpoint/i.test(err.message) ? 'The server is running older code than this page: restart it (stop it, then run "npm start" again) and reload the page.' : err.message, true);
+      $('aanGo').disabled = false;
+    }
+  };
+
+  // ---- Check first → confirm the reasons that hold jobs there (public/apply-plan.js), for the jobs you pick or for every
+  // job with the same reason: a job with all its reasons confirmed moves to Ready to apply (the server keeps it:
+  // match.confirmed). Selecting touches only the checkbox, its row and the bar; nothing is fetched or re-rendered.
+  const PICK_VIEWS = new Set(['review', 'blocked']);
+  /** The jobs of the view shown (Check first / Needs you) that can be ticked. */
+  const pickable = () => (PICK_VIEWS.has(aa.filter) ? preparedJobs().filter((m) => m.check.level === aa.filter && JCPlan.skippable(m)) : []);
+  function updateSel() {
+    const n = aa.selected.size;
+    const all = pickable().length;
+    const conf = [...aa.selected].filter((id) => JCPlan.selectable(matchesById[id])).length;
+    $('aaSelN').textContent = `${n} selected${all ? ` of ${all}` : ''}`;
+    $('aaSelGo').hidden = aa.filter !== 'review';
+    $('aaSelGo').disabled = !conf;
+    $('aaSelGo').textContent = conf ? `Confirm selected (${conf})…` : 'Confirm selected';
+    $('aaSelSkip').disabled = !n;
+    $('aaSelSkip').textContent = n ? `Skip selected (${n})` : 'Skip selected';
+    $('aaSelAll').disabled = !all || n >= all;
+    $('aaSelNone').disabled = !n;
+  }
+  function syncPicks() {
+    for (const box of $('aaList').querySelectorAll('[data-pick]')) {
+      const li = box.closest('[data-id]');
+      box.checked = aa.selected.has(li.dataset.id);
+      li.classList.toggle('picked', box.checked);
+    }
+    updateSel();
+  }
+  $('aaList').addEventListener('change', (e) => {
+    const box = e.target.closest('[data-pick]');
+    if (!box) return;
+    const li = box.closest('[data-id]');
+    if (box.checked) aa.selected.add(li.dataset.id); else aa.selected.delete(li.dataset.id);
+    li.classList.toggle('picked', box.checked);
+    updateSel();
+  });
+  $('aaSelAll').onclick = () => { for (const m of pickable()) aa.selected.add(m.id); syncPicks(); };
+  $('aaSelNone').onclick = () => { aa.selected.clear(); syncPicks(); };
+  /** A job applied to (or no longer to apply to): its row leaves the lists; tiles and counters follow. */
+  function dropRow(id) {
+    aa.selected.delete(id);
+    $('aaList').querySelector(`li[data-id="${CSS.escape(id)}"]`)?.remove();
+    if (!/applied/.test(queueStatus || '')) $('queueList').querySelector(`.job[data-id="${CSS.escape(id)}"]`)?.remove();
+    if (aa.step === 2) { renderTiles(); updateSel(); }
+  }
+
+  // The dialog: the chosen jobs with a box per reason, and "the same reason in other jobs" boxes.
+  const dlg = { ids: [], picks: {}, same: new Set() };
+  const reasonLabel = (kind) => KIND_LABEL[kind] || kind;
+  function dlgPlan() { return JCPlan.confirmPlan(dlg.picks, preparedJobs(), dlg.same); }
+  function aacRow(id) {
+    const m = matchesById[id];
+    const j = m?.job || {};
+    const conds = JCPlan.toConfirm(m);
+    const blockers = m?.check?.blockers || [];
+    return `<li class="aac-job" data-id="${esc(id)}">
+      <div class="aac-head"><div><b>${esc(j.title || 'Job')}</b> <span class="meta">${esc(j.company || '')}</span></div>${fitRing(j.fit ?? null)}</div>
+      <ul class="aac-conds">
+        ${blockers.map((b) => `<li class="bad">⛔ <b>${esc(reasonLabel(b.kind))}</b> — ${esc(b.text)} <span class="meta">(can't be confirmed)</span></li>`).join('')}
+        ${conds.map((w) => `<li><label><input type="checkbox" data-kind="${esc(w.kind)}">
+          <span><b>${esc(reasonLabel(w.kind))}</b> — ${esc(w.text)}</span></label></li>`).join('')}</ul>
+      <div class="aac-state"></div></li>`;
+  }
+  /** Boxes, state lines and the button from the plan (nothing re-rendered). */
+  function updateConfirm() {
+    const p = dlgPlan();
+    const ready = new Set(p.ready);
+    const left = Object.fromEntries(p.left.map((x) => [x.id, x.open]));
+    for (const li of $('aacList').children) {
+      const id = li.dataset.id;
+      for (const box of li.querySelectorAll('[data-kind]')) {
+        const all = dlg.same.has(box.dataset.kind);
+        box.checked = all || dlg.picks[id].has(box.dataset.kind);
+        box.disabled = all; // ticked for every job with this reason below
+      }
+      li.classList.toggle('ok', ready.has(id));
+      li.querySelector('.aac-state').textContent = ready.has(id) ? '→ Moves to Ready to apply'
+        : left[id] ? `${plural(left[id].length, 'reason')} left: stays in Check first`
+          : 'Tick the reasons that are fine for you';
+    }
+    for (const box of $('aacSame').querySelectorAll('[data-same]')) box.checked = dlg.same.has(box.dataset.same);
+    $('aacGo').disabled = !p.items.length;
+    $('aacGo').textContent = !p.items.length ? 'Confirm' : `Confirm ${plural(p.items.length, 'job')} · ${p.ready.length} to Ready`;
+  }
+  function renderSame() {
+    const kinds = [...new Set(dlg.ids.flatMap((id) => JCPlan.toConfirm(matchesById[id]).map((w) => w.kind)))];
+    const groups = Object.fromEntries(JCPlan.reasonGroups(preparedJobs()).map((g) => [g.kind, g.ids]));
+    const rows = kinds.map((k) => [k, (groups[k] || []).filter((id) => !dlg.ids.includes(id)).length]).filter(([, n]) => n);
+    $('aacSame').innerHTML = rows.length ? `<h4>Same reason in other Check first jobs</h4>${rows.map(([k, n]) => `<label class="check">
+      <input type="checkbox" data-same="${esc(k)}"> Also confirm <b>${esc(reasonLabel(k))}</b> for the ${plural(n, 'other job')} with it</label>`).join('')}` : '';
+  }
+  /** Open the dialog for these jobs; `kind`: that reason ticked on all of them (Confirm for all). */
+  function openConfirm(ids, kind = '') {
+    dlg.ids = ids.filter((id) => JCPlan.selectable(matchesById[id]));
+    if (!dlg.ids.length) return;
+    dlg.picks = Object.fromEntries(dlg.ids.map((id) => [id, new Set(kind ? [kind] : [])]));
+    dlg.same = new Set();
+    $('aacTitle').textContent = kind ? `Confirm "${reasonLabel(kind)}" for ${plural(dlg.ids.length, 'job')}` : `Confirm ${dlg.ids.length === 1 ? 'this job' : plural(dlg.ids.length, 'job')}`;
+    $('aacList').innerHTML = dlg.ids.map(aacRow).join('');
+    renderSame();
+    updateConfirm();
+    $('aaConfirm').showModal();
+  }
+  $('aaSelGo').onclick = () => openConfirm([...aa.selected]);
+  $('aaSelSkip').onclick = () => {
+    const ids = [...aa.selected];
+    if (ids.length > 1 && !confirm(`Skip ${plural(ids.length, 'selected job')}? They leave Auto apply and the queue (Undo right after brings them back).`)) return;
+    skipJobs(ids);
+  };
+
+  // ---- skip jobs with an alert (one, the ticked ones, or every job with the same alert): one request, status
+  // "skipped"; the server remembers the status before, so Undo puts them back
+  async function skipJobs(ids, why = '') {
+    ids = ids.filter((id) => JCPlan.skippable(matchesById[id]));
+    if (!ids.length) return;
+    try {
+      const r = await api(`/api/profiles/${encodeURIComponent(queueProfile.id)}/skip`, { method: 'POST', body: { ids } });
+      const before = {};
+      for (const id of r.ids) {
+        before[id] = matchesById[id].status;
+        matchesById[id] = { ...matchesById[id], status: 'skipped' };
+        dropRow(id);
+      }
+      if (aa.step === 2) { renderReasons(); if (!$('aaList').querySelector('li[data-id]')) renderReview(); }
+      counts();
+      const one = r.ids.length === 1 ? matchesById[r.ids[0]].job : null;
+      flash(`Skipped ${one ? `"${one.title}"` : plural(r.ids.length, 'job')}${why ? ` (${why})` : ''}.`, false, 12000, {
+        label: 'Undo',
+        run: async () => {
+          try {
+            const u = await api(`/api/profiles/${encodeURIComponent(queueProfile.id)}/skip`, { method: 'POST', body: { ids: r.ids, undo: true } });
+            for (const id of u.ids) if (matchesById[id]) matchesById[id] = { ...matchesById[id], status: before[id] || 'new' };
+            counts();
+            if (aa.step === 2) renderReview();
+            loadMatches().catch(() => {}); // the queue cards behind come back too
+            flash(`${plural(u.ids.length, 'job')} back.`);
+          } catch (err) { flash(err.message, true); }
+        },
+      });
+    } catch (err) {
+      flash(err.status === 404 && /unknown endpoint/i.test(err.message)
+        ? 'The server is running older code than this page: restart it (stop it, then run "npm start" again) and reload the page.' : err.message, true, 0);
+    }
+  }
+  $('aacCancel').onclick = () => $('aaConfirm').close();
+  $('aacList').addEventListener('change', (e) => {
+    const box = e.target.closest('[data-kind]');
+    if (!box) return;
+    const set = dlg.picks[box.closest('[data-id]').dataset.id];
+    if (box.checked) set.add(box.dataset.kind); else set.delete(box.dataset.kind);
+    updateConfirm();
+  });
+  $('aacSame').addEventListener('change', (e) => {
+    const box = e.target.closest('[data-same]');
+    if (!box) return;
+    if (box.checked) dlg.same.add(box.dataset.same); else dlg.same.delete(box.dataset.same);
+    updateConfirm();
+  });
+  $('aacGo').onclick = async () => {
+    const p = dlgPlan();
+    if (!p.items.length) return;
+    $('aacGo').disabled = true;
+    try {
+      // one request for all the jobs
+      const r = await api(`/api/profiles/${encodeURIComponent(queueProfile.id)}/confirm`, { method: 'POST', body: { items: p.items } });
+      $('aaConfirm').close();
+      applyChecks(r.matches);
+      const stay = r.matches.length - r.ready;
+      flash(`${plural(r.ready, 'job')} moved to Ready to apply${stay ? ` · ${stay} still in Check first (other reasons left)` : ''}.`);
+    } catch (err) {
+      // the page is newer than the server's code (the server wasn't restarted after an update)
+      flash(err.status === 404 && /unknown endpoint/i.test(err.message)
+        ? 'The server is running older code than this page: restart it (stop it, then run "npm start" again) and reload the page.' : err.message, true, 0);
+      $('aacGo').disabled = false;
+    }
+  };
+
+  /** New checks from the server: only the rows, pills and counters of those jobs change. */
+  function applyChecks(list) {
+    for (const x of list) {
+      const m = matchesById[x.id];
+      if (!m) continue;
+      matchesById[x.id] = { ...m, check: x.check, confirmed: x.confirmed, ...(x.formGaps && { formGaps: x.formGaps }) };
+      const now = matchesById[x.id];
+      if (!JCPlan.skippable(now) || (aa.filter && now.check.level !== aa.filter)) aa.selected.delete(x.id);
+      const row = $('aaList').querySelector(`li[data-id="${CSS.escape(x.id)}"]`);
+      if (row) { if (!aa.filter || x.check.level === aa.filter) row.outerHTML = aaRow(now); else row.remove(); }
+      const card = $('queueList').querySelector(`.job[data-id="${CSS.escape(x.id)}"]`);
+      if (card) {
+        card.querySelector('.pill.chk')?.replaceWith(Object.assign(document.createElement('template'), { innerHTML: checkPill(x.check) }).content);
+        card.querySelector('.check-box')?.replaceWith(Object.assign(document.createElement('template'), { innerHTML: checkDetails(x.check) }).content);
+      }
+    }
+    if (aa.step === 2) { renderTiles(); renderReasons(); updateSel(); }
+    if (!$('aaList').querySelector('li[data-id]') && aa.filter) $('aaList').innerHTML = '<li class="aa-empty">No jobs here.</li>';
+  }
+
+  // Check first / Needs you: the alerts across their jobs; a Check first reason can be confirmed for every job that
+  // has it, and any alert's jobs can all be skipped
+  const alertGroups = () => (PICK_VIEWS.has(aa.filter) ? JCPlan.alertGroups(preparedJobs(), aa.filter) : []);
+  function renderReasons() {
+    const groups = alertGroups();
+    const review = aa.filter === 'review';
+    const all = (n) => (n === 1 ? 'this job' : `all ${n}`);
+    $('aaReasons').hidden = !groups.length;
+    $('aaReasons').classList.toggle('bad', !review);
+    $('aaReasons').innerHTML = groups.length ? `<div class="aa-reasons-head"><b>${review ? 'Why they\'re in Check first' : 'Why they need you'}</b>
+        <span class="meta">${review ? 'Confirm a reason once for every job that has it, skip every job with it, or go job by job below.'
+          : 'Fix what they ask for, or skip every job with the same alert.'}</span></div>
+      <ul>${groups.map((g) => `<li><span class="why ${g.bad ? 'bad' : 'warn'}" title="${esc(g.text)}">${g.bad ? '⛔' : '⚠'} ${esc(reasonLabel(g.kind))}</span>
+        <span class="meta">${plural(g.ids.length, 'job')}</span>
+        <span class="aa-reason-acts">${review && !g.bad ? `<button type="button" class="btn small" data-reason="${esc(g.kind)}">Confirm for ${all(g.ids.length)}…</button>` : ''}
+        <button type="button" class="btn small" data-skip-reason="${esc(g.kind)}" title="Not for you: skip every job with this alert">Skip ${all(g.ids.length)}</button></span></li>`).join('')}</ul>` : '';
+  }
+  $('aaReasons').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-reason], [data-skip-reason]');
+    if (!b) return;
+    if (b.dataset.reason) {
+      const g = JCPlan.reasonGroups(preparedJobs()).find((x) => x.kind === b.dataset.reason);
+      if (g) openConfirm(g.ids, g.kind);
+      return;
+    }
+    const g = alertGroups().find((x) => x.kind === b.dataset.skipReason);
+    if (!g) return;
+    const label = reasonLabel(g.kind);
+    if (g.ids.length > 1 && !confirm(`Skip all ${g.ids.length} jobs with "${label}"? They leave Auto apply and the queue (Undo right after brings them back).`)) return;
+    skipJobs(g.ids, label);
   });
 
   // ---- step 3: apply. The page talks to the extension through its bridge script (registered for this site in the
@@ -931,6 +1238,59 @@
       if (p) { ext.pending.delete(m.reply); if (m.ok) p.resolve(m.data); else p.reject(new Error(m.error)); }
     }
     if (m.event === 'run') onAutoRun(m.run);
+    if (m.event === 'applied' && m.id) appliedElsewhere([String(m.id)]);
+  });
+  /** Jobs marked applied outside this page (the extension's panel, a confirmation page, a run): out of the lists. */
+  function appliedElsewhere(ids) {
+    let changed = false;
+    for (const id of ids) {
+      if (ext.seenApplied.has(id)) continue;
+      ext.seenApplied.add(id);
+      if (matchesById[id]) matchesById[id] = { ...matchesById[id], status: 'applied' };
+      dropRow(id);
+      changed = true;
+    }
+    if (!changed) return;
+    counts();
+    if (!$('autoApply').hidden && aa.step === 3) renderApply();
+    soonRefresh(); // Track, Overview and the queue's tabs show it too
+  }
+  // ---- keeping the open page current: jobs applied to by the extension (or in another tab) show up without a
+  // reload. The view is loaded again when the extension reports one, and when this tab is shown again; never while
+  // the person is typing, has a letter / Tailor box open, drags a card or a run / Prepare is going.
+  let lastRefresh = Date.now();
+  let refreshTimer = null;
+  const viewName = () => (location.hash.slice(1) || 'overview').split('/')[0];
+  function busy() {
+    const a = document.activeElement;
+    return Boolean((a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.closest('.view:not([hidden]), .apply-mode'))
+      || !$('applyMode').hidden || $('board').querySelector('.dragging') || aa.running || ext.run?.active
+      || [...$('queueList').querySelectorAll('.tailor-box, .packet')].some((b) => !b.hidden) || document.querySelector('dialog[open]'));
+  }
+  async function refreshView() {
+    if (document.hidden || busy()) return;
+    lastRefresh = Date.now();
+    const view = viewName();
+    try {
+      if (view === 'pipeline') await showBoard();
+      else if (view === 'overview') await showOverview();
+      else if (view === 'queue' && queueProfile && $('autoApply').hidden) await showQueue(queueProfile.id);
+      counts();
+    } catch { /* the next refresh tries again */ }
+  }
+  function soonRefresh() { clearTimeout(refreshTimer); refreshTimer = setTimeout(refreshView, 1500); }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - lastRefresh > 10_000) refreshView(); });
+  // back on this tab (after applying in another one): jobs that left New / Saved meanwhile leave the lists too
+  let lastSync = 0;
+  document.addEventListener('visibilitychange', async () => {
+    if (document.hidden || !queueProfile || $('autoApply').hidden || aa.running || Date.now() - lastSync < 10_000) return;
+    lastSync = Date.now();
+    const before = aaCandidates().map((m) => m.id);
+    try { await loadPool(); } catch { return; }
+    const still = new Set(aaCandidates().map((m) => m.id));
+    const gone = before.filter((id) => !still.has(id));
+    for (const id of gone) dropRow(id); // applied, skipped… elsewhere: no longer in this stage (the pool is fresh)
+    if (gone.length) { counts(); if (aa.step === 3) renderApply(); }
   });
   const noExt = (msg) => Object.assign(new Error(msg), { noExt: true });
   const extCall = (cmd, data, ms = 5000) => new Promise((resolve, reject) => {
@@ -946,7 +1306,7 @@
   function autoJobs() {
     const prepared = preparedJobs();
     const withWarn = $('aaAutoWarn').checked;
-    const ok = (m) => m.check.level !== 'blocked' && (withWarn || m.check.warnings.every((w) => SOFT.has(w.kind)));
+    const ok = (m) => m.check.level !== 'blocked' && (withWarn || m.check.warnings.every((w) => SOFT.has(w.kind) || w.confirmed));
     const blocked = prepared.filter((m) => m.check.level === 'blocked');
     const eligible = prepared.filter((m) => autoUrl(m) && ok(m));
     return { prepared, eligible, blocked, yours: prepared.filter((m) => m.check.level !== 'blocked' && !eligible.includes(m)) };
@@ -957,7 +1317,7 @@
     $('aaSplit').innerHTML = j.prepared.length
       ? `<p class="aa-lead">Your ${plural(j.prepared.length, 'prepared job')}:</p>
         <div class="aa-split-bar">${seg(j.eligible.length, 'auto', 'Sent for you')}${seg(j.yours.length, 'you', 'You apply')}${seg(j.blocked.length, 'stop', 'Need you first')}</div>
-        <div class="aa-legend"><span><i class="auto"></i>🤖 ${j.eligible.length} can be sent for you</span><span><i class="you"></i>✋ ${j.yours.length} you apply to yourself</span>
+        <div class="aa-legend"><span><i class="auto"></i>🤖 ${j.eligible.length} can be sent for you</span><span><i class="you"></i>✋ ${j.yours.length} you apply to yourself${formTodo(j).length ? ` <button type="button" class="aa-link" data-findforms title="Looks for the same jobs on the companies' own Greenhouse, Lever, Ashby and Workable boards (free)">🔎 find their company forms</button>` : ''}</span>
           <span><i class="stop"></i>⛔ ${j.blocked.length} need you first${j.blocked.length ? ' <button type="button" class="aa-link" data-go="2">see why</button>' : ''}</span></div>`
       : '<p class="aa-lead">No prepared jobs yet. <button type="button" class="btn" data-go="1">← 1 · Prepare</button></p>';
     $('aaAutoN').textContent = String(j.eligible.length);
@@ -968,6 +1328,30 @@
     renderExt();
     if (!ext.run?.active) checkExt();
   }
+  // ✋ jobs with no form the extension can fill, not looked up yet (or a week ago): the same job on the company's board
+  const formTodo = (j) => j.yours.filter((m) => !autoUrl(m) && !(m.formLookup && Date.now() - Date.parse(m.formLookup.at) < 7 * 86400_000));
+  let formsBusy = false;
+  $('aaSplit').addEventListener('click', async (e) => {
+    if (!e.target.closest('[data-findforms]') || formsBusy) return;
+    const list = formTodo(autoJobs());
+    formsBusy = true;
+    let found = 0;
+    try {
+      for (const [i, m] of list.entries()) {
+        flash(`🔎 Looking for company forms: ${i + 1} of ${list.length} (${found} found)…`, false, 0);
+        try {
+          const r = await api(`/api/matches/${encodeURIComponent(m.id)}/form`, { method: 'POST', body: {} });
+          matchesById[m.id] = r.match;
+          if (r.found) found++;
+        } catch (err) {
+          if (err.status === 404 && /unknown endpoint/i.test(err.message)) throw new Error('The server is running older code than this page: restart it (stop it, then run "npm start" again) and reload the page.');
+          if (err.status === 429) { await sleep(20_000); continue; }
+        }
+      }
+      flash(`🔎 ${plural(found, 'company form')} found: ${found ? 'those jobs can now be sent for you.' : 'these companies use other application systems.'} ${list.length - found} stay "you apply".`, false, 12000);
+    } catch (err) { flash(err.message, true, 0); } finally { formsBusy = false; }
+    renderApply();
+  });
   // step 3 shows the two choices, or the run's progress (while it runs, and after it, until "← Back")
   function applyView() {
     const run = Boolean(ext.run) && ext.view === 'run';
@@ -1032,14 +1416,7 @@
         ${r.reason ? `<p class="reason">${esc(r.reason)}</p>` : ''}</div><div class="aa-job-side"><span class="pill chk ${cls}">${text}</span></div></li>`;
     }).join('');
     // applied jobs leave New / Saved
-    let changed = false;
-    for (const r of run.results) {
-      if (r.status !== 'applied' || ext.seenApplied.has(r.id)) continue;
-      ext.seenApplied.add(r.id);
-      if (matchesById[r.id]) matchesById[r.id] = { ...matchesById[r.id], status: 'applied' };
-      changed = true;
-    }
-    if (changed) counts();
+    appliedElsewhere(run.results.filter((r) => r.status === 'applied').map((r) => r.id));
     if (!run.active) { if (queueProfile) showQueue(queueProfile.id).catch(() => {}); return; }
     // the extension's service worker can sleep between jobs and drop the connection: ask again every few seconds
     clearTimeout(ext.poll);
@@ -1177,6 +1554,7 @@
             <p class="meta">Tailored for this job${m.resume.changes?.length ? `: ${esc(m.resume.changes[0])}` : ''}</p>`
           : '<p class="meta">No resume tailored for this job: use your usual one, or click "Prepare it now".</p>'}</section>
         <section class="am-step wide"><h3><span class="am-n">3</span>Cover letter <button type="button" class="btn small" data-am="copy-letter">Copy <kbd>C</kbd></button>
+          ${m.packet?.coverLetter ? '<button type="button" class="btn small" data-am="letter-pdf" title="Saves your edits, then downloads the letter to attach">⤓ PDF</button><button type="button" class="btn small" data-am="letter-docx">⤓ Word</button>' : ''}
           <span class="meta am-saved" aria-live="polite"></span></h3>
           <textarea class="am-letter" rows="9" maxlength="6000" aria-label="Cover letter">${esc(m.packet?.coverLetter || '')}</textarea></section>
         <section class="am-step wide"><h3><span class="am-n">4</span>Answers for the form</h3>
@@ -1226,6 +1604,9 @@
       } else if (act === 'copy-letter') {
         await copy($('amPanel').querySelector('.am-letter').value);
         await amSaveLetter();
+      } else if (act === 'letter-pdf' || act === 'letter-docx') {
+        await amSaveLetter(); // the file has your edits
+        download(letterUrl(m, act === 'letter-pdf' ? 'pdf' : 'docx'));
       } else if (act === 'prepare') {
         const pasted = $('amPanel').querySelector('.am-desc')?.value.trim() || '';
         if ($('amPanel').querySelector('.am-desc') && pasted.length < 100) { flash('Paste the whole job description first (open the job, copy it, paste it here).', true); return; }
@@ -1291,6 +1672,9 @@
   }
 
   const resumeUrl = (m, kind) => `/api/matches/${encodeURIComponent(m.id)}/resume.${kind}`;
+  // the cover letter as a file to attach (same header as the resume): /api/matches/:id/cover-letter.pdf|docx|txt
+  const letterUrl = (m, kind) => `/api/matches/${encodeURIComponent(m.id)}/cover-letter.${kind}`;
+  const download = (url) => { const a = Object.assign(document.createElement('a'), { href: url, download: '' }); document.body.append(a); a.click(); a.remove(); };
 
   function renderTailor(card, m) {
     const box = card.querySelector('.tailor-box');
@@ -1321,6 +1705,8 @@
         <div class="tags actions-row">
           <button type="button" class="btn" data-act="save-letter">Save letter</button>
           <button type="button" class="btn" data-act="copy-letter">Copy</button>
+          <button type="button" class="btn" data-act="letter-file" data-kind="pdf" title="Saves your edits, then downloads the letter to attach">⤓ PDF</button>
+          <button type="button" class="btn" data-act="letter-file" data-kind="docx">⤓ Word</button>
           <span class="meta">Tailored ${esc(when(t.at))} with ${esc(madeBy(t))}</span>
         </div>
       </div>` : ''}
@@ -1417,7 +1803,7 @@
         const rows = Object.entries(m.packet.fields).filter(([, v]) => v)
           .map(([label, v]) => `<tr><th>${esc(label)}</th><td>${esc(v)}</td><td><button type="button" class="btn small" data-copy="${esc(v)}">Copy</button></td></tr>`).join('');
         box.innerHTML = `<table class="site-table packet-table">${rows}</table>
-          <h4>Cover letter</h4><textarea rows="10" readonly>${esc(m.packet.coverLetter)}</textarea>
+          <h4>Cover letter <a class="btn small" href="${letterUrl(m, 'pdf')}" download>⤓ PDF</a> <a class="btn small" href="${letterUrl(m, 'docx')}" download>⤓ Word</a></h4><textarea rows="10" readonly>${esc(m.packet.coverLetter)}</textarea>
           ${m.packet.extra ? `<h4>Other answers</h4><pre>${esc(m.packet.extra)}</pre>` : ''}
           ${m.resume ? `<h4>Resume tailored for this job</h4><p class="tags"><a class="btn" href="${resumeUrl(m, 'pdf')}" download>⤓ PDF</a><a class="btn" href="${resumeUrl(m, 'docx')}" download>⤓ Word (.docx)</a></p>` : ''}`;
         box.hidden = false;
@@ -1437,6 +1823,13 @@
         flash('Cover letter saved.');
       } else if (act === 'copy-letter') {
         await copy(card.querySelector('.tb-letter').value);
+      } else if (act === 'letter-file') {
+        const text = card.querySelector('.tb-letter').value;
+        if (text.trim() && text !== m.packet?.coverLetter) {
+          const r = await api(`/api/matches/${encodeURIComponent(m.id)}`, { method: 'PATCH', body: { coverLetter: text } });
+          matchesById[m.id] = r.match;
+        }
+        download(letterUrl(m, el.dataset.kind === 'docx' ? 'docx' : 'pdf'));
       } else if (act === 'applied') {
         await setStatus(m.id, 'applied');
       } else if (act === 'skip') {
@@ -1499,6 +1892,7 @@
         .then((r) => r.matches.map((m) => ({ ...m, profileLabel: p.label })))));
     const all = lists.flat().sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt));
     boardItems = Object.fromEntries(all.map((m) => [m.id, m]));
+    renderReplies(await api(`/api/gmail/replies${sel.value ? `?profileId=${encodeURIComponent(sel.value)}` : ''}`).catch(() => null), all);
     $('board').innerHTML = COLUMNS.map((col) => {
       const items = all.filter((m) => m.status === col.key);
       return `<div class="col" data-status="${col.key}">
@@ -1507,6 +1901,7 @@
             <a class="c-title" href="${esc(safeUrl(m.job.url))}" target="_blank" rel="noopener noreferrer">${esc(m.job.title)}</a>
             <div class="c-meta">${esc(m.job.company || '')}${m.job.location ? ` · ${esc(m.job.location)}` : ''}</div>
             <div class="c-meta">${esc(PLATFORM[m.job.platform] || m.job.platform || m.job.source || '')}${shown.length > 1 ? ` · ${esc(m.profileLabel)}` : ''}${m.appliedAt ? ` · applied ${esc(day(m.appliedAt))}` : ''}</div>
+            ${m.lastReply ? `<div class="c-reply" title="${esc(m.replies?.[0]?.subject || '')}">${kindChip(m.lastReply.kind, m.replies?.[0]?.verified !== false)} ${esc(day(m.lastReply.at))}</div>` : ''}
             <div class="c-foot">
               ${m.job.fit != null ? `<span class="fit ${m.job.fit >= 70 ? 'hi' : m.job.fit >= 40 ? 'mid' : 'lo'}">${m.job.fit}%</span>` : '<span></span>'}
               <select data-board-status aria-label="Status">${Object.entries(STATUS_LABEL).map(([v, l]) => `<option value="${v}" ${v === m.status ? 'selected' : ''}>${l}</option>`).join('')}</select>
@@ -1516,6 +1911,75 @@
     }).join('');
   }
   $('boardProfile').addEventListener('change', () => showBoard().catch((e) => flash(e.message, true)));
+
+  // Replies to applications, read from Gmail (src/gmail-replies.js): numbers, the latest replies (each on its job;
+  // "Not this job" undoes a wrong match) and the ones no job was found for (pick the job, or dismiss).
+  const REPLY_KIND = {
+    offer: ['Offer', '#16a34a'], rejected: ['Not selected', '#64748b'], interview: ['Interview', '#7c3aed'],
+    assessment: ['Assessment', '#0891b2'], received: ['Received', '#2563eb'], viewed: ['Viewed', '#3b82f6'], other: ['Email', '#94a3b8'],
+  };
+  const kindChip = (kind, verified = true) => {
+    const [label, color] = REPLY_KIND[kind] || REPLY_KIND.other;
+    return `<span class="rk${verified ? '' : ' unverified'}" style="background:${color}" title="${verified ? '' : 'Sender not verified by Gmail: the status was not changed'}">📩 ${label}</span>`;
+  };
+  function renderReplies(r, all) {
+    const box = $('replies');
+    const stats = r?.stats;
+    $('trackStats').innerHTML = stats ? [
+      ['Applied', stats.applied, 'applications sent'],
+      ['Response rate', stats.responseRate == null ? '–' : `${stats.responseRate}%`, `${stats.responded} ${stats.responded === 1 ? 'company' : 'companies'} answered`],
+      ['Interviews', stats.interviews, 'interview or later'],
+      ['Offers', stats.offers, plural(stats.rejected, 'rejection')],
+    ].map(([label, value, foot]) => `<div class="kpi"><div class="k-label">${label}</div><div class="k-value">${value}</div><div class="k-foot">${esc(foot)}</div></div>`).join('') : '';
+    if (!r?.connected || !r.trackReplies) {
+      box.innerHTML = `<h3>📩 Replies</h3><p class="hint" style="margin-bottom:0">${r?.connected
+        ? 'Reply tracking is off. Turn it on in <a href="#account">Settings → Gmail &amp; account</a>'
+        : '<a href="#account">Connect Gmail</a> (Settings → Gmail &amp; account)'} and replies to your applications —
+        "application received", interview invitations, assessments, offers, rejections — move these cards by themselves.</p>`;
+      return;
+    }
+    const options = (reply) => {
+      const said = `${reply.from} ${reply.subject} ${reply.snippet}`.toLowerCase();
+      const ranked = [...all].sort((a, b) => Number(said.includes(String(b.job.company || '').toLowerCase()) && Boolean(b.job.company))
+        - Number(said.includes(String(a.job.company || '').toLowerCase()) && Boolean(a.job.company)));
+      return '<option value="">Which job is it about?</option>' + ranked.slice(0, 200)
+        .map((m) => `<option value="${esc(m.id)}">${esc(m.job.company || '?')} — ${esc(m.job.title)}</option>`).join('');
+    };
+    const row = (x, actions) => `<li class="r-item" data-reply="${esc(x.id)}"${x.matchId ? ` data-match="${esc(x.matchId)}"` : ''}>
+        ${kindChip(x.kind, x.verified)}
+        <div style="min-width:0"><div class="r-subj">${esc(x.subject || '(no subject)')}</div>
+          <div class="r-sub">${esc(x.from)} · ${esc(when(x.at))}${x.job ? ` · <b>${esc(x.job.company || '')}</b> ${esc(x.job.title)}${x.statusBy ? ` → ${esc(STATUS_LABEL[x.status] || x.status)}` : ''}` : ''}${x.snippet ? ` · ${esc(x.snippet)}` : ''}</div></div>
+        <div class="r-act">${actions}</div></li>`;
+    const unmatched = r.unmatched || [];
+    const recent = r.recent.filter((x) => x.kind !== 'other' || x.verified).slice(0, 8);
+    box.innerHTML = `<h3><span>📩 Replies</span><span class="meta">${r.lastSyncAt ? `Gmail checked ${esc(when(r.lastSyncAt))}` : 'Gmail not checked yet'}
+        · <a href="#account">settings</a></span></h3>
+      ${unmatched.length ? `<h4>Not matched to a job (${unmatched.length})</h4><ul class="r-list">${unmatched.slice(0, 10).map((x) => row(x,
+        `<select data-reply-job aria-label="Job">${options(x)}</select><button type="button" class="btn" data-reply-link>Link</button><button type="button" class="btn" data-reply-dismiss title="Not about a job of mine">Dismiss</button>`)).join('')}</ul>` : ''}
+      <h4>Latest</h4>
+      ${recent.length ? `<ul class="r-list">${recent.map((x) => row(x, `<button type="button" class="linkish" data-reply-unlink title="This email is about another job">Not this job</button>`)).join('')}</ul>`
+        : '<p class="hint" style="margin-bottom:0">No replies yet. Gmail is checked every few hours, or click Import now in Settings → Gmail &amp; account.</p>'}`;
+  }
+  $('replies').addEventListener('click', async (e) => {
+    const li = e.target.closest('.r-item');
+    if (!li) return;
+    const id = encodeURIComponent(li.dataset.reply);
+    try {
+      if (e.target.matches('[data-reply-link]')) {
+        const matchId = li.querySelector('[data-reply-job]').value;
+        if (!matchId) return flash('Pick the job this email is about.', true);
+        const { match } = await api(`/api/gmail/replies/${id}/link`, { method: 'POST', body: { matchId } });
+        flash(`Linked to "${match.job.title}"${match.status !== boardItems[matchId]?.status ? ` · moved to ${STATUS_LABEL[match.status]}` : ''}.`);
+      } else if (e.target.matches('[data-reply-dismiss]')) {
+        await api(`/api/gmail/replies/${id}`, { method: 'DELETE' });
+      } else if (e.target.matches('[data-reply-unlink]')) {
+        await api(`/api/matches/${encodeURIComponent(li.dataset.match)}/replies/${id}/unlink`, { method: 'POST', body: {} });
+        flash('Taken off that job: pick the right one under "Not matched to a job".');
+      } else return;
+      counts();
+      await showBoard();
+    } catch (err) { flash(err.message, true); }
+  });
   async function moveCard(id, status) {
     const m = boardItems[id];
     if (!m || m.status === status) return;
@@ -1567,9 +2031,9 @@
     $('pwTitle').textContent = user.hasPassword ? 'Change password' : 'Set a password (to log in without Google too)';
     $('pwCurField').hidden = !user.hasPassword;
     // Google sign-in
-    $('googlePanel').hidden = !gmail.configured && !user.google;
+    $('googlePanel').hidden = !gmail.signin && !user.google;
     $('googleInfo').textContent = user.google ? `On: you can sign in with Google (${user.google.email}).` : 'Off: you sign in with your email and password.';
-    $('googleLink').hidden = Boolean(user.google);
+    $('googleLink').hidden = Boolean(user.google) || !gmail.signin;
     $('googleUnlink').hidden = !user.google;
     renderGmail(gmail, profiles);
   }
@@ -1944,24 +2408,39 @@
       : `<span class="status-bad">needs reconnecting</span> ${esc(g.error || '')}`;
     $('gmailReconnect').hidden = ok;
     $('gmailSync').disabled = !ok;
-    $('gmailProfile').innerHTML = (g.profileId ? '' : '<option value="">Choose a profile…</option>')
+    $('gmailProfile').innerHTML = '<option value="">Don\'t import alert jobs</option>'
       + mine.map((p) => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join('');
     $('gmailProfile').value = g.profileId || '';
+    $('gmailReplies').checked = g.trackReplies !== false;
     const l = g.lastSync;
     $('gmailLast').textContent = !mine.length ? 'Create a profile first: alert jobs go into a profile\'s apply queue.'
       : !l ? 'Not imported yet.'
-        : l.error ? `Last import ${when(l.at)} failed: ${l.error}`
-          : `Last import ${when(l.at)}: ${l.alerts} alert emails, ${l.jobs} jobs, ${l.added} new in the queue.`;
+        : l.error ? `Last import ${when(l.at)} failed: ${l.error}` : `Last import ${when(l.at)}: ${syncText(l)}`;
+  }
+  /** "3 alert emails, 12 jobs, 5 new in the queue · replies: 2 on your jobs (1 moved), 1 to match by hand" */
+  function syncText(l) {
+    const bits = [];
+    if (l.alerts != null) bits.push(`${l.alerts} alert emails, ${l.jobs} jobs, ${l.added} new in the queue`);
+    if (l.replies) {
+      const r = l.replies;
+      bits.push(`replies: ${r.matched} on your jobs${r.updated ? ` (${r.updated} moved on the Track board)` : ''}${r.unmatched ? `, ${r.unmatched} to match by hand on Track` : ''}`);
+    }
+    return bits.join(' · ') || 'nothing to do';
   }
   $('gmailProfile').addEventListener('change', async () => {
-    try { await api('/api/gmail', { method: 'PUT', body: { profileId: $('gmailProfile').value } }); flash('Saved: alert jobs go to this profile.'); } catch (err) { flash(err.message, true); }
+    const id = $('gmailProfile').value;
+    try { await api('/api/gmail', { method: 'PUT', body: { profileId: id } }); flash(id ? 'Saved: alert jobs go to this profile.' : 'Saved: alert jobs are not imported.'); } catch (err) { flash(err.message, true); }
+  });
+  $('gmailReplies').addEventListener('change', async () => {
+    const on = $('gmailReplies').checked;
+    try { await api('/api/gmail', { method: 'PUT', body: { trackReplies: on } }); flash(on ? 'Replies to your applications are tracked.' : 'Reply tracking is off.'); } catch (err) { flash(err.message, true); }
   });
   $('gmailSync').onclick = async () => {
     $('gmailSync').disabled = true;
-    flash('Reading your job-alert emails…', false, 0);
+    flash('Reading your Gmail…', false, 0);
     try {
       const { sync } = await api('/api/gmail/sync', { method: 'POST', body: {} });
-      flash(`${sync.alerts} alert emails, ${sync.jobs} jobs, ${sync.added} new in the queue.`, false, 15000);
+      flash(`${syncText(sync)}.`, false, 15000);
     } catch (err) { flash(err.message, true); }
     showAccount();
   };

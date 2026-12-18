@@ -3,7 +3,8 @@
 // OpenID Connect authorization-code flow with PKCE, state and nonce:
 //   GET /api/auth/google/start?mode=login|link|gmail&next=/path  -> redirect to Google
 //   GET /api/auth/google/callback                                 -> back from Google
-//   GET /api/auth/providers                                       -> { google: true|false }
+//   GET /api/auth/providers                                       -> { google: true|false } (sign-in offered)
+// GOOGLE_SIGNIN=off: no "Sign in with Google" (login / link refused); connecting Gmail still works.
 // mode=login: log in (or ask for an account: new accounts still wait for the admin's approval).
 // mode=link:  a logged-in user adds Google sign-in to their account.
 // mode=gmail: a logged-in user lets the service read their Gmail (read-only) to import job alerts.
@@ -28,6 +29,8 @@ const STATE_COOKIE = 'jc_google';
 const STATE_MINUTES = 10;
 
 export const googleConfigured = () => Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
+/** "Sign in with Google" (modes login / link). GOOGLE_SIGNIN=off keeps only the Gmail connection. */
+export const googleSignin = () => googleConfigured() && !/^(0|off|false|no)$/i.test(String(process.env.GOOGLE_SIGNIN || '').trim());
 
 /** <PUBLIC_URL>/api/auth/google/callback — must be listed in the Google OAuth client exactly. */
 export function redirectUri(req) {
@@ -125,15 +128,15 @@ export async function handleGoogle(req, res, url, ctx) {
   const { pathname } = url;
   if (pathname === '/api/auth/providers' && req.method === 'GET') {
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify({ google: googleConfigured() }));
+    res.end(JSON.stringify({ google: googleSignin() }));
     return true;
   }
   if (!pathname.startsWith('/api/auth/google/') || req.method !== 'GET') return false;
 
   if (pathname === '/api/auth/google/start') {
     const mode = ['login', 'link', 'gmail'].includes(url.searchParams.get('mode')) ? url.searchParams.get('mode') : 'login';
-    if (!googleConfigured()) {
-      redirect(res, mode === 'login' ? loginPage({ error: 'Google sign-in is not set up on this server.' }) : accountPage({ error: 'Google is not set up on this server (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).' }));
+    if (!googleConfigured() || (mode !== 'gmail' && !googleSignin())) {
+      redirect(res, mode === 'login' ? loginPage({ error: 'Google sign-in is not offered on this server.' }) : accountPage({ error: googleConfigured() ? 'Google sign-in is turned off on this server (GOOGLE_SIGNIN).' : 'Google is not set up on this server (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).' }));
       return true;
     }
     // Google returns to PUBLIC_URL: start there too, or the browser won't send back this flow's cookie.
@@ -193,6 +196,7 @@ export async function handleGoogle(req, res, url, ctx) {
         code_verifier: saved.v,
       });
       const claims = checkIdToken(decodeJwt(tokens.id_token), { nonce: saved.n });
+      if (mode !== 'gmail' && !googleSignin()) return fail('Google sign-in is turned off on this server.'), true;
 
       if (mode === 'login') {
         const { user, created } = userForGoogle(claims);

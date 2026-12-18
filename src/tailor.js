@@ -36,7 +36,7 @@ import { getDb } from './store.js';
 import { AI_PROVIDERS, PROVIDER_IDS } from './ai-providers.js';
 import { boardDescription } from './sources/boards.js';
 import { parseBoardUrl } from './sites.js';
-import { companyBoardPosting, googleJobsPosting, googleJobsKey } from './find-description.js';
+import { companyBoardPosting, googleJobsPosting, googleJobsKey, AUTO_FORM } from './find-description.js';
 import { parseExperience, parseEducation, groupSkills, leadWith, skillGroup } from './resume-parse.js';
 
 export const MAX_DESCRIPTION = 15000;
@@ -71,10 +71,30 @@ export const DEFAULT_TAILOR = {
 export const SKILL_GAP = 4;
 export const MAX_ADDED_SKILLS = 3;
 /** The skills a tailored job asks for that the profile doesn't show (AI's list + the fit's), case-insensitive, unique. */
-export function missingSkillsOf(match) {
+export function missingSkillsOf(match, profile = null) {
   const seen = new Set();
-  return [...(match.tailored?.missingSkills || []), ...(match.job?.missingSkills || [])]
-    .filter((s) => s && !seen.has(String(s).toLowerCase()) && seen.add(String(s).toLowerCase())).slice(0, 10);
+  // the lists were made when the job was found / tailored: a skill the profile shows now isn't missing any more
+  const have = profile ? profileSkills(profile) : new Set();
+  // the built-in rules' list is the job's own list from that time (the job's is kept up to date): only an AI's counts
+  const tailored = match.tailored?.engine === 'ai' ? match.tailored.missingSkills || [] : [];
+  return [...tailored, ...(match.job?.missingSkills || [])]
+    .filter((s) => s && !have.has(canonicalSkill(s)) && !seen.has(String(s).toLowerCase()) && seen.add(String(s).toLowerCase())).slice(0, 10);
+}
+
+// the skills a resume names (canonical), remembered for the last few resumes (re-reading it for each job is slow)
+const resumeMemo = new Map();
+function resumeSkillNames(text) {
+  const t = String(text || '');
+  if (!t.trim()) return [];
+  if (!resumeMemo.has(t)) {
+    if (resumeMemo.size > 20) resumeMemo.delete(resumeMemo.keys().next().value);
+    resumeMemo.set(t, readResume(t).skills.map((s) => s.name));
+  }
+  return resumeMemo.get(t);
+}
+/** Every skill a profile shows (canonical names): its skills, other skills and the ones its resume names. */
+export function profileSkills(p) {
+  return new Set([...(p.skills || []), ...(p.knownSkills || []), ...resumeSkillNames(p.resumeText)].map(canonicalSkill));
 }
 export const MAX_RESUME_INSTRUCTIONS = 3000;
 const MODEL_ID = /^claude-[a-z0-9][a-z0-9.\-_@]{1,80}$/i;
@@ -731,7 +751,17 @@ function merge(ai, rules) {
   return out;
 }
 
-const fitFor = (p, job) => jobFit(job, candidateFrom({ stack: p.skills || [], knownSkills: p.knownSkills || [], years: p.yearsExperience ?? null }));
+const fitFor = (p, job) => jobFit(job, candidateFrom({ stack: p.skills || [], knownSkills: [...(p.knownSkills || []), ...resumeSkillNames(p.resumeText)], years: p.yearsExperience ?? null }));
+
+/**
+ * A queued job's fit worked out again for the profile as it is now (its skills, resume or years changed): the job
+ * with new fit, matchedSkills, missingSkills, fitNotes. The full description counts when there is one.
+ */
+export function refitJob(profile, match) {
+  const job = match.job || {};
+  const f = fitFor(profile, { ...job, description: match.description || job.description || '' });
+  return { ...job, fit: f.fit, matchedSkills: f.matchedSkills, missingSkills: f.missingSkills, fitNotes: f.notes };
+}
 
 /** A job built from parsed fields: what queueJobs and jobFit expect. */
 export function jobFromFields(f, description) {
@@ -789,6 +819,34 @@ const NO_READ = { linkedin: 'LinkedIn', indeed: 'Indeed', ziprecruiter: 'ZipRecr
 
 const LOOKUP_AGAIN_MS = 7 * 86400_000; // a paid lookup that found nothing isn't repeated for a week
 
+const FORM_RETRY_DAYS = 7;
+/** A job's form the autofill extension can submit ('' = none known). */
+export const autoFormOf = (job) => [job?.companyUrl, job?.url].find((u) => u && AUTO_FORM.test(u)) || '';
+
+/**
+ * The same job on the company's own Greenhouse / Lever / Ashby / Workable board, so 🤖 can apply there instead of on a
+ * job board (Himalayas, LinkedIn…): { url, found, cached }. Only the boards' public APIs are used (free); the job
+ * board's own page is never read. Found -> `job.companyUrl`; a miss is remembered (`formLookup`) for a week.
+ */
+export async function findCompanyForm(match) {
+  const have = autoFormOf(match.job);
+  if (have) return { url: have, found: true, cached: true };
+  const last = match.formLookup;
+  if (last && !last.found && Date.now() - Date.parse(last.at) < FORM_RETRY_DAYS * 86400_000) return { url: '', found: false, cached: true };
+  const c = await companyBoardPosting(match.job, { description: false }).catch(() => null);
+  const url = c ? c.formUrl || c.url : '';
+  const found = Boolean(url && AUTO_FORM.test(url));
+  const { matches } = getDb();
+  const cur = matches.get(match.id);
+  if (cur) {
+    matches.update(match.id, {
+      formLookup: { at: new Date().toISOString(), found },
+      ...(url && { job: { ...cur.job, companyUrl: url } }),
+    });
+  }
+  return { url: found ? url : '', found, cached: false };
+}
+
 /**
  * The job's full description: { description, from, via, companyUrl, why }. Tries, in order: the one stored with the
  * match; its company board's API (the link is a board's); the same posting on the company's own board (found by
@@ -817,7 +875,7 @@ export async function loadDescription(match, { user = null, profile = null, paid
     try {
       const c = await companyBoardPosting(job);
       const d = cleanDescription(c?.description || '');
-      if (better(d)) return save({ description: d, from: 'company', via: c.where, companyUrl: c.url });
+      if (better(d)) return save({ description: d, from: 'company', via: c.where, companyUrl: c.formUrl || c.url });
     } catch { /* boards unreachable: go on */ }
   }
 
@@ -970,7 +1028,7 @@ Never invent experience, employers, degrees, numbers or skills that the profile 
   if (loaded?.companyUrl) jobPatch.companyUrl = loaded.companyUrl; // found on the company's own site (see loadDescription)
   // 1-3 skills the job asks for that the resume doesn't show: added to the tailored resume when the person chose so
   // (Settings → Tailor). 4 or more = a skill gap: nothing added, the check alerts (apply-check.js).
-  const missing = missingSkillsOf({ tailored, job: jobPatch });
+  const missing = missingSkillsOf({ tailored, job: jobPatch }, profile);
   if (resume && plan.settings.addMissingSkills && missing.length && missing.length < SKILL_GAP) {
     resume = addSkills(resume, missing.slice(0, MAX_ADDED_SKILLS), old.title);
   }

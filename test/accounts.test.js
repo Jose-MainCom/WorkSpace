@@ -143,6 +143,15 @@ test('run a profile: queue fills with application packets, no duplicates', async
   assert.equal(r.json.run.added, 0, 'same jobs are not queued twice');
   assert.equal(r.json.run.skippedKnown, r.json.run.found);
 
+  // "check first" reasons confirmed (Auto apply → Check first → Confirm): kept on the job, merged, junk ignored
+  r = await alice.patch(`/api/matches/${m.id}`, { confirm: ['sponsorship', 'travel'] });
+  assert.deepEqual(Object.keys(r.json.match.confirmed), ['sponsorship', 'travel']);
+  r = await alice.patch(`/api/matches/${m.id}`, { confirm: ['degree', '<script>', 42] });
+  assert.deepEqual(Object.keys(r.json.match.confirmed), ['sponsorship', 'travel', 'degree']);
+  assert.equal(r.json.match.status, m.status, 'confirming never applies by itself');
+  r = await alice.patch(`/api/matches/${m.id}`, { unconfirm: ['travel'] });
+  assert.deepEqual(Object.keys(r.json.match.confirmed), ['sponsorship', 'degree']);
+
   r = await alice.patch(`/api/matches/${m.id}`, { status: 'applied', note: 'Sent via Indeed' });
   assert.equal(r.json.match.status, 'applied');
   assert.ok(r.json.match.appliedAt);

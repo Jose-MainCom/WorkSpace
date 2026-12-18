@@ -13,7 +13,11 @@
 //   GET    /api/profiles/:id/matches?status=new     -> its apply queue (+ page, perPage -> page, pages; q, platform, work, minFit, salary, since, sort:
 //                                                      see queue-filter.js; facets = what the filter menus offer)
 //   GET    /api/profiles/:id/matches.csv?status=new -> the same as a CSV download (status may be a list; none = all)
-//   PATCH  /api/matches/:id   {status?, note?, coverLetter?}  -> applied / skipped / interview …; edit the letter
+//   PATCH  /api/matches/:id   {status?, note?, coverLetter?, confirm?: [kind], unconfirm?: [kind]}  -> applied / skipped /
+//                                                      interview …; edit the letter; "check first" reasons confirmed (or
+//                                                      not any more): all confirmed -> the job is ready to apply
+//   POST   /api/profiles/:id/confirm {items: [{id, kinds}]}  -> confirm reasons on many jobs at once (the same reason
+//                                                      across Check first) -> {matches: [{id, check, confirmed}], ready}
 //   GET    /api/me/tailor                           -> Settings → Tailor: settings, engine (ai | rules | none), AI service,
 //                                                      model, Claude presets, AI services, the key's state (see tailor.js)
 //   PUT    /api/me/tailor {mode, provider, model, effort, length, tone, instructions, serverKey, autoTailor, resume}  -> save
@@ -31,10 +35,16 @@
 //                                  description, tailor?}  -> add the job to the apply queue (tailor = tailor it now)
 //   POST   /api/matches/:id/prepare {resume?, again?, description?}   -> ⚡ Auto apply for one job: description, letter (+ resume) and the
 //                                                      "before you apply" check (apply-check.js). Never submits.
+//   POST   /api/profiles/:id/skip {ids, undo?}      -> ⚡ Auto apply: skip those jobs (new/saved -> skipped), or undo
+//   POST   /api/matches/:id/answers {answers:[{label, value}]}  -> the person's answers to its form's open required
+//                                                      questions (form-preflight.js): saved answers; jobs checked again
+//   POST   /api/matches/:id/form                     -> 🤖 the same job on the company's own Greenhouse / Lever / Ashby /
+//                                                      Workable board (public APIs) -> job.companyUrl; misses kept a week
 //   POST   /api/matches/:id/description              -> the job's full description: stored, its board's API, the company's
 //                                                      own board (by title), or Google for Jobs (JSearch / SerpApi key)
 //   POST   /api/matches/:id/tailor {description?, resume?}  -> tailor the application for this job (+ the resume)
 //   GET    /api/matches/:id/resume.pdf|.docx|.txt   -> its tailored resume as a file
+//   GET    /api/matches/:id/cover-letter.pdf|.docx|.txt -> its cover letter as a file (same header as the resume)
 //   GET    /api/admin/users?status=pending          -> admin only
 //   PATCH  /api/admin/users/:id {status?, maxProfiles?}
 //   GET    /api/admin/overview
@@ -46,9 +56,13 @@
 //   PUT    /api/me/keys {serper:{key}, adzuna:{appId, appKey}, …}  -> save ("" removes; left out = kept)
 //   POST   /api/me/keys/test {service}              -> check the saved key with one small request (+ credits left)
 //   DELETE /api/me/google                           -> stop signing in with Google (needs a password)
-//   GET    /api/gmail                               -> Gmail job-alert import: status
-//   PUT    /api/gmail {profileId}                   -> which profile gets the alert jobs
+//   GET    /api/gmail                               -> Gmail job-alert import + reply tracking: status
+//   PUT    /api/gmail {profileId?, trackReplies?}   -> which profile gets the alert jobs ('' = none); track replies
 //   POST   /api/gmail/sync                          -> import now
+//   GET    /api/gmail/replies?profileId=            -> replies to applications (newest first), unmatched ones, numbers
+//   POST   /api/gmail/replies/:id/link {matchId}    -> an unmatched reply is about this job (may move its status)
+//   DELETE /api/gmail/replies/:id                   -> forget an unmatched reply
+//   POST   /api/matches/:id/replies/:rid/unlink     -> not about this job: back to unmatched, status put back
 //   DELETE /api/gmail                               -> disconnect (revokes Google access)
 
 import {
@@ -57,21 +71,23 @@ import {
 } from './auth.js';
 import { getDb, storageMode } from './store.js';
 import { UserError } from './options.js';
-import { validateProfile, profilesFor, canAccess, MAX_PROFILES, resumeFileName } from './profiles.js';
-import { applyCheck } from './apply-check.js';
+import { validateProfile, profilesFor, canAccess, MAX_PROFILES, resumeFileName, coverLetterFileName } from './profiles.js';
+import { applyCheck, withConfirmed } from './apply-check.js';
 import { findMatchForUrl, autofillData, learnAnswers, cleanLearned } from './apply-lookup.js';
 import { answerQuestions, skillNotes } from './form-answers.js';
+import { preflightForm, answerGaps } from './form-preflight.js';
 import { runProfile, queueJobs, MATCH_STATUSES } from './autopilot.js';
 import { resumeText, ResumeError, MAX_UPLOAD } from './resume-text.js';
 import { readResume, jobFit, candidateFrom } from './skills.js';
-import { handleGoogle, googleConfigured } from './google.js';
-import { gmailView, setGmailProfile, syncGmail, disconnectGmail, GmailError } from './gmail.js';
+import { handleGoogle, googleConfigured, googleSignin } from './google.js';
+import { gmailView, setGmailSettings, syncGmail, disconnectGmail, userMatches, GmailError } from './gmail.js';
+import { replyPatch, unlinkPatch, replyStats } from './gmail-replies.js';
 import { matchesToCsv } from './output.js';
 import { setupWarnings } from './platform.js';
 import { keysView, saveKeys, testKey, refreshQuotas } from './user-keys.js';
 import { filterMatches, sortMatches, facets, hasFilters } from './queue-filter.js';
-import { parseJob, tailorMatch, saveTailored, tailorView, saveTailorSettings, testTailor, listModels, loadDescription, cleanDescription, jobFromFields, MAX_DESCRIPTION, refreshedRulesResume } from './tailor.js';
-import { resumePdf, resumeDocx } from './resume-doc.js';
+import { parseJob, tailorMatch, saveTailored, tailorView, saveTailorSettings, testTailor, listModels, loadDescription, cleanDescription, jobFromFields, MAX_DESCRIPTION, refreshedRulesResume, refitJob, findCompanyForm, autoFormOf } from './tailor.js';
+import { resumePdf, resumeDocx, letterPdf, letterDocx, letterPlainText } from './resume-doc.js';
 import { platformOf, normalizeUrl } from './normalize.js';
 import { hiddenMatch } from './blocked-sites.js';
 
@@ -176,11 +192,44 @@ export async function handleApi(req, res, url, ctx) {
 
     // ------------------------------------------------------------ Gmail job-alert import
     if (pathname === '/api/gmail' && m === 'GET') {
-      return json(res, 200, { configured: googleConfigured(), ...gmailView(user) }), true;
+      return json(res, 200, { configured: googleConfigured(), signin: googleSignin(), ...gmailView(user) }), true;
     }
     if (pathname === '/api/gmail' && m === 'PUT') {
-      const { profileId } = await readJson(req);
-      return json(res, 200, gmailView(setGmailProfile(user, String(profileId || '')))), true;
+      const body = await readJson(req);
+      const pick = {};
+      if (body.profileId !== undefined) pick.profileId = body.profileId;
+      if (body.trackReplies !== undefined) pick.trackReplies = body.trackReplies;
+      return json(res, 200, gmailView(setGmailSettings(user, pick))), true;
+    }
+    if (pathname === '/api/gmail/replies' && m === 'GET') {
+      const only = url.searchParams.get('profileId') || '';
+      const mine = userMatches(user).filter((x) => !only || x.profileId === only);
+      const recent = mine.flatMap((x) => (x.replies || []).map((r) => ({
+        ...r, matchId: x.id, profileId: x.profileId, status: x.status, statusBy: x.statusBy?.replyId === r.id,
+        job: { title: x.job.title, company: x.job.company, url: x.job.url },
+      }))).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 60);
+      const g = getDb().users.get(user.id).gmail;
+      return json(res, 200, {
+        connected: Boolean(g), trackReplies: g ? g.trackReplies !== false : false, recent,
+        unmatched: g?.unmatched || [], stats: replyStats(mine), lastSyncAt: g?.lastReplySyncAt || null,
+      }), true;
+    }
+    const replyRoute = pathname.match(/^\/api\/gmail\/replies\/([\w-]{1,100})(\/link)?$/);
+    if (replyRoute && ((replyRoute[2] && m === 'POST') || (!replyRoute[2] && m === 'DELETE'))) {
+      const db = getDb();
+      const g = user.gmail;
+      const reply = (g?.unmatched || []).find((r) => r.id === replyRoute[1]);
+      if (!reply) return json(res, 404, { error: 'No such reply.' }), true;
+      let item = null;
+      if (replyRoute[2]) {
+        const { matchId } = await readJson(req);
+        item = db.matches.get(String(matchId || ''));
+        if (!item || !canAccess(user, db.profiles.get(item.profileId))) return json(res, 404, { error: 'No such match.' }), true;
+        const patch = replyPatch(item, reply, { trusted: true }); // the person says which job it is about
+        if (patch) item = db.matches.update(item.id, patch);
+      }
+      db.users.update(user.id, { gmail: { ...g, unmatched: g.unmatched.filter((r) => r.id !== reply.id) } });
+      return json(res, 200, { ok: true, match: item }), true;
     }
     if (pathname === '/api/gmail/sync' && m === 'POST') {
       if (ctx.rateLimited(`gmail:${user.id}`, 6)) return json(res, 429, { error: 'Too many imports — wait a minute.' }), true;
@@ -280,7 +329,18 @@ export async function handleApi(req, res, url, ctx) {
         // the extension's saved form answers, edited in the profile editor (left out = kept as they are)
         if (input.learnedAnswers !== undefined) patch.learnedAnswers = cleanLearned(input.learnedAnswers);
         if (next.auto.enabled && (!p.auto?.enabled || next.auto.everyHours !== p.auto?.everyHours)) patch.nextRunAt = null;
-        return json(res, 200, { profile: profileView(profiles.update(p.id, patch)) }), true;
+        const saved = profiles.update(p.id, patch);
+        // the queued jobs' fit and "Before you apply" checks follow the profile as saved (skills, resume, years…);
+        // only the jobs whose result changed are written
+        const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+        for (const x of matches.filter((y) => y.profileId === p.id && ['new', 'saved'].includes(y.status))) {
+          const job = refitJob(saved, x);
+          const check = x.check && applyCheck(saved, { ...x, job });
+          const fitSame = same([job.fit, job.missingSkills, job.matchedSkills], [x.job.fit, x.job.missingSkills, x.job.matchedSkills]);
+          const checkSame = !check || same({ ...check, at: 0 }, { ...x.check, at: 0 });
+          if (!fitSame || !checkSame) matches.update(x.id, { job, ...(check && !checkSame && { check }) });
+        }
+        return json(res, 200, { profile: profileView(saved) }), true;
       }
       if (seg.length === 3 && m === 'DELETE') {
         profiles.remove(p.id);
@@ -327,6 +387,39 @@ export async function handleApi(req, res, url, ctx) {
           facets: facets(stage), matches: list,
         }), true;
       }
+      // ⚡ Auto apply → skip jobs (one, the ticked ones, or every job with the same alert): this profile's jobs still to
+      // apply to become "skipped", remembering the status before (`skippedFrom`); undo puts it back
+      if (seg[3] === 'skip' && seg.length === 4 && m === 'POST') {
+        const { ids, undo } = await readJson(req, 200_000);
+        if (!Array.isArray(ids)) throw new UserError('ids: [id] expected.');
+        const done = [];
+        for (const id of [...new Set(ids.map(String))].slice(0, 1000)) {
+          const item = matches.get(id);
+          if (!item || item.profileId !== p.id) continue;
+          if (undo === true) {
+            if (item.status !== 'skipped') continue;
+            matches.update(id, { status: ['new', 'saved'].includes(item.skippedFrom) ? item.skippedFrom : 'new', skippedFrom: null });
+          } else {
+            if (!['new', 'saved'].includes(item.status) || item.appliedAt) continue;
+            matches.update(id, { status: 'skipped', skippedFrom: item.status, statusBy: null });
+          }
+          done.push(id);
+        }
+        return json(res, 200, { ids: done, status: undo === true ? 'restored' : 'skipped' }), true;
+      }
+      // the same "check first" reason confirmed on many jobs at once; only this profile's jobs still to apply to
+      if (seg[3] === 'confirm' && seg.length === 4 && m === 'POST') {
+        const { items } = await readJson(req, 200_000);
+        if (!Array.isArray(items)) throw new UserError('items: [{ id, kinds }] expected.');
+        const out = [];
+        for (const it of items.slice(0, 1000)) {
+          const x = matches.get(String(it?.id || ''));
+          if (!x || x.profileId !== p.id || !['new', 'saved'].includes(x.status)) continue;
+          const saved = matches.update(x.id, confirmPatch(x, it.kinds, []));
+          out.push({ id: saved.id, check: saved.check, confirmed: saved.confirmed });
+        }
+        return json(res, 200, { matches: out, ready: out.filter((x) => x.check?.level === 'ready').length }), true;
+      }
       if (seg[3] === 'jobs' && seg[4] === 'parse' && seg.length === 5 && m === 'POST') {
         if (ctx.rateLimited(`tailor:${user.id}`, TAILOR_PER_MIN())) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
         const body = await readJson(req, MAX_DESCRIPTION * 4 + 4000);
@@ -371,6 +464,8 @@ export async function handleApi(req, res, url, ctx) {
         foundNow = !d.why && d.from !== 'stored';
         item = matches.update(item.id, { descWhy: d.why || null });
       }
+      // no form the extension can submit (a Himalayas / job-board link): the same job on the company's own board
+      if (!autoFormOf(item.job)) { await findCompanyForm(item); item = matches.get(item.id); }
       const need = !item.tailored || (resume && !item.resume) || body.again === true || Boolean(pasted.trim()) || foundNow;
       let note = '';
       let tailored = false;
@@ -390,9 +485,49 @@ export async function handleApi(req, res, url, ctx) {
           note = why || '';
         }
       }
+      // a Greenhouse form: its questions, answered in advance; the required ones left over go into the check
+      try {
+        const pre = await preflightForm(user, p, item);
+        if (pre && !pre.error) item = matches.update(item.id, { formQuestions: pre.formQuestions, formGaps: pre.formGaps, formAnswers: pre.formAnswers });
+      } catch (e) { console.warn(`[prepare] form questions for ${item.id}: ${e.message}`); }
       const check = applyCheck(p, item);
       item = matches.update(item.id, { check });
       return json(res, 200, { match: item, check, tailored, note }), true;
+    }
+
+    // ✍ the person's answers to a job's form questions (the check's 'questions' warning): saved answers from now on;
+    // every other job of the profile whose form asks the same question is checked again
+    if (seg[1] === 'matches' && seg[2] && seg[3] === 'answers' && m === 'POST') {
+      const item = matches.get(seg[2]);
+      const p = item && profiles.get(item.profileId);
+      if (!item || !canAccess(user, p)) return json(res, 404, { error: 'No such match.' }), true;
+      if (ctx.rateLimited(`answers:${user.id}`, 30)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
+      const body = await readJson(req, 200_000);
+      const r = answerGaps(p, item, body.answers);
+      if (!r.saved) return json(res, 400, { error: 'Nothing to save: answer at least one of the questions.' }), true;
+      profiles.update(p.id, { learnedAnswers: r.learned });
+      matches.update(item.id, { formAnswers: r.formAnswers });
+      const fresh = profiles.get(p.id);
+      const out = [];
+      for (const job of matches.filter((x) => x.profileId === p.id && x.formGaps?.length && ['new', 'saved'].includes(x.status)).slice(0, 300)) {
+        try {
+          const pre = await preflightForm(user, fresh, job);
+          if (!pre || pre.error) continue;
+          let u = matches.update(job.id, { formQuestions: pre.formQuestions, formGaps: pre.formGaps, formAnswers: pre.formAnswers });
+          if (u.check) u = matches.update(job.id, { check: applyCheck(fresh, u) });
+          out.push({ id: u.id, check: u.check, confirmed: u.confirmed || {}, formGaps: u.formGaps });
+        } catch (e) { console.warn(`[answers] ${job.id}: ${e.message}`); }
+      }
+      return json(res, 200, { saved: r.saved, matches: out }), true;
+    }
+
+    // 🤖 a form the extension can submit: the same job on the company's own Greenhouse / Lever / Ashby / Workable board
+    if (seg[1] === 'matches' && seg[2] && seg[3] === 'form' && m === 'POST') {
+      const item = matches.get(seg[2]);
+      if (!item || !canAccess(user, profiles.get(item.profileId))) return json(res, 404, { error: 'No such match.' }), true;
+      if (ctx.rateLimited(`form:${user.id}`, 120)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
+      const r = await findCompanyForm(item);
+      return json(res, 200, { ...r, match: matches.get(item.id) }), true;
     }
 
     // the job's full description: stored, its company board's API, the same posting on the company's own board, or
@@ -439,12 +574,46 @@ export async function handleApi(req, res, url, ctx) {
       return true;
     }
 
+    // the tailored cover letter as a file to upload: /api/matches/:id/cover-letter.pdf | .docx | .txt
+    const letterFile = seg[1] === 'matches' && seg[2] && seg.length === 4 && seg[3].match(/^cover-letter\.(pdf|docx|txt)$/);
+    if (letterFile && m === 'GET') {
+      const item = matches.get(seg[2]);
+      const p = item && profiles.get(item.profileId);
+      if (!item || !canAccess(user, p)) return json(res, 404, { error: 'No such match.' }), true;
+      const text = String(item.packet?.coverLetter || '').trim();
+      if (!text) return json(res, 404, { error: 'This job has no cover letter yet: click ✨ Tailor on it.' }), true;
+      const kind = letterFile[1];
+      const letter = { name: p.fullName || '', contact: item.resume?.doc?.contact?.length ? item.resume.doc.contact : [p.location, p.email, p.phone, p.links?.linkedin].filter(Boolean), text };
+      const body = kind === 'pdf' ? letterPdf(letter) : kind === 'docx' ? letterDocx(letter) : Buffer.from(letterPlainText(letter));
+      res.writeHead(200, {
+        'Content-Type': { pdf: 'application/pdf', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', txt: 'text/plain; charset=utf-8' }[kind],
+        'Content-Disposition': `attachment; filename="${coverLetterFileName(p, item, kind)}"`, 'Content-Length': body.length,
+        'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store',
+      });
+      res.end(body);
+      return true;
+    }
+
+    // a reply put on the wrong job: back to the unmatched list, and the status it set is undone
+    if (seg[1] === 'matches' && seg[2] && seg[3] === 'replies' && seg[4] && seg[5] === 'unlink' && m === 'POST') {
+      const item = matches.get(seg[2]);
+      if (!item || !canAccess(user, profiles.get(item.profileId))) return json(res, 404, { error: 'No such match.' }), true;
+      const r = unlinkPatch(item, seg[4]);
+      if (!r) return json(res, 404, { error: 'No such reply.' }), true;
+      const saved = matches.update(item.id, r.patch);
+      const g = users.get(user.id).gmail;
+      if (g) users.update(user.id, { gmail: { ...g, unmatched: [r.reply, ...(g.unmatched || []).filter((x) => x.id !== r.reply.id)].slice(0, 50) } });
+      return json(res, 200, { match: saved }), true;
+    }
+
     // ------------------------------------------------------------ queue items
     if (seg[1] === 'matches' && seg[2] && m === 'PATCH') {
       const item = matches.get(seg[2]);
       if (!item || !canAccess(user, profiles.get(item.profileId))) return json(res, 404, { error: 'No such match.' }), true;
-      const { status, note, coverLetter, opened } = await readJson(req, 20_000);
+      const { status, note, coverLetter, opened, confirm, unconfirm } = await readJson(req, 20_000);
       const patch = {};
+      // "check first" reasons the person confirmed for this job (or takes back): the check's level follows
+      if (Array.isArray(confirm) || Array.isArray(unconfirm)) Object.assign(patch, confirmPatch(item, confirm, unconfirm));
       if (opened === true) patch.openedAt = new Date().toISOString(); // the autofill extension looks for this job
       if (coverLetter !== undefined) {
         const letter = String(coverLetter).replace(/\r/g, '').trim().slice(0, 6000);
@@ -454,6 +623,7 @@ export async function handleApi(req, res, url, ctx) {
       if (status !== undefined) {
         if (!MATCH_STATUSES.includes(status)) throw new UserError(`Status must be one of ${MATCH_STATUSES.join(', ')}.`);
         patch.status = status;
+        if (status !== item.status) patch.statusBy = null; // set by hand: not a reply's any more
         if (status === 'applied' && !item.appliedAt) patch.appliedAt = new Date().toISOString();
       }
       if (note !== undefined) patch.note = String(note).slice(0, 2000);
@@ -542,4 +712,14 @@ function addJobFields(b = {}) {
 async function applyTailor(user, profile, item, { description, resume }) {
   const r = await tailorMatch(user, profile, item, { description, resume });
   return { item: saveTailored(item, r), note: r.note };
+}
+
+const KIND = /^[a-z]{2,20}$/;
+/** { confirmed, check } after confirming / taking back "check first" reasons on one job. */
+function confirmPatch(item, confirm = [], unconfirm = []) {
+  const now = new Date().toISOString();
+  const confirmed = { ...item.confirmed };
+  for (const k of (Array.isArray(confirm) ? confirm : []).slice(0, 20)) if (typeof k === 'string' && KIND.test(k) && !confirmed[k]) confirmed[k] = now;
+  for (const k of (Array.isArray(unconfirm) ? unconfirm : []).slice(0, 20)) if (typeof k === 'string') delete confirmed[k];
+  return { confirmed, ...(item.check && { check: withConfirmed(item.check, confirmed) }) };
 }

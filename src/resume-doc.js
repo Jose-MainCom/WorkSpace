@@ -292,6 +292,11 @@ export function resumePdf(doc) {
     });
   }
 
+  return pdfFile(pages, `${doc.name} - Resume`, PAGE_W, PAGE_H);
+}
+
+/** Pages of content-stream operators -> a PDF file (fonts F1 Helvetica, F2 Helvetica-Bold, F3 Helvetica-Oblique). */
+function pdfFile(pages, title, PAGE_W = 612, PAGE_H = 792) {
   // objects: 1 catalog, 2 pages, 3 Helvetica, 4 Helvetica-Bold, a page + its content stream per page, Helvetica-Oblique, info
   const objs = [];
   const kids = pages.map((_, i) => `${5 + i * 2} 0 R`).join(' ');
@@ -306,7 +311,7 @@ export function resumePdf(doc) {
     objs.push(`<< /Length ${Buffer.byteLength(stream, 'latin1')} >>\nstream\n${stream}\nendstream`);
   }
   objs.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>');
-  objs.push(`<< /Title ${pdfStr(winAnsi(`${doc.name} - Resume`))} /Producer (job-collector) >>`);
+  objs.push(`<< /Title ${pdfStr(winAnsi(title))} /Producer (job-collector) >>`);
   let out = '%PDF-1.4\n%\xe2\xe3\xcf\xd3\n';
   const offsets = [];
   objs.forEach((o, i) => { offsets.push(Buffer.byteLength(out, 'latin1')); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
@@ -314,4 +319,65 @@ export function resumePdf(doc) {
   out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`;
   out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R /Info ${objs.length} 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
   return Buffer.from(out, 'latin1');
+}
+
+// ---------------------------------------------------------------- cover letter
+// The tailored cover letter as a file to upload: the same header as the resume (name, contact line, a rule), then the
+// letter's paragraphs as written (a blank line between paragraphs; single line breaks kept, e.g. "Best regards,\nJane").
+// Letter model: { name, contact: [str], text }.
+
+const paragraphs = (text) => String(text || '').replace(/\r\n?/g, '\n').split(/\n\s*\n/).map((p) => p.split('\n').map((l) => l.trim()).filter(Boolean)).filter((p) => p.length);
+
+export function letterPlainText(letter) {
+  return `${paragraphs(letter.text).map((p) => p.join('\n')).join('\n\n')}\n`;
+}
+
+export function letterPdf(letter) {
+  const PAGE_W = 612; const PAGE_H = 792; const M = 64; const MAX = PAGE_W - 2 * M;
+  const INK = '0.067 0.094 0.153'; const MUTED = '0.294 0.333 0.388';
+  const pages = [[]];
+  let y = PAGE_H - 56;
+  const text = (s, { x = M, size = 10.5, font = 'F1', color = INK, align = 'left', spacing = 0 } = {}) => {
+    const bytes = winAnsi(s);
+    const w = textWidth(bytes, size, font === 'F2') + spacing * bytes.length;
+    const px = align === 'center' ? (PAGE_W - w) / 2 : x;
+    pages.at(-1).push(`BT /${font} ${size} Tf ${spacing} Tc ${color} rg 1 0 0 1 ${px.toFixed(2)} ${y.toFixed(2)} Tm ${pdfStr(bytes)} Tj ET`);
+  };
+  y -= 14;
+  text(letter.name || '', { size: 19, font: 'F2', align: 'center', spacing: 0.4 });
+  if (letter.contact?.length) {
+    for (const l of wrap(letter.contact.join('  \u2022  '), 9, false, MAX)) { y -= 12.5; text(l, { size: 9, color: MUTED, align: 'center' }); }
+  }
+  y -= 10;
+  pages.at(-1).push(`0.216 0.255 0.318 RG 0.6 w ${M} ${y.toFixed(2)} m ${PAGE_W - M} ${y.toFixed(2)} l S`);
+  y -= 16;
+  const LEAD = 15;
+  for (const p of paragraphs(letter.text)) {
+    for (const line of p) {
+      for (const l of wrap(line, 10.5, false, MAX)) {
+        if (y - LEAD < M) { pages.push([]); y = PAGE_H - 56; }
+        y -= LEAD;
+        text(l);
+      }
+    }
+    y -= 9;
+  }
+  return pdfFile(pages, `${letter.name || ''} - Cover Letter`, PAGE_W, PAGE_H);
+}
+
+export function letterDocx(letter) {
+  const body = [
+    para([run(letter.name || '', { bold: true, size: 38, spacing: 10 })], { after: 20, align: 'center', line: 240 }),
+    letter.contact?.length ? para([run(letter.contact.join('  •  '), { size: 18, color: MUTED })], { after: 120, align: 'center', rule: true }) : '',
+  ];
+  for (const p of paragraphs(letter.text)) {
+    body.push(para(p.flatMap((l, i) => (i ? ['<w:r><w:br/></w:r>', run(l, { size: 21 })] : [run(l, { size: 21 })])), { before: 0, after: 180, line: 276 }));
+  }
+  const docXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body.join('')}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1152" w:right="1296" w:bottom="1152" w:left="1296" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>`;
+  return zip([
+    ['[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'],
+    ['_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'],
+    ['word/document.xml', docXml],
+  ]);
 }

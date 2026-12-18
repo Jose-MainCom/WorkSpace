@@ -13,10 +13,27 @@ form and click Submit, or click **🤖 Start applying** in Job Collector and let
   Job Collector in the last 30 minutes.
 - Fills name, email, phone, location, LinkedIn / GitHub / website, current title and company, years of
   experience, salary, notice period, work authorization, sponsorship, relocation, the cover letter and "why this job".
-  It never overwrites what is already in a field.
+  Also: "Have you previously worked for <company>?" (No, unless your resume names the company), "Does the deemed export
+  rule affect you?" / "Are you a U.S. person?" (from your work authorization: citizen or green card), "How did you hear
+  about this job?" (your standard answer, else the site the job was found on), Country, and "current (or most recent)
+  employer / title". It never overwrites what is already in a field.
+- **From your resume:** School, Degree ("B.S. in Computer Science" -> "Bachelor's Degree" in a list), Discipline / field
+  of study, start and graduation year, and current employer / title, from the job's tailored resume or else the
+  profile's resume text. School lists are searched by name and the closest one picked ("University of Colorado
+  Boulder" -> "University of Colorado - Boulder").
+- **Pages that render themselves again** (Greenhouse's job-boards forms are React pages that re-render after
+  loading): it waits until the page stops changing before filling and attaching, and fills again if the form is
+  replaced anyway, so the resume and cover letter stay attached.
+- **Custom dropdowns** (Greenhouse's newer forms and other react-select ones): opens each, types where the list is
+  searchable (Location (City): your city, same state), and clicks the matching option: Yes/No questions, Country, your
+  saved answers. Long lists (schools) are left for you.
+- **Required privacy-notice boxes** ("Personal Information Policy: Acknowledge"): ticked only when the profile says
+  so (Profiles & resume → Standard answers → Required privacy-notice boxes). Never marketing, text messages, talent
+  pools or statements that your application is true.
 - Attaches the job's tailored resume (PDF) to the resume upload. For a job with no tailored resume, the panel tells
-  you to attach your own. It also attaches the cover letter as a .txt file where the form asks for a cover-letter
-  upload. Upload boxes ("Choose a file or drop it here", "Drag and drop or browse") get the file too: through their
+  you to attach your own. It also attaches the cover letter as a PDF (same header as the resume; named like it:
+  "Jane_Doe_Resume.pdf" -> "Jane_Doe_Cover_Letter.pdf") where the form asks for a cover-letter upload. The panel
+  links both files ("Tailored files: ⤓ Resume · ⤓ Cover letter") for attaching by hand. Upload boxes ("Choose a file or drop it here", "Drag and drop or browse") get the file too: through their
   hidden file input, or dropped on the box when it has none. The label above the box says whether it wants the resume
   or the cover letter; photo / transcript / work-sample boxes are left alone.
 - Leaves gender, race, veteran status, disability and consent questions for you to answer or decline.
@@ -41,13 +58,14 @@ form and click Submit, or click **🤖 Start applying** in Job Collector and let
     ("Why Acme?" and "Why Birch?" match). An answer that names another company isn't reused.
   - Only what you typed or picked yourself is saved: text boxes, dropdowns and Yes/No buttons. Never personal
     questions (gender, race, veteran, disability, age…), passwords, ID, passport, licence, tax or bank numbers,
-    checkboxes, file uploads or the site's custom search-as-you-type dropdowns.
+    checkboxes or file uploads. Custom dropdowns count: the option you click is saved.
   - See, edit or delete them in Job Collector: Profiles → edit the profile → Standard answers → "Answers remembered
     by the autofill extension", then Save. Turn learning off in the extension's Options.
 - Outlines filled fields in green and required fields still empty in orange. A panel lists what was filled and the
   job's restrictions, such as "no visa sponsorship".
 - When the site shows its "application received" page, it marks the job **applied** in Job Collector. You can also
-  click **✓ Mark applied** in the panel.
+  click **✓ Mark applied** in the panel. An open Job Collector page (⚡ Auto apply) takes the job off its lists at once
+  (bridge.js), and checks again whenever you come back to its tab.
 - Does nothing on LinkedIn, Indeed, ZipRecruiter, Glassdoor or Dice. Their terms forbid automated tools.
 
 ## Applying automatically (🤖 Start applying)

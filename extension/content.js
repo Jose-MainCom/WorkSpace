@@ -31,12 +31,22 @@
       if (e.isTrusted && e.target?.matches?.('input, textarea, select')) touched.add(e.target);
     }, true);
   }
+  // a custom dropdown's option the person clicked (or picked with the keyboard): its question counts as theirs
+  for (const type of ['mousedown', 'keydown']) {
+    document.addEventListener(type, (e) => {
+      if (!e.isTrusted) return;
+      if (type === 'keydown') { if (e.target?.getAttribute?.('role') === 'combobox') touched.add(e.target); return; }
+      const list = e.target?.closest?.('[role="option"]')?.closest('[role="listbox"]');
+      const input = list?.id && document.querySelector(`[aria-controls="${CSS.escape(list.id)}"]`);
+      if (input) touched.add(input);
+    }, true);
+  }
 
   // ------------------------------------------------------------ the panel (shadow DOM: the page's styles don't leak in)
   let host;
   function panel(html) {
     if (window.top !== window && !document.querySelector(FORM_READY)) return; // frames: only the one with the form
-    if (!host) {
+    if (!host || !host.isConnected) { // the page may have rendered itself again and dropped it
       host = document.createElement('div');
       host.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483647;';
       host.attachShadow({ mode: 'open' });
@@ -48,7 +58,7 @@
       .x{border:0;background:none;font-size:16px;cursor:pointer;color:#64748b}
       ul{margin:6px 0;padding-left:18px} li{margin:2px 0} .ok{color:#15803d} .warn{color:#a16207} .bad{color:#b91c1c} .m{color:#64748b;font-size:12px}
       .b{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px} button.a{border:1px solid #c7d2fe;background:#eef2ff;color:#3730a3;border-radius:6px;padding:5px 10px;cursor:pointer;font:inherit}
-      button.a.pri{background:#4f46e5;color:#fff;border-color:#4f46e5}
+      button.a.pri{background:#4f46e5;color:#fff;border-color:#4f46e5} a{color:#4338ca}
     </style><div class="p" role="status"><h3>⚡ Job Collector <button class="x" data-x="close" aria-label="Close">✕</button></h3>${html}</div>`;
     host.shadowRoot.querySelector('[data-x="close"]').onclick = () => { host.remove(); host = null; };
     host.shadowRoot.querySelectorAll('[data-act]').forEach((b) => { b.onclick = () => act(b.dataset.act, b); });
@@ -58,7 +68,8 @@
     firstName: 'first name', lastName: 'last name', fullName: 'name', email: 'email', phone: 'phone', location: 'location', linkedin: 'LinkedIn',
     github: 'GitHub', portfolio: 'website', sponsorship: 'sponsorship', workAuthorization: 'work authorization', relocate: 'relocation',
     coverLetter: 'cover letter', whyThisJob: '"why this job"', salary: 'salary', notice: 'start date', yearsExperience: 'years of experience',
-    currentCompany: 'current company', currentTitle: 'current title',
+    currentCompany: 'current company', currentTitle: 'current title', country: 'country', heardFrom: '"how did you hear"',
+    formerEmployee: '"worked here before"', usPerson: 'U.S. person', exportAffected: 'export rule', policy: 'privacy notice',
   };
 
   function showReport(extra = '') {
@@ -72,7 +83,8 @@
         ${r.learned.length ? `<li class="ok">✓ ${r.learned.length} from your saved answers: ${esc(r.learned.slice(0, 4).map((q) => `"${q.length > 40 ? `${q.slice(0, 38)}…` : q}"`).join(', '))}${r.learned.length > 4 ? '…' : ''}</li>` : ''}
         ${r.stale ? `<li class="m">${r.stale} saved answer${r.stale === 1 ? ' names' : 's name'} another company, so ${r.stale === 1 ? 'it was' : 'they were'} left for you.</li>` : ''}
         ${smartLine()}
-        ${r.files.length ? `<li class="ok">✓ Attached ${esc([...new Set(r.files)].join(', '))}</li>` : `<li class="warn">${j.hasResume ? 'Attach the resume yourself (this form didn\'t take it)' : 'No tailored resume for this job: attach yours'}</li>`}
+        ${r.files.length ? `<li class="ok">✓ Attached ${esc([...new Set(r.files)].join(', '))}</li>` : `<li class="warn">${j.hasResume ? 'Attach the resume yourself (this form didn\'t take it): download it below' : 'No tailored resume for this job: attach yours'}</li>`}
+        ${fileLinks(j)}
         ${r.todo.length ? `<li class="bad">⚠ ${r.todo.length} required field${r.todo.length === 1 ? '' : 's'} left for you (orange outline)</li>` : ''}
         ${r.skipped ? `<li class="m">Personal questions (gender, veteran status…) are left for you to answer or decline.</li>` : ''}
         ${warn}
@@ -82,6 +94,16 @@
       <div class="b"><button class="a" data-act="fill">Fill again</button>
         ${state.cfg.learn ? '<button class="a" data-act="learn">💾 Remember my answers</button>' : ''}
         ${j.status === 'applied' ? '<span class="ok">Applied ✓</span>' : '<button class="a pri" data-act="applied">✓ Mark applied</button>'}</div>`);
+  }
+
+  // the tailored files, to attach by hand ("Attach" → pick the downloaded file); links to the Job Collector server
+  function fileLinks(j) {
+    const base = String(state.cfg.server || '').replace(/\/+$/, '');
+    if (!base || !(j.hasResume || j.hasLetter)) return '';
+    const url = (what, kind) => `${base}/api/matches/${encodeURIComponent(j.id)}/${what}.${kind}`;
+    const links = [j.hasResume && `<a href="${esc(url('resume', 'pdf'))}" target="_blank" rel="noopener">⤓ Resume (PDF)</a>`,
+      j.hasLetter && `<a href="${esc(url('cover-letter', 'pdf'))}" target="_blank" rel="noopener">⤓ Cover letter (PDF)</a>`].filter(Boolean);
+    return `<li class="m">Tailored files: ${links.join(' · ')}</li>`;
   }
 
   // ✨ the questions Job Collector answered (saved answers, also reworded; the resume; the AI service)
@@ -119,6 +141,26 @@
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     return new File([bytes], name, { type });
   };
+  /**
+   * Waits until the page stops changing (no DOM changes for `quietMs`, at most `maxMs`). Pages built with React that
+   * render themselves again after loading ("hydration": Greenhouse's job-boards forms) throw away anything filled or
+   * attached before, and the panel with it.
+   */
+  async function settled(maxMs = 10000, quietMs = 1200) {
+    if (document.readyState !== 'complete') await new Promise((r) => { addEventListener('load', r, { once: true }); setTimeout(r, maxMs); });
+    await new Promise((resolve) => {
+      let quiet;
+      const done = () => { obs.disconnect(); clearTimeout(quiet); clearTimeout(cap); resolve(); };
+      const obs = new MutationObserver((list) => {
+        if (list.every((m) => host && (host === m.target || host.contains(m.target)))) return; // our own panel
+        clearTimeout(quiet);
+        quiet = setTimeout(done, quietMs);
+      });
+      obs.observe(document.documentElement, { childList: true, subtree: true });
+      quiet = setTimeout(done, quietMs);
+      const cap = setTimeout(done, maxMs);
+    });
+  }
   const waitForForm = async (ms) => {
     for (let t = 0; t < ms; t += 500) {
       if (document.querySelector(FORM_READY)) return true;
@@ -147,6 +189,7 @@
       if (auto) stopFor(auto, 'No application form on this page (the job may be closed).');
       return;
     }
+    await settled(); // let the page finish rendering itself first: what's filled before is lost
     try {
       const look = await send({ type: 'lookup', url: location.href, match: auto?.matchId });
       if (!look.ok) {
@@ -161,16 +204,31 @@
         if (pdf.ok) files.resume = b64File(pdf.data.b64, look.data.match.resumeFile, 'application/pdf');
       }
       if (look.data.fields.coverLetter) {
-        files.coverLetter = new File([look.data.fields.coverLetter], look.data.match.coverLetterFile || look.data.match.resumeFile.replace(/-?Resume/, '-Cover-Letter').replace(/\.pdf$/, '.txt'), { type: 'text/plain' });
+        // the letter as a PDF with the resume's header (as a .txt if that can't be had: older server)
+        const pdf = await send({ type: 'letter', id: look.data.match.id });
+        const name = look.data.match.coverLetterFile || look.data.match.resumeFile.replace(/-?Resume/, '-Cover-Letter');
+        files.coverLetter = pdf.ok
+          ? b64File(pdf.data.b64, name.replace(/\.\w+$/, '.pdf'), 'application/pdf')
+          : new File([look.data.fields.coverLetter], name.replace(/\.\w+$/, '.txt'), { type: 'text/plain' });
       }
       state.files = files;
       state.smart = [];
       state.asked = new Set();
+      // something filled now that must still be on the page afterwards (else the page rendered itself again)
+      const marker = document.querySelector('input[type="file"], input[type="email"], form');
       state.report = JCFill.fillPage(document, look.data, files);
       showReport();
       watchButtons();
+      await JCFill.fillCombos(document, look.data, state.report); // dropdowns: one menu at a time
+      showReport();
       await smartFill();
       await checkUploads();
+      // the page replaced its form meanwhile (late rendering): fill it again, at most twice
+      await sleep(1500);
+      if (marker && !marker.isConnected && (state.redone = (state.redone || 0) + 1) <= 2) {
+        await settled();
+        return fill(manual);
+      }
       if (auto) await autoSubmit(auto, files);
     } catch (e) {
       panel(`<p class="bad">${esc(e.message)}</p>`);
@@ -181,13 +239,15 @@
   /** ✨ Questions the rules didn't fill: Job Collector answers them (saved answers, resume, the AI service). */
   async function smartFill() {
     if (!state.cfg.smart || !state.data) return;
-    const questions = JCFill.openQuestions(document, state.asked);
+    const open = JCFill.openQuestions(document, state.asked);
+    if (!open.length) return;
+    for (const q of open) state.asked.add(q.label);
+    const questions = await JCFill.loadComboOptions(open); // dropdowns: their options
     if (!questions.length) return;
-    for (const q of questions) state.asked.add(q.label);
     showReport(`<div class="m">✨ Answering ${questions.length} question${questions.length === 1 ? '' : 's'} from your profile and resume…</div>`);
     const r = await send({ type: 'answer', id: state.data.match.id, questions });
     if (!r.ok) { state.smartWhy = r.error; showReport(); return; }
-    state.smart.push(...JCFill.applyAnswers(document, questions, r.data.answers));
+    state.smart.push(...(await JCFill.applyAnswers(document, questions, r.data.answers)));
     state.smartWhy = r.data.why ? `Some questions are left for you: ${r.data.why}` : '';
     state.report.todo = JCFill.requiredLeft(document);
     showReport();
@@ -294,6 +354,7 @@
   /** Fills again (questions that show up later, and the saved answers for them); the report adds up. */
   async function refill(files) {
     const more = JCFill.fillPage(document, state.data, { ...files, attached: state.report.files.length > 0 });
+    await JCFill.fillCombos(document, state.data, more);
     state.report = { ...more, filled: [...state.report.filled, ...more.filled], learned: [...state.report.learned, ...more.learned], files: [...state.report.files, ...more.files] };
     showReport();
     await smartFill();
@@ -309,6 +370,8 @@
 
   async function autoSubmit(auto, files) {
     if (state.data.match.id !== auto.matchId || state.data.guess) return stopFor(auto, 'This page doesn\'t match the queued job.');
+    // never a second application: marked applied (by hand, another run or another tab) since the run started
+    if (!['new', 'saved'].includes(state.data.match.status)) return stopFor(auto, `Already marked ${state.data.match.status} in Job Collector: not sent again.`);
     await sleep(2000); // questions that show up after the resume is attached
     await refill(files);
     const why = notReady();

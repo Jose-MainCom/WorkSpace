@@ -45,7 +45,9 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
 - `src/autopilot.js` — scheduler: runs due profiles, queues new matches (deduped); NEVER submits applications
 - `src/resume-text.js` — PDF (objects, ObjStm, Flate/ASCII85, ToUnicode CMaps) / DOCX (mini zip) / txt → text; all inflates capped
 - `src/skills.js` + `src/skills-data.js` — skills catalog, `readResume`, `jobFit` (title 3 / tags 2 / description 1;
-  "strict" aliases like Go/Express/REST only count when written that way, never from descriptions). Search params
+  "strict" aliases like Go/Express/REST only count when written that way, never from descriptions; description skills
+  in "nice to have"/"a plus"/"preferred" lines (or under such a heading) and the other choices on an "X, Y or Z" line
+  when the candidate has one are left out (`optionalSkills`); board category tags like "C++-Engineer" are ignored). Search params
   `known`/`years`/`minFit`/`fit` → `filterJobs` sorts by fit band (10 %) then platform. Profiles have `knownSkills`, `minFit`
 - `src/google.js` — Sign in with Google (OIDC code flow + PKCE + state/nonce in a signed cookie `jc_google`; ID-token claims
   checked, signature not needed: it comes from the token endpoint over TLS). Modes login/link/gmail; one callback URI.
@@ -53,7 +55,19 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
 - `src/gmail.js` — job-alert import: Gmail search for alert senders, message used only if the FIRST Authentication-Results
   (mx.google.com) has dmarc=pass for that domain; `jobsFromAlert` parses title link + "Company · Place" lines; links
   must be on the site's own domain. Refresh token sealed (auth.js `seal`, AES-GCM from the session secret). Queues via
-  autopilot `queueJobs`. Email layouts were written from typical alerts, NOT checked against real ones yet
+  autopilot `queueJobs`. Email layouts were written from typical alerts, NOT checked against real ones yet.
+  Alerts only when `gmail.profileId` is set ('' = replies only). Reply tracking (2026-12-18 user request; `gmail.trackReplies`,
+  default on): `src/gmail-replies.js` (pure) `REPLY_QUERY` (subject words OR ATS sender domains, not sent/drafts/chats;
+  own `replySeen`, `lastReplySyncAt`, first run GMAIL_REPLY_DAYS 30), `classifyReply` (offer > rejected > assessment >
+  interview > received > viewed > other; quoted text cut), `replySender` (DMARC like alertSite -> `verified`),
+  `findJobForReply` (company in From name/subject 3, in the text 3 from ATS senders else 2, own domain 3, title +2;
+  ≥3; same-company tie without a title -> unmatched), `replyPatch` (`match.replies` ≤20 {id, at, kind, from, subject,
+  snippet, verified} (never the body), `lastReply`, status only if verified/trusted and newest, `nextStatus` never
+  backwards / past an offer, `statusBy` {replyId, from} for `unlinkPatch`), `replyStats`. Unmatched recognized replies
+  -> `user.gmail.unmatched` (≤50). Routes `GET /api/gmail/replies`, link/dismiss, unlink. Track page: KPI row, 📩
+  Replies panel, card chips; Overview "x% got an answer". A manual status change clears `statusBy`.
+  `GOOGLE_SIGNIN=off` (google.js `googleSignin`): no Google login/link, Gmail connect still works. Reply emails NOT
+  checked against real ones yet
 - `src/user-keys.js` — customers' own keys for every job-search service (`USER_KEY_SERVICES`: serper, serpapi, jsearch,
   adzuna, brave, ziprecruiter + one per AI service in group "tailor", listed on the Tailor page; Settings → Gmail & account list, `GET|PUT /api/me/keys`, `POST /api/me/keys/test`):
   sealed on the user (`apiKeys`), never returned (last 4 only). `withUserKeys(opts, user)` puts them (+ a usage
@@ -102,18 +116,40 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   `descLookup` (not repeated for 7 days). Prepare looks first when the description is short (`descWhy` -> check).
   LinkedIn/Indeed/ZipRecruiter/… pages are NEVER read (ToS, browser add-ons included): else the user pastes.
   Missing skills (`missingSkillsOf` = tailored ∪ job missingSkills): ≥ `SKILL_GAP` (4) -> apply-check blocker
-  'skillgap'; 1–3 and `settings.addMissingSkills` (default on) -> `addSkills` puts up to `MAX_ADDED_SKILLS` (3) in
+  'skillgap' (only catalog technologies count; an AI's domain words only when job.fit < 50; `missingSkillsOf(match,
+  profile)` drops skills the profile shows NOW and reads `tailored.missingSkills` only from AI tailoring); 1–3 and `settings.addMissingSkills` (default on) -> `addSkills` puts up to `MAX_ADDED_SKILLS` (3) in
   the tailored resume's skills (`resume.added`, a changes line, check warning "Added to your tailored resume").
     Auto bid = profile `auto.tailor` off|letter|all + `auto.tailorMax`: `queueJobs` marks the best new matches
   `tailorPending` (+ keeps `description`), `tick()` runs `tailorPendingMatches({deadline})`. Never submits anything
 - `src/apply-check.js` — ⚡ Auto apply (Review & apply): `applyCheck(profile, match)` -> `match.check` {level ready|review|
-  blocked, blockers, warnings (skills, years, worktype, location, salary, clearance, citizenship, sponsorship, degree,
-  certification, travel, language, shift, drug), study, how (where/how to apply per site)}. `POST /api/matches/:id/prepare`
+  blocked, blockers, warnings (`SOFT_WARNINGS` skills/shortdesc still = ready; years, worktype, location, salary, clearance, citizenship, sponsorship, degree,
+  certification, travel, language, shift, drug), study, how (where/how to apply per site)}. Saving a profile (PUT) re-fits its new/saved jobs (`refitJob`, resume
+  skills count) and redoes their checks. `POST /api/matches/:id/prepare`
   = description + tailor (letter, resume) if needed + check; the page loops over the listed jobs with a progress bar
   (waits on 429). UI (dashboard.js `aaGo`): stepper 1 Prepare (count chips, live tiles) · 2 Review (`preparedJobs()` =
   listed jobs with `check`, so it survives reloads; tiles filter; `aaRow` fit ring + skill chips + KIND_LABEL tags) ·
   3 Apply (split bar, 🤖 card with extension status via ping, ▶ card; run view `ext.view`). ↻ Refresh re-checks
   'blocked' jobs and failed ones.
+  Check first → Confirm (2026-12-18 user request): a confirmed reason (warning kind) no longer holds a job in "check
+  first": `match.confirmed` {kind: when}, apply-check.js `withConfirmed` (warnings marked `confirmed`, level again;
+  applyCheck applies it, so re-checks keep it; blockers can't be confirmed). `PATCH /api/matches/:id {confirm,
+  unconfirm}`, `POST /api/profiles/:id/confirm {items:[{id, kinds}]}` (many jobs, one request). UI (Check first view):
+  "Why they're in Check first" reason groups with "Confirm for all N…", per-row "✓ Confirm…", checkboxes + Select /
+  Deselect all + "Confirm selected"; dialog `#aaConfirm` (box per reason + "same reason in other jobs" boxes);
+  `public/apply-plan.js` (pure `JCPlan`: toConfirm, selectable, reasonGroups, confirmPlan; test/apply-plan.test.js).
+  Confirmed reasons show green with × undo; `applyChecks` updates only those rows/pills/tiles; 🤖 eligible counts
+  confirmed warnings as fine.
+  Skip (2026-12-18 user request): jobs with an alert (Check first AND Needs you) can be skipped: per-row "Skip", ticked
+  ones ("Skip selected", checkboxes in both views), or every job with the same alert ("Skip all N" in the reasons
+  panel, which Needs you now shows too, red). JCPlan `skippable`/`alerts`/`alertGroups(jobs, level)`; `POST
+  /api/profiles/:id/skip {ids, undo?}` (this profile's new/saved, never applied -> 'skipped' + `skippedFrom`; undo
+  restores it). dashboard `skipJobs` + flash "Undo" button (`flash(text, err, ms, {label, run})`). Extension: startRun dedupes ids; content.js auto mode refuses a job not new/saved.
+  Company forms (2026-12-18): Himalayas' API links only to himalayas.app pages (76 of 79 "you apply" jobs locally), so
+  tailor.js `findCompanyForm` (prepare runs it when `autoFormOf(job)` is ''; `POST /api/matches/:id/form`; step 3
+  "🔎 find their company forms") looks the job up on the company's Greenhouse/Lever/Ashby/Workable board
+  (`companyBoardPosting(job, {description:false})`, public APIs, guessCompany) -> `job.companyUrl` = `formUrl`
+  (find-description.js `boardFormUrl`: Greenhouse on a company domain -> job-boards.greenhouse.io/<token>/jobs/<id>);
+  miss -> `formLookup` {at, found} kept 7 days. Trial on the local queue: 9 of 79 found (the rest use other ATSs).
   The server never submits; the extension may (🤖 below). Manual path:
   "▶ Apply one by one" (dashboard.js `am`, overlay #applyMode): guided screen per job: open (new -> saved), resume
   downloads, editable letter (saved on move), packet answers with Copy, paste-a-description -> prepare
@@ -153,6 +189,47 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   above hidden inputs), `dropZones` (upload boxes without an input -> `dropFile` DragEvent), `checkUploads` drops on the
   box when the input didn't take it, `attached()` = input holds it or the page shows its name; `asksResume` for the
   auto-submit resume check
+- `src/form-preflight.js` — before applying (2026-12-18 user request: "fill the gaps, remember them"): ⚡ Prepare reads a
+  Greenhouse form's questions from the PUBLIC API (`greenhouseApiUrl`: boards-api.greenhouse.io/v1/boards/<token>/jobs/<id>
+  ?questions=true; `match.formQuestions` {url, at, list} kept 7 days), `coverage` per question (fill = fill.js `keyFor`
+  imported from extension/fill.js + autofillData values / files; saved; consent; personal; file; '' open), open ones ->
+  `answerQuestions` (-> `match.formAnswers`, which autofillData now also sends in `learned`, before the person's own).
+  Required leftovers = `match.formGaps` [{label, kind, options, why open|consent|personal|file}] -> apply-check warning
+  'questions' (not soft). Review row "✍ Answer N" (dialog #aaAnswer) -> `POST /api/matches/:id/answers` (`answerGaps`:
+  only the job's open gaps -> profile `learnedAnswers` + formAnswers) and every other new/saved job of the profile with
+  gaps is pre-flighted again. Lever/Ashby/Workable: no public question API (the extension finds them on the page).
+  extension/fill.js additions (checked on the LIVE Pure Storage form, headless, never submitted: every required field
+  filled): rules formerEmployee / usPerson / exportAffected / heardFrom / country, wider currentCompany / currentTitle
+  ("current (or most recent) employer"), `keyOf` = own label first (Country inside a "Phone" group), `standIn` (aria-
+  hidden required proxies never filled/counted), react-select `pickCombo` (pointer+mouse events on the control, type,
+  options = [role=option] in the aria-controls listbox, click; `comboValue` = single-value), `fillCombos` (async, after
+  fillPage), `cityOption` (Location (City): same city + state), `loadComboOptions` for ✨ answers (>60 options skipped),
+  `applyAnswers` async, combos learned (content.js marks the input touched on a trusted option click). Profile standard
+  answers `heardFrom`, `acknowledgePolicies` ("Yes" = tick required privacy-notice boxes: fill.js POLICY / NOT_POLICY).
+  apply-lookup `usPerson(workAuthorization)`.
+  Applied sync: background `markedApplied` writes `appliedEvent` to chrome.storage.local (also on a run's applied job);
+  bridge.js listens -> page {jc:'from-ext', event:'applied', id} -> dashboard `appliedElsewhere` (dropRow, counts);
+  the Auto apply panel also reloads its pool on `visibilitychange` (≥10 s apart). Extension 1.2.1
+  Cover letter files (2026-12-18, "can't attach the tailored letter"): `GET /api/matches/:id/cover-letter.pdf|docx|txt`
+  (resume-doc.js `letterPdf`/`letterDocx`/`letterPlainText`, the resume's header; any job with `packet.coverLetter`,
+  the profile's template too), named by profiles.js `coverLetterFileName(profile, match, kind)` (the uploaded resume's
+  name with Resume -> Cover Letter). Extension attaches it as PDF (background 'letter'; .txt fallback), panel
+  `fileLinks` (config returns `server`). Dashboard `letterUrl`/`download`: ⤓ buttons on queue cards, Review rows,
+  ▶ one by one and the Tailor box (both save edits first). Greenhouse's live form took both files (headless check)
+  Greenhouse attach fix (2026-12-18, user: "attach still not working"): job-boards pages are Remix/React and re-render
+  the whole document after load (hydration error #418), wiping fills, files and the panel -> content.js `settled()`
+  (no DOM changes for 1.2 s, max 10 s) before filling; marker element check 1.5 s after, refill ≤2×; panel recreated
+  when its host is gone. Verified with the REAL extension (CDP `Extensions.loadUnpacked` + `--enable-unsafe-extension-
+  debugging`; `--load-extension` is ignored by Chrome 156) on the live Pure Storage form against a demo server: both
+  files attached, 18 fields. Education from the resume: apply-lookup `degreeLevel`, `disciplineOf`, fields school /
+  degree / degreeName / discipline / eduStartYear / gradYear (tailored resume doc, else parseEducation of resumeText;
+  currentCompany/Title also fall back to parseExperience); fill.js rules school/degree/discipline/gradYear/eduStartYear
+  (before `notice`), `wantsFor`, `schoolOption` (word overlap ≥ 0.6), bestOption also picks an option named inside the
+  wanted text. Extension 1.2.2
+  Live dashboard (2026-12-18, "applied in auto apply but not in Track / Review"): the server WAS updated (data showed
+  applied + appliedAt); the open views were stale. dashboard.js `refreshView` (Track `showBoard`, Overview, queue when
+  Auto apply is closed) after an extension 'applied' event (`soonRefresh`, 1.5 s) and on `visibilitychange` (≥10 s);
+  skipped while `busy()` (typing, letter/Tailor box, dialog, drag, run, Prepare). Static files `Cache-Control: no-cache`.
 - `src/users-cli.js` — `npm run users -- list|approve|reject|suspend|make-admin|reset-password`
 - `public/` — vanilla JS UI as a workflow: `nav.js` builds the sidebar shell (Overview · 1 Profiles & resume · 2 Find jobs ·
   3 Review & apply · 4 Track · Settings). `app.html`+`dashboard.js` hash views `#overview` (default) `#profiles` `#edit/<id>`

@@ -1,7 +1,7 @@
 // "Before you apply" check (⚡ Auto apply): restrictions and gaps read from a job description.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyCheck } from '../src/apply-check.js';
+import { applyCheck, withConfirmed } from '../src/apply-check.js';
 
 const profile = {
   resumeText: 'Alice Example\nBackend engineer', yearsExperience: 4, location: 'Austin, TX',
@@ -51,4 +51,17 @@ test('no false alarms from everyday words', () => {
   const c = applyCheck(profile, match({ workType: 'hybrid', location: 'Austin, TX' },
     long('Use MS Office required daily. We sponsor hackathons. Our 360 degree reviews. Travel is optional. We support remote work.')));
   assert.deepEqual(kinds(c), []);
+});
+
+test('confirmed reasons: listed as confirmed, no longer "check first"; blockers stay', () => {
+  const m = match({ workType: 'remote' }, long('We are unable to provide visa sponsorship. Travel up to 25%.'));
+  assert.equal(applyCheck(profile, m).level, 'review');
+  let c = applyCheck(profile, { ...m, confirmed: { sponsorship: '2026-12-18T00:00:00Z' } });
+  assert.equal(c.level, 'review', 'travel left');
+  c = applyCheck(profile, { ...m, confirmed: { sponsorship: 'x', travel: 'x' } });
+  assert.equal(c.level, 'ready');
+  assert.deepEqual(c.warnings.map((w) => [w.kind, w.confirmed]), [['sponsorship', true], ['travel', true]]);
+  assert.equal(withConfirmed(c, {}).level, 'review', 'taken back');
+  const blocked = { level: 'blocked', blockers: [{ kind: 'description', text: 'x' }], warnings: [{ kind: 'travel', text: 't' }] };
+  assert.equal(withConfirmed(blocked, { travel: 'x', description: 'x' }).level, 'blocked');
 });

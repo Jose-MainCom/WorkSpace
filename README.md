@@ -43,9 +43,9 @@ Scanned (image-only) PDFs have no text; paste the text instead. Old `.doc` files
 
 CLI: `npm run cli -- --resume my-cv.pdf --work remote`.
 
-## Google sign-in and Gmail job alerts
+## Google sign-in, Gmail job alerts and reply tracking
 
-Two optional Google features, both set up with one OAuth client:
+Optional Google features, all set up with one OAuth client:
 
 - **Sign in with Google** on the login page. A new person who signs in with Google gets an account
   request that waits for your approval, like **Request access**. An existing account whose address is
@@ -55,12 +55,29 @@ Two optional Google features, both set up with one OAuth client:
   and puts those jobs (with clean links, company, place, pay, fit %) into the profile they choose,
   every `GMAIL_SYNC_HOURS` hours or with **Import now**. These are the jobs those sites picked for the
   person's own accounts there; applying still happens on the site, where they're signed in.
+- **Reply tracking** (same Gmail connection, on by default, a checkbox on the Gmail card): replies to
+  applications move the job on the **Track** board by themselves:
+  "thank you for applying" / "application viewed" → **Applied**, an interview invitation or a coding
+  assessment → **Interview**, an offer → **Offer**, a rejection → **Rejected**. Statuses only move
+  forward (a late "application received" never undoes an interview; nothing undoes an offer).
+  The job is found by the company's name in the sender or subject (or in the text, when a hiring
+  system like Greenhouse or Workday sent it), or by the company's own email domain; the job title
+  settles which of two jobs at one company. Replies no job was found for are listed on Track under
+  **Not matched to a job**: pick the job, or dismiss. **Not this job** takes a reply off a job and puts
+  the status back. Track also shows the response rate, interviews and offers.
+  Want only reply tracking? Set the alert profile to **Don't import alert jobs**.
+
+To turn off **Sign in with Google** but keep the Gmail connection, set `GOOGLE_SIGNIN=off`.
 
 What the Gmail import reads, and what it keeps:
 
 - It searches only for emails from those sites, and uses a message only if Gmail confirms it really
   came from that site (DMARC pass). Fake "job alerts" are a common phishing trick.
-- It keeps only the jobs found and the IDs of messages already read; never the emails.
+- Reply tracking searches only for emails from hiring systems or with application words in the subject
+  ("application", "interview", "offer", "assessment", "next steps"…), never sent mail. A reply moves a
+  status only when Gmail confirms the sender's domain (DMARC pass); others are listed, marked unverified.
+- It keeps only the jobs found, the IDs of messages already read and, for a reply, its sender, subject,
+  date, kind and Gmail's one-line preview; never the emails themselves.
 - Google's permission is "read" (`gmail.readonly`): the service never sends, deletes or changes mail.
 - The Google refresh token is stored encrypted. **Disconnect** revokes it at Google.
 
@@ -84,6 +101,7 @@ logins, and it would mean keeping people's passwords.
    (e.g. `http://localhost:3000`), and restart with `npm start`.
 6. On LinkedIn / Indeed / ZipRecruiter, signed in with that Gmail, turn on **job alerts by email**.
    Then in the app go to **Account → Connect Gmail**, pick the profile, and click **Import now**.
+   Reply tracking needs nothing more: it uses the same connection.
 
 What "Testing" means:
 - **Google's warning:** people see "Google hasn't verified this app". Click **Continue**: it's your own app.
@@ -256,7 +274,10 @@ In the page: add your stack (type + Enter, or click a suggestion), pick work typ
 | `GET /api/admin/users`, `PATCH /api/admin/users/<id>` | Approve / reject / suspend (admin) |
 | `POST /api/resume/parse` `{"filename":"cv.pdf","data":"<base64>"}` or `{"text":"..."}` | Skills, years, level, contact details and text of a resume (not stored) |
 | `GET /api/auth/google/start?mode=login\|link\|gmail` | Sign in with Google / connect Google sign-in / connect Gmail (browser redirects) |
-| `GET /api/gmail`, `PUT /api/gmail {"profileId"}`, `POST /api/gmail/sync`, `DELETE /api/gmail` | Gmail job-alert import: status, target profile, import now, disconnect |
+| `GET /api/gmail`, `PUT /api/gmail {"profileId", "trackReplies"}`, `POST /api/gmail/sync`, `DELETE /api/gmail` | Gmail job-alert import + reply tracking: status, target profile (`""` = none), replies on/off, import now, disconnect |
+| `GET /api/gmail/replies[?profileId=]` | Replies to applications (newest first, each with its job), unmatched replies, numbers (applied, response rate, interviews, offers) |
+| `POST /api/gmail/replies/:id/link {"matchId"}`, `DELETE /api/gmail/replies/:id` | An unmatched reply is about this job (moves its status) / forget it |
+| `POST /api/matches/:id/replies/:replyId/unlink` | A reply was put on the wrong job: back to unmatched, status put back |
 
 Every endpoint except health, regions and login/register needs an approved account: the browser
 session, or `Authorization: Bearer <API token>`. Changing the site list is admin-only.

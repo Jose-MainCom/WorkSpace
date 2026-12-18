@@ -5,7 +5,10 @@
 // It fills the form and attaches the tailored resume; the person checks it and clicks Submit. Nothing here submits,
 // and the extension doesn't run on LinkedIn, Indeed or ZipRecruiter (their terms forbid automation).
 
-import { normalizeUrl } from './normalize.js';
+import { normalizeUrl, platformOf, countriesIn } from './normalize.js';
+import { REGIONS } from './options.js';
+import { sections } from './skills.js';
+import { parseExperience, parseEducation } from './resume-parse.js';
 import { getDb } from './store.js';
 import { profilesFor, resumeFileName, coverLetterFileName } from './profiles.js';
 import { UserError } from './options.js';
@@ -114,17 +117,70 @@ export function yesNo(v) {
   return '';
 }
 
+// "How did you hear about this job?": the site it was found on (a company board = their careers site)
+const HEARD = {
+  linkedin: 'LinkedIn', indeed: 'Indeed', ziprecruiter: 'ZipRecruiter', glassdoor: 'Glassdoor', jobright: 'Jobright', lensa: 'Lensa',
+  dice: 'Dice', builtin: 'Built In', wellfound: 'Wellfound', himalayas: 'Himalayas', remoteok: 'RemoteOK', remotive: 'Remotive',
+  jobicy: 'Jobicy', arbeitnow: 'Arbeitnow', adzuna: 'Adzuna', themuse: 'The Muse',
+};
+const reEsc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Whether the resume names the company (then "Have you worked for us before?" is left for the person). */
+function workedAt(profile, company) {
+  const c = String(company || '').toLowerCase().replace(/[,.]?\s+(inc|llc|ltd|corp|corporation|co|gmbh|plc)\.?$/, '').trim();
+  return c.length >= 2 && new RegExp(`(^|[^\\p{L}\\p{N}])${reEsc(c)}($|[^\\p{L}\\p{N}])`, 'u').test(String(profile.resumeText || '').toLowerCase());
+}
+/** "yes" = a U.S. person for export rules (citizen, permanent resident, asylee / refugee), "no" = a visa, '' = unknown. */
+export function usPerson(workAuthorization) {
+  const s = String(workAuthorization || '');
+  if (/not an? (u\.?s\.? )?citizen|non-?citizen/i.test(s)) return /green card|permanent resident/i.test(s) ? 'yes' : '';
+  if (/citizen|green card|permanent resident|asylee|refugee/i.test(s)) return 'yes';
+  if (/h-?1b|\bf-?1\b|\bopt\b|\bvisa\b|\btn\b|\bl-?1\b|\bead\b|\bo-?1\b/i.test(s)) return 'no';
+  return '';
+}
+
+// Education for the form (School / Degree / Discipline): degree levels as application forms list them
+const LEVELS = [
+  [/\b(ph\.?\s?d|doctor of philosophy|doctorate)\b/i, "Doctor of Philosophy (Ph.D.)"],
+  [/\b(m\.?b\.?a|master of business administration)\b/i, 'Master of Business Administration (M.B.A.)'],
+  [/\b(master'?s?|m\.?\s?s\.?c?|m\.?\s?a\.?|m\.?\s?eng|meng)\b/i, "Master's Degree"],
+  [/\b(bachelor'?s?|b\.?\s?s\.?c?|b\.?\s?a\.?|b\.?\s?eng|beng|b\.?\s?tech)\b/i, "Bachelor's Degree"],
+  [/\b(associate'?s?|a\.?\s?a\.?s?)\b/i, "Associate's Degree"],
+  [/\b(high school|ged|diploma)\b/i, 'High School'],
+];
+export const degreeLevel = (d) => LEVELS.find(([re]) => re.test(String(d || '')))?.[1] || '';
+/** "B.S. in Computer Science" / "Bachelor of Science, Computer Science" / "BS Computer Science" -> "Computer Science". */
+export function disciplineOf(d) {
+  const s = String(d || '').replace(/\s+/g, ' ').trim();
+  let m = s.match(/\b(?:in|major(?:ing)? in)\s+(.+)$/i) || s.match(/,\s*([^,]+)$/);
+  if (!m) m = s.match(/^(?:(?:bachelor|master|associate)'?s?(?: of (?:science|arts|engineering|technology))?|b\.?\s?s\.?c?|b\.?\s?a|m\.?\s?s\.?c?|m\.?\s?a|b\.?\s?eng|m\.?\s?eng|b\.?\s?tech|ph\.?\s?d)\.?\s+(.+)$/i);
+  const out = m ? m[1].replace(/\s*\(.*?\)\s*$/, '').replace(/[.;]+$/, '').trim() : '';
+  return out && !/^(of\b|(science|arts|engineering)$)/i.test(out) ? out.slice(0, 80) : '';
+}
+
 /** What the extension fills in, from the profile and the job's tailored packet. */
 export function autofillData(profile, match, guess = false) {
   const name = String(profile.fullName || '').trim().split(/\s+/);
-  const job = match.resume?.doc?.experience?.[0] || {};
+  // the latest job and degree: from the tailored resume, else from the profile's resume text
+  const sec = match.resume?.doc ? null : sections(String(profile.resumeText || ''));
+  const job = match.resume?.doc?.experience?.[0] || (sec && parseExperience(sec.experience || '')[0]) || {};
+  const edu = match.resume?.doc?.education?.[0] || (sections(String(profile.resumeText || '')).education && parseEducation(sections(String(profile.resumeText || '')).education)[0]) || {};
+  const years = String(edu.dates || '').match(/\b(19|20)\d{2}\b/g) || [];
   const a = profile.answers || {};
+  const us = usPerson(a.workAuthorization);
+  const cc = countriesIn(profile.location)[0] || (profile.country && profile.country !== 'any' ? profile.country : '');
+  const platform = match.job.platform || platformOf(match.job.url || '');
+  // the answers worked out for this job's form before (src/form-preflight.js, the extension's ✨ answers); the
+  // person's own saved answers come after them, so they win
+  const prepared = Object.entries(match.formAnswers || {})
+    .filter(([, v]) => v && v.source !== 'none' && String(v.value || '').trim())
+    .map(([q, v]) => ({ q, label: q, kind: 'text', value: String(v.value), company: match.job.company || '' }));
   return {
     guess,
     match: {
       id: match.id, title: match.job.title, company: match.job.company || '', url: match.job.url, status: match.status,
       check: match.check || null, hasResume: Boolean(match.resume?.doc), tailored: Boolean(match.tailored),
-      resumeFile: resumeFileName(profile, match, 'pdf'), coverLetterFile: coverLetterFileName(profile, match),
+      resumeFile: resumeFileName(profile, match, 'pdf'), coverLetterFile: coverLetterFileName(profile, match, 'pdf'),
+      hasLetter: Boolean(String(match.packet?.coverLetter || '').trim()),
     },
     fields: {
       fullName: profile.fullName || '',
@@ -145,10 +201,22 @@ export function autofillData(profile, match, guess = false) {
       workAuthorization: yesNo(a.workAuthorization),
       sponsorship: yesNo(a.needsSponsorship),
       relocate: yesNo(a.willingToRelocate),
+      formerEmployee: match.job.company && !workedAt(profile, match.job.company) ? 'no' : '',
+      usPerson: us,
+      exportAffected: us === 'yes' ? 'no' : '', // the deemed export rule is about foreign nationals
+      heardFrom: String(a.heardFrom || '').trim() || HEARD[platform] || 'Company website',
+      country: REGIONS[cc] && cc !== 'any' ? REGIONS[cc] : '',
+      acknowledgePolicies: yesNo(a.acknowledgePolicies),
+      school: String(edu.school || '').slice(0, 120),
+      degree: degreeLevel(edu.degree), // "Bachelor's Degree", as forms list it
+      degreeName: String(edu.degree || '').slice(0, 120), // as the resume writes it
+      discipline: disciplineOf(edu.degree),
+      eduStartYear: years.length > 1 ? years[0] : '',
+      gradYear: /present|current|now/i.test(edu.dates || '') ? '' : years.at(-1) || '',
       coverLetter: match.packet?.coverLetter || '',
       whyThisJob: match.tailored?.whyThisJob || '',
     },
     // what the person typed into forms before (the extension fills the same questions with them)
-    learned: (profile.learnedAnswers || []).map(({ q, label, kind, value, company }) => ({ q, label, kind, value, company })),
+    learned: [...prepared, ...(profile.learnedAnswers || []).map(({ q, label, kind, value, company }) => ({ q, label, kind, value, company }))],
   };
 }

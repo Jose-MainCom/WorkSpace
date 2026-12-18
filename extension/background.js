@@ -112,6 +112,7 @@ async function view(run) {
   return {
     active: run.active, total: run.jobs.length, done: run.results.length, skipped: run.skipped, limitHit: Boolean(run.limitHit),
     current: cur ? { id: cur.id, title: cur.title, company: cur.company } : null,
+    ids: run.jobs.map((j) => j.id), // the page never sends these again while the run is on
     waiting: run.waiting && run.waiting.id === run.current ? { reason: run.waiting.reason, since: run.waiting.since } : null,
     results: run.results, today: await appliedToday(), limit: c.dailyLimit,
   };
@@ -127,7 +128,8 @@ async function startRun(jobs) {
   if ((await getRun())?.active) throw new Error('Already applying: wait for it to finish, or stop it first.');
   const left = Math.max(0, Number(c.dailyLimit) - (await appliedToday()));
   if (!left) throw new Error(`Today's limit is reached (${c.dailyLimit} applications). You can change it in the extension's Options.`);
-  const all = (Array.isArray(jobs) ? jobs : []).filter((j) => j && typeof j.id === 'string' && typeof j.url === 'string').slice(0, 200);
+  const ids = new Set();
+  const all = (Array.isArray(jobs) ? jobs : []).filter((j) => j && typeof j.id === 'string' && typeof j.url === 'string' && !ids.has(j.id) && ids.add(j.id)).slice(0, 200); // each job once
   const list = all.map((j) => ({ id: j.id, title: String(j.title || '').slice(0, 150), company: String(j.company || '').slice(0, 120), url: JCFill.applyFormUrl(j.url) }))
     .filter((j) => j.url).slice(0, left);
   if (!list.length) throw new Error('None of these jobs has a company application form the extension can submit (Greenhouse, Lever, Ashby, Workable).');
@@ -216,6 +218,23 @@ async function next() {
   await broadcast(run);
 }
 
+/**
+ * The person marked a job applied in a form's panel (or the site confirmed it): the Job Collector page hears of it
+ * through bridge.js, which watches `appliedEvent` in storage (the service worker may have restarted since the page
+ * connected, so its ports are gone). A run's "needs you" result for the job becomes "applied".
+ */
+async function markedApplied(id) {
+  await chrome.storage.local.set({ appliedEvent: { id, at: Date.now() } });
+  const run = await getRun();
+  const res = run?.results.find((r) => r.id === id);
+  if (res && res.status !== 'applied') {
+    res.status = 'applied';
+    res.reason = 'You marked it applied.';
+    await setRun(run);
+    await broadcast(run);
+  }
+}
+
 /** A job's outcome (content.js, the watchdog or a closed tab): applied | needs | error. Each job counts once. */
 async function finishJob(id, status, reason = '', tabId = null) {
   const run = await getRun();
@@ -225,6 +244,7 @@ async function finishJob(id, status, reason = '', tabId = null) {
   if (status === 'applied') {
     await countApplied();
     await call(`/api/matches/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status: 'applied' } }).catch(() => {});
+    await chrome.storage.local.set({ appliedEvent: { id, at: Date.now() } });
     if (tabId != null) chrome.tabs.remove(tabId).catch(() => {});
   }
   const wasCurrent = run.current === id;
@@ -259,15 +279,20 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         const c = await cfg();
         const run = await getRun();
         const auto = run?.active && run.current && sender.tab?.id === run.tabId ? { matchId: run.current, countdown: run.countdown } : null;
-        return { ready: Boolean(c.server && c.token), autoFill: c.autoFill, markApplied: c.markApplied, learn: c.learn, smart: c.smart, auto };
+        return { server: c.server || '', ready: Boolean(c.server && c.token), autoFill: c.autoFill, markApplied: c.markApplied, learn: c.learn, smart: c.smart, auto };
       }
       case 'test': return call('/api/me');
       case 'bridge': await registerBridge(); return { ok: true };
       case 'lookup': return call(`/api/me/autofill?url=${encodeURIComponent(msg.url)}${msg.match ? `&match=${encodeURIComponent(msg.match)}` : ''}`);
       case 'resume': return call(`/api/matches/${encodeURIComponent(msg.id)}/resume.pdf`, { raw: true });
+      case 'letter': return call(`/api/matches/${encodeURIComponent(msg.id)}/cover-letter.pdf`, { raw: true });
       case 'answer': return call('/api/me/autofill/answer', { method: 'POST', body: { matchId: msg.id, questions: msg.questions } });
       case 'learn': return call('/api/me/autofill/learn', { method: 'POST', body: { matchId: msg.id, answers: msg.answers } });
-      case 'applied': return call(`/api/matches/${encodeURIComponent(msg.id)}`, { method: 'PATCH', body: { status: 'applied' } });
+      case 'applied': {
+        const r = await call(`/api/matches/${encodeURIComponent(msg.id)}`, { method: 'PATCH', body: { status: 'applied' } });
+        await markedApplied(msg.id);
+        return r;
+      }
       case 'auto-wait': await waitFor(msg.id, msg.reason, sender.tab?.id); return { ok: true };
       case 'auto-resume': await resumed(msg.id); return { ok: true };
       case 'auto-result': await finishJob(msg.id, ['applied', 'needs', 'error'].includes(msg.status) ? msg.status : 'error', msg.reason, sender.tab?.id); return { ok: true };

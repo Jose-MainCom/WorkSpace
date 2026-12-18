@@ -150,6 +150,11 @@
             <div class="field"><label for="aNotice">Notice period</label><input id="aNotice" maxlength="100" placeholder="e.g. 2 weeks"></div>
             <div class="field"><label for="aSalary">Salary expectation</label><input id="aSalary" maxlength="100" placeholder="e.g. $140k–160k"></div>
           </div>
+          <div class="row">
+            <div class="field"><label for="aHeard">"How did you hear about us?"</label><input id="aHeard" maxlength="100" placeholder="Empty = the site the job was found on"></div>
+            <div class="field"><label for="aPolicies">Required privacy-notice boxes</label><select id="aPolicies"><option value="">I tick them myself</option><option value="Yes">Tick them for me (I've read how companies handle applicant data)</option></select>
+              <p class="meta">Only boxes like "I have read the privacy notice". Never marketing, text messages, talent pools or statements about your application.</p></div>
+          </div>
           <div class="row"><div class="field"><label for="aExtra">Other answers / notes</label><textarea id="aExtra" rows="2" maxlength="3000"></textarea></div></div>
           <div class="learned" id="learnedBox" hidden>
             <div class="learned-head"><h4>Answers remembered by the autofill extension <span class="meta" id="learnedCount"></span></h4>
@@ -278,6 +283,14 @@
       <div class="aa-step" id="aaStep2" hidden>
         <div class="aa-tiles" id="aaTiles" role="group" aria-label="Show jobs"></div>
         <details class="aa-alert" id="aaAlert" hidden><summary></summary><div id="aaAlertBody"></div></details>
+        <div class="aa-reasons" id="aaReasons" hidden></div>
+        <div class="aa-selbar" id="aaSelBar" hidden>
+          <button type="button" class="btn small" id="aaSelAll">Select all</button>
+          <button type="button" class="btn small" id="aaSelNone">Deselect all</button>
+          <span class="meta" id="aaSelN" aria-live="polite">0 selected</span>
+          <button type="button" class="btn" id="aaSelSkip" disabled title="Not for you: skip the jobs you ticked">Skip selected</button>
+          <button type="button" class="primary" id="aaSelGo" disabled>Confirm selected</button>
+        </div>
         <ol class="aa-list" id="aaList"></ol>
         <div class="aa-cta end"><button type="button" class="primary big" id="aaToApply">Next: apply →</button></div>
       </div>
@@ -355,6 +368,31 @@
   </section>
 
   <!-- ============================================================ ▶ apply one by one (guided) -->
+  <!-- ⚡ Auto apply → Check first: confirm the reasons of the chosen jobs (or of every job with the same reason) -->
+  <dialog class="aa-dialog" id="aaConfirm" aria-labelledby="aacTitle">
+    <h3 id="aacTitle">Confirm</h3>
+    <p class="hint">Tick each reason that is fine for you. A job whose reasons are all confirmed moves to
+      <b>Ready to apply</b>; the others stay in Check first. ⛔ items can't be confirmed.</p>
+    <ol class="aac-list" id="aacList"></ol>
+    <div class="aac-same" id="aacSame"></div>
+    <div class="aa-cta end">
+      <button type="button" class="btn" id="aacCancel">Cancel</button>
+      <button type="button" class="primary" id="aacGo" disabled>Confirm</button>
+    </div>
+  </dialog>
+
+  <dialog class="aa-dialog" id="aaAnswer" aria-labelledby="aanHead">
+    <h3 id="aanHead">✍ Questions on the application form</h3>
+    <p class="meta" id="aanTitle"></p>
+    <p class="hint">Required questions nothing could answer yet. Answer them once: they're saved with your answers
+      (Profiles &amp; resume → Standard answers) and filled in on every form that asks the same question.</p>
+    <ol class="aan-list" id="aanList"></ol>
+    <div class="aa-cta end">
+      <button type="button" class="btn" id="aanCancel">Cancel</button>
+      <button type="button" class="primary" id="aanGo">Save answers</button>
+    </div>
+  </dialog>
+
   <div class="apply-mode" id="applyMode" role="dialog" aria-modal="true" aria-labelledby="amTitle" hidden>
     <div class="am-panel" id="amPanel"></div>
   </div>
@@ -368,6 +406,8 @@
       </div>
       <span class="meta">Drag a card to another column, or change its status, to move it along.</span>
     </div>
+    <div class="kpis spaced" id="trackStats"></div>
+    <div class="panel spaced replies" id="replies"></div>
     <div class="board spaced" id="board"></div>
   </section>
 
@@ -478,9 +518,10 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
         <div class="key-list" id="keyList" role="table" aria-label="Job-search API keys"></div>
       </div>
       <div class="panel feature" id="gmailPanel">
-        <h3>Gmail job alerts</h3>
+        <h3>Gmail: job alerts &amp; replies</h3>
         <p class="hint">Bring the job alerts that LinkedIn, Indeed, ZipRecruiter, Glassdoor and Dice email you into a
-          profile's apply queue. These are the jobs those sites picked for your own accounts there.</p>
+          profile's apply queue, and <b>track the replies</b> to your applications: "application received", interview
+          invitations, assessments, offers and rejections move the job on the Track board by themselves.</p>
         <div id="gmailOff" hidden>
           <p class="hint">Not set up on this server yet: the administrator needs to add <code>GOOGLE_CLIENT_ID</code> and
             <code>GOOGLE_CLIENT_SECRET</code> (see the README, "Google sign-in and Gmail job alerts").</p>
@@ -488,16 +529,21 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
         <div id="gmailNew" hidden>
           <ol class="gmail-steps">
             <li>On LinkedIn, Indeed and ZipRecruiter, signed in with your Gmail account, turn on <b>job alerts</b> for the roles you want (sent by email).</li>
-            <li>Click <b>Connect Gmail</b> and allow <i>read</i> access. Only emails from those job sites are read, and only the jobs in them are kept. Nothing is ever sent or changed.</li>
-            <li>Pick the profile that gets the jobs. New alerts are imported every few hours, or click <b>Import now</b>.</li>
+            <li>Click <b>Connect Gmail</b> and allow <i>read</i> access. Only job-alert emails and emails about applications
+              (from hiring systems, or with "application", "interview", "offer"… in the subject) are read. For a reply only the
+              sender, subject, date and Gmail's one-line preview are kept. Nothing is ever sent or changed.</li>
+            <li>Pick the profile that gets the alert jobs. Gmail is checked every few hours, or click <b>Import now</b>.</li>
           </ol>
           <a class="primary" id="gmailConnect" href="/api/auth/google/start?mode=gmail">Connect Gmail</a>
         </div>
         <div id="gmailOn" hidden>
           <div class="meta"><span id="gmailEmail"></span> · <span id="gmailState"></span></div>
           <div class="row tight">
-            <label>Put the jobs in <select id="gmailProfile"></select></label>
+            <label>Put alert jobs in <select id="gmailProfile"></select></label>
           </div>
+          <label class="check"><input type="checkbox" id="gmailReplies"> Track replies to my applications</label>
+          <p class="hint" style="margin-top:2px">Moves jobs on the Track board to Applied, Interview, Offer or Closed. Only emails
+            whose sender Gmail verified change a status.</p>
           <div class="actions">
             <button type="button" class="btn" id="gmailSync">Import now</button>
             <a class="btn" id="gmailReconnect" href="/api/auth/google/start?mode=gmail" hidden>Reconnect Gmail</a>
@@ -566,6 +612,7 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
 </div>
 
 <script src="/nav.js"></script>
+<script src="/apply-plan.js"></script>
 <script src="/dashboard.js"></script>
 </body>
 </html>

@@ -137,7 +137,9 @@ export function jobSkills(job) {
   const w = new Map();
   const put = (counts, weight) => { for (const name of counts.keys()) if ((w.get(name) || 0) < weight) w.set(name, weight); };
   put(scan(stripHtml(job.description || ''), { strict: false }), 1);
-  put(scan((job.tags || []).join(' , ')), 2);
+  // board categories ("C++-Engineer", "Backend-Developer" on Himalayas) aren't skills the job asks for
+  const tags = (job.tags || []).filter((t) => !/^[\w#+./ ]+-(engineers?|developers?|specialists?|architects?|managers?|designers?|analysts?|scientists?|leads?|consultants?|administrators?)$/i.test(String(t)));
+  put(scan(tags.join(' , ')), 2);
   put(scan(job.title || ''), 3);
   for (const n of SECTION_ONLY) if (w.get(n) < 3) w.delete(n); // "C"/"R" only from the title
   return w;
@@ -159,15 +161,47 @@ export function requiredYears(job) {
  * How well a job fits a candidate: { fit (0–100), matchedSkills, missingSkills, notes }.
  * candidate: { skills: Set of catalog names, years: number|null }
  */
+// "Nice to have" / "bonus" / "a plus" lines, or the lines under such a heading: skills there aren't required
+const NICE = /nice[- ]to[- ]haves?|\bbonus\b|\b(is |are |would be )?a (big |huge )?plus\b|\bpreferred\b|\bdesir(ed|able)\b|good[- ]to[- ]have|\bideally\b|\boptional\b|not required|familiarity with|exposure to|extra credit|\bpluses\b/i;
+const HEADING = (line) => line.length <= 60 && (/:\s*$/.test(line) || !/[.,;]/.test(line)) && line.split(' ').length <= 8;
+
+/**
+ * Description-only skills the candidate doesn't need to show: the ones in "nice to have" lines (or under such a
+ * heading), and the alternatives on a line that offers a choice ("React, Angular or Vue") when they have one of them.
+ */
+function optionalSkills(description, candidate) {
+  const out = new Set();
+  let nice = false;
+  // the description's own lines (HTML blocks become lines), then its sentences
+  const text = String(description || '').replace(/<\s*(br|li|p|h\d|div|tr)\b[^>]*>|<\/\s*(p|li|h\d|div|ul|ol|tr)\s*>/gi, '\n')
+    .replace(/<[^>]*>/g, ' ').replace(/&nbsp;|&amp;|&#\d+;/g, ' ');
+  for (const raw of text.split(/\n+|(?<=[.;!?])\s+(?=[A-Z])/)) {
+    const bullet = /^\s*[•*\-–·▪◦●]/.test(raw);
+    const line = raw.replace(/^[\s•*\-–·▪◦●]+/, '').replace(/\s+/g, ' ').trim();
+    if (!line) continue;
+    if (!bullet && HEADING(line)) { nice = NICE.test(line); if (nice) continue; }
+    const names = [...scan(line, { strict: false }).keys()];
+    if (!names.length) continue;
+    if (nice || NICE.test(line)) { for (const n of names) out.add(n); continue; }
+    if (names.length >= 2 && names.length <= 6 && /\bor\b|\w\s*\/\s*\w|\bany of\b|\bone of\b|\bsimilar\b|\bequivalent\b/i.test(line) && names.some((n) => candidate.skills.has(n))) {
+      for (const n of names) out.add(n);
+    }
+  }
+  return out;
+}
+
 export function jobFit(job, candidate) {
   const wanted = jobSkills(job);
+  const optional = optionalSkills(job.description, candidate);
   let total = 0;
   let got = 0;
   const matched = [];
   const missing = [];
   for (const [name, w] of wanted) {
+    const has = candidate.skills.has(name);
+    if (!has && w === 1 && optional.has(name)) continue; // a "nice to have", or another choice of one they have
     total += w;
-    if (candidate.skills.has(name)) { got += w; matched.push([name, w]); } else missing.push([name, w]);
+    if (has) { got += w; matched.push([name, w]); } else missing.push([name, w]);
   }
   let coverage = total ? got / total : (job.matched?.length ? 0.5 : 0);
   // A job naming one of your top skills in its title is a strong signal.

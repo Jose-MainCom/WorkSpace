@@ -56,7 +56,26 @@ function closest(list, job, locationOf) {
 }
 
 /** The same posting on the company's own job board: { description, url, board } or null. Free. */
-export async function companyBoardPosting(job) {
+/** Forms the autofill extension can fill and submit (extension/fill.js applyFormUrl). */
+export const AUTO_FORM = /^https:\/\/((boards|job-boards)\.greenhouse\.io|jobs\.lever\.co|jobs\.ashbyhq\.com|apply\.workable\.com)\//;
+
+/**
+ * The application form of a board job on its ATS's own site. A Greenhouse board shown on the company's domain
+ * (stripe.com/jobs/…) has the same job and form at job-boards.greenhouse.io/<token>/jobs/<id>.
+ */
+export function boardFormUrl(job, site) {
+  if (site?.ats === 'greenhouse') {
+    const n = String(job.id || '').split(':').pop();
+    if (/^\d+$/.test(n)) return `https://job-boards.greenhouse.io/${encodeURIComponent(site.token)}/jobs/${n}`;
+  }
+  return job.url;
+}
+
+/**
+ * The same job on the company's own job board: { description, url, formUrl, board, where } or null.
+ * `description: false`: only where it is (no description fetched).
+ */
+export async function companyBoardPosting(job, { description: wantText = true } = {}) {
   if (!job?.company || !job?.title) return null;
   const slugs = new Set(slugCandidates(job.company));
   const find = () => getStore().list().filter((s) => s.enabled
@@ -71,8 +90,8 @@ export async function companyBoardPosting(job) {
     const same = jobs.filter((j) => sameTitle(j.title, job.title, `${job.location || ''} ${j.location || ''} ${job.company} ${site.company || ''}`));
     const hit = closest(same, job, (j) => j.location);
     if (!hit) continue;
-    const description = hit.description || await boardDescription(hit).catch(() => '');
-    return { description, url: hit.url, board: site.id, where: `${site.company || job.company}'s job board` };
+    const description = hit.description || (wantText ? await boardDescription(hit).catch(() => '') : '');
+    return { description, url: hit.url, formUrl: boardFormUrl(hit, site), board: site.id, where: `${site.company || job.company}'s job board` };
   }
   return null;
 }

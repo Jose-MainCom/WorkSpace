@@ -5,12 +5,15 @@
 // Nothing is ever submitted: job sites (LinkedIn, Indeed, ZipRecruiter…) forbid automated applications and
 // company forms use CAPTCHAs, so every job ends with the person clicking Apply on the site. `how` says where.
 //
-//   level    ready   = nothing found to worry about
+//   level    ready   = nothing to decide first (only notes such as skills added to the tailored resume)
 //            review  = restrictions or gaps to look at first (warnings)
 //            blocked = can't be prepared yet (no description, no resume, tailoring failed): fix it first
-//   blockers [{ kind, text }]   warnings [{ kind, text }]   study: skills the job asks for that the profile lacks
+//   blockers [{ kind, text }]   warnings [{ kind, text, confirmed? }]   study: skills the job asks for that the profile lacks
+//   confirmed: the person said a warning is fine for them (Auto apply → Check first → Confirm; `match.confirmed`
+//            { kind: when }): it stays listed, marked confirmed, and no longer holds the job in "check first".
+//            Blockers can't be confirmed.
 
-import { requiredYears } from './skills.js';
+import { requiredYears, skillInfo, canonicalSkill } from './skills.js';
 import { platformOf } from './normalize.js';
 import { missingSkillsOf, SKILL_GAP } from './tailor.js';
 
@@ -53,6 +56,21 @@ const RULES = [
 
 const money = (n) => `$${Math.round(n / 1000)}k`;
 
+/** Warnings that leave a job "ready" (shown on it, but nothing to decide first). public/dashboard.js SOFT: the same. */
+export const SOFT_WARNINGS = new Set(['skills', 'shortdesc']);
+
+/** The level from blockers and the warnings still to confirm. */
+const levelOf = (blockers, warnings) => (blockers.length ? 'blocked'
+  : warnings.some((w) => !SOFT_WARNINGS.has(w.kind) && !w.confirmed) ? 'review' : 'ready');
+
+/** A check with the person's confirmations (`match.confirmed`) applied: confirmed warnings marked, level again. */
+export function withConfirmed(check, confirmed = {}) {
+  if (!check) return check;
+  const ok = confirmed || {};
+  const warnings = (check.warnings || []).map(({ confirmed: _, ...w }) => (ok[w.kind] ? { ...w, confirmed: true } : w));
+  return { ...check, warnings, level: levelOf(check.blockers || [], warnings) };
+}
+
 /** The check for one queued job: { level, blockers, warnings, study, how, at }. */
 export function applyCheck(profile, match) {
   const job = match.job || {};
@@ -74,9 +92,12 @@ export function applyCheck(profile, match) {
 
   // skills, years, work type, place, pay
   // 4+ missing: a skill gap (needs you: decide whether to apply); 1-3: added to the tailored resume (Settings → Tailor)
-  const study = missingSkillsOf(match);
-  const added = match.resume?.added || [];
-  if (study.length >= SKILL_GAP) {
+  const study = missingSkillsOf(match, profile); // against the profile as it is now
+  const added = (match.resume?.added || []).filter((s) => study.includes(s));
+  // a gap = 4+ missing technologies; an AI's longer list of domain words ("scheduling", "accounting") only when the
+  // job also fits badly
+  const tech = study.filter((s) => skillInfo(canonicalSkill(s)).category !== 'other');
+  if (tech.length >= SKILL_GAP || (study.length >= SKILL_GAP && (job.fit ?? 100) < 50)) {
     add(blockers, 'skillgap', `Skill gap: the job asks for ${study.length} skills your resume doesn't show (${study.join(', ')}). Apply only if you can cover them; nothing was added to the resume.`);
   } else if (added.length) {
     add(warnings, 'skills', `Added to your tailored resume: ${added.join(', ')} (the job asks for ${added.length === 1 ? 'it' : 'them'}). Study ${added.length === 1 ? 'it' : 'them'} before you apply and be ready to talk about ${added.length === 1 ? 'it' : 'them'}.${study.length > added.length ? ` Also asks for: ${study.filter((s) => !added.includes(s)).join(', ')}.` : ''}`);
@@ -101,13 +122,29 @@ export function applyCheck(profile, match) {
     if (m) add(warnings, r.kind, typeof r.text === 'function' ? r.text(m) : r.text);
   }
 
+  // the application form's required questions nobody can answer yet (form-preflight.js): answered once, remembered
+  const gaps = Array.isArray(match.formGaps) ? match.formGaps : [];
+  if (gaps.length) {
+    const q = (g) => `"${g.label.length > 70 ? `${g.label.slice(0, 68)}…` : g.label}"`;
+    const open = gaps.filter((g) => g.why === 'open');
+    const consent = gaps.filter((g) => g.why === 'consent');
+    const other = gaps.filter((g) => g.why === 'personal' || g.why === 'file');
+    add(warnings, 'questions', [
+      open.length && `The application form asks ${open.length === 1 ? 'a required question' : `${open.length} required questions`} with no answer yet: ${open.slice(0, 3).map(q).join(', ')}${open.length > 3 ? '…' : ''}. Answer ${open.length === 1 ? 'it' : 'them'} once (✍ Answer): ${open.length === 1 ? 'it\'s' : 'they\'re'} remembered for every form that asks.`,
+      consent.length && `A required privacy-notice box (${consent.slice(0, 2).map(q).join(', ')}): tick it in the form, or let the extension tick such boxes (Profiles & resume → Standard answers).`,
+      other.length && `Left for you in the form: ${other.slice(0, 3).map(q).join(', ')}.`,
+    ].filter(Boolean).join(' '));
+  }
+
   const platform = job.platform || platformOf(job.url || '');
-  return {
-    level: blockers.length ? 'blocked' : warnings.length ? 'review' : 'ready',
+  // notes that don't hold a job back (skills added to the tailored resume, a short posting found) still count as
+  // ready: 🤖 automatic applying sends those too; so do warnings the person confirmed for this job
+  return withConfirmed({
+    level: levelOf(blockers, warnings),
     blockers, warnings, study,
     how: job.companyUrl
       ? `Best: apply on the company's own site (Company site ↗), where the autofill extension fills the form. ${SITE_HOW[platform] || DEFAULT_HOW}`
       : SITE_HOW[platform] || DEFAULT_HOW,
     at: new Date().toISOString(),
-  };
+  }, match.confirmed);
 }

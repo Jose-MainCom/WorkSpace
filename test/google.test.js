@@ -268,7 +268,9 @@ test('connect Gmail, import alert jobs into a profile, no repeats, disconnect', 
   r = await ann.post('/api/gmail/sync');
   assert.equal(r.status, 200, r.body);
   assert.deepEqual([r.json.sync.messages, r.json.sync.alerts, r.json.sync.jobs, r.json.sync.added], [4, 2, 4, 4]);
-  assert.match(google.gmailQueries.at(-1), /^from:\(linkedin\.com OR indeed\.com OR ziprecruiter\.com OR glassdoor\.com OR dice\.com\) newer_than:14d$/);
+  const alertQueries = () => google.gmailQueries.filter((x) => x.startsWith('from:('));
+  assert.match(alertQueries().at(-1), /^from:\(linkedin\.com OR indeed\.com OR ziprecruiter\.com OR glassdoor\.com OR dice\.com\) newer_than:14d$/);
+  assert.match(google.gmailQueries.at(-1), /^\(subject:\(application .*greenhouse\.io.* -in:sent -in:drafts -in:chats newer_than:30d$/, 'replies are looked for too');
 
   const q = (await ann.get(`/api/profiles/${profile.id}/matches`)).json.matches;
   const li = q.find((m) => m.job.url === 'https://www.linkedin.com/jobs/view/4012345678');
@@ -281,7 +283,8 @@ test('connect Gmail, import alert jobs into a profile, no repeats, disconnect', 
 
   // the same emails again: nothing new (already seen), and the next search starts after the last import
   r = await ann.post('/api/gmail/sync');
-  assert.deepEqual([r.json.sync.messages, r.json.sync.added], [0, 0]);
+  assert.deepEqual([r.json.sync.messages, r.json.sync.added, r.json.sync.replies.messages], [0, 0, 0]);
+  assert.match(alertQueries().at(-1), /after:\d+$/);
   assert.match(google.gmailQueries.at(-1), /after:\d+$/);
 
   // Google ended the access (test-mode projects: after 7 days)
@@ -300,6 +303,111 @@ test('connect Gmail, import alert jobs into a profile, no repeats, disconnect', 
   assert.equal(r.status, 200);
   assert.deepEqual(google.revoked, ['refresh-secret-1']);
   assert.equal((await ann.get('/api/gmail')).json.connected, false);
+});
+
+const replyMsg = (id, { from, subject, body = '', auth, at }) => ({
+  id, internalDate: String(Date.parse(at)), snippet: body.replace(/<[^>]+>/g, '').slice(0, 12), // Gmail's short preview
+  payload: {
+    mimeType: 'text/html',
+    headers: [{ name: 'Authentication-Results', value: auth ?? PASS(from.match(/@([\w.-]+)>?$/)[1]) }, { name: 'From', value: from }, { name: 'Subject', value: subject }],
+    body: { data: Buffer.from(body).toString('base64url') },
+  },
+});
+
+test('replies to applications: matched to jobs, statuses moved (verified senders only), link / unlink / dismiss', async () => {
+  const ann = client(base);
+  await ann.post('/api/auth/login', { email: 'ann.lee@gmail.com', password: 'ann-new-password-1' });
+  const profile = (await ann.get('/api/profiles')).json.profiles[0];
+  await googleLogin(ann, { mode: 'gmail', claims: { sub: 'g-ann', email: 'ann.lee@gmail.com' }, refresh: 'refresh-secret-2' });
+  assert.equal((await ann.get('/api/gmail')).json.trackReplies, true, 'on by default');
+
+  const add = async (company, title, n) => (await ann.post(`/api/profiles/${profile.id}/jobs`, {
+    title, company, url: `https://boards.greenhouse.io/${company.toLowerCase()}/jobs/${n}`, workType: 'remote', skills: ['React'],
+  })).json.match;
+  const acme = await add('Acme', 'Backend Engineer', 1);
+  const globex = await add('Globex', 'Platform Engineer', 2);
+  const initech = await add('Initech', 'Data Engineer', 3);
+  await ann.patch(`/api/matches/${acme.id}`, { status: 'saved' });
+
+  google.messages = [
+    replyMsg('r5', { from: 'Medium <noreply@medium.com>', subject: 'Your application tips for 2027', body: 'Read more', at: '2026-12-14T09:00:00Z' }),
+    replyMsg('r4', { from: 'Careers <no-reply@myworkday.com>', subject: 'Thank you for applying', body: '<p>We received your application.</p>', at: '2026-12-13T09:00:00Z' }),
+    replyMsg('r3', { from: 'Initech HR <hr@initech.com>', subject: 'Update on your application', body: 'Unfortunately we will not be moving forward.', auth: 'mx.google.com; dmarc=fail header.from=initech.com', at: '2026-12-12T09:00:00Z' }),
+    replyMsg('r2', { from: 'Jane at Globex <jane@globex.com>', subject: 'Interview invitation: Platform Engineer', body: 'We would love to schedule a call.', at: '2026-12-11T09:00:00Z' }),
+    replyMsg('r1', { from: 'Acme Hiring <no-reply@greenhouse.io>', subject: 'Thank you for applying to Acme', body: '<p>Thanks for your application.</p>', at: '2026-12-10T09:00:00Z' }),
+  ];
+  let r = await ann.post('/api/gmail/sync');
+  assert.equal(r.status, 200, r.body);
+  assert.deepEqual(r.json.sync.replies, { messages: 5, recognized: 4, matched: 3, updated: 2, unmatched: 1 });
+
+  const get = async (id) => (await ann.get(`/api/profiles/${profile.id}/matches?limit=1000`)).json.matches.find((m) => m.id === id);
+  let a = await get(acme.id);
+  assert.deepEqual([a.status, a.appliedAt, a.lastReply.kind], ['applied', '2026-12-10T09:00:00.000Z', 'received']);
+  assert.deepEqual([(await get(globex.id)).status, (await get(globex.id)).statusBy.kind], ['interview', 'interview']);
+  const i = await get(initech.id);
+  assert.deepEqual([i.status, i.replies[0].verified, i.replies[0].kind], ['new', false, 'rejected'], 'unverified sender: listed, status unchanged');
+  assert.equal(i.replies[0].text, undefined);
+  await new Promise((ok) => setTimeout(ok, 600)); // let the store write
+  assert.doesNotMatch(readFileSync(path.join(tmp, 'matches.json'), 'utf8'), /would love to schedule/, 'email bodies are not stored');
+
+  let rep = (await ann.get('/api/gmail/replies')).json;
+  assert.deepEqual(rep.recent.map((x) => x.id), ['r3', 'r2', 'r1']);
+  assert.deepEqual(rep.unmatched.map((x) => [x.id, x.kind]), [['r4', 'received']]);
+  assert.equal(rep.stats.interviews, 1);
+
+  // the person says the Workday email is about Initech: trusted, so Initech moves to applied
+  r = await ann.post('/api/gmail/replies/r4/link', { matchId: initech.id });
+  assert.equal(r.status, 200, r.body);
+  assert.equal(r.json.match.status, 'applied');
+  // the Globex email was about another job: taken off, status back to what it was
+  r = await ann.post(`/api/matches/${globex.id}/replies/r2/unlink`, {});
+  assert.deepEqual([r.json.match.status, r.json.match.replies.length], ['new', 0]);
+  rep = (await ann.get('/api/gmail/replies')).json;
+  assert.deepEqual(rep.unmatched.map((x) => x.id), ['r2']);
+  assert.equal((await ann.del('/api/gmail/replies/r2')).status, 200);
+  assert.equal((await ann.get('/api/gmail/replies')).json.unmatched.length, 0);
+  // someone else can't link to Ann's jobs or touch her replies
+  assert.equal((await admin.post(`/api/gmail/replies/r4/link`, { matchId: initech.id })).status, 404);
+
+  // the same emails again: nothing new
+  r = await ann.post('/api/gmail/sync');
+  assert.equal(r.json.sync.replies.messages, 0);
+
+  // replies only (no alert import), then nothing at all
+  assert.equal((await ann.put('/api/gmail', { profileId: '' })).json.profileId, null);
+  r = await ann.post('/api/gmail/sync');
+  assert.deepEqual([r.status, r.json.sync.alerts, typeof r.json.sync.replies], [200, undefined, 'object']);
+  assert.equal((await ann.put('/api/gmail', { trackReplies: false })).json.trackReplies, false);
+  r = await ann.post('/api/gmail/sync');
+  assert.equal(r.status, 400);
+  assert.match(r.json.error, /reply tracking/);
+  await ann.put('/api/gmail', { profileId: profile.id, trackReplies: true });
+});
+
+test('GOOGLE_SIGNIN=off: no "Sign in with Google", Gmail can still be connected', async () => {
+  const ann = client(base);
+  await ann.post('/api/auth/login', { email: 'ann.lee@gmail.com', password: 'ann-new-password-1' });
+  const late = client(base);
+  const started = await late.get('/api/auth/google/start?mode=login'); // begun while it was on
+  process.env.GOOGLE_SIGNIN = 'off';
+  try {
+    assert.deepEqual((await client(base).get('/api/auth/providers')).json, { google: false });
+    let r = await client(base).get('/api/auth/google/start?mode=login');
+    assert.match(where(r).error, /not offered/);
+    r = await ann.get('/api/auth/google/start?mode=link');
+    assert.match(where(r).error, /turned off/);
+    assert.equal((await ann.get('/api/gmail')).json.signin, false);
+    r = await ann.get('/api/auth/google/start?mode=gmail');
+    assert.match(r.headers.location, /^https:\/\/accounts\.google\.com\//);
+    // a login started before: refused on the way back
+    const q = new URL(started.headers.location).searchParams;
+    const code = 'code-late';
+    google.pending.set(code, { claims: { iss: 'https://accounts.google.com', aud: CLIENT_ID, exp: Math.floor(Date.now() / 1000) + 3600, email_verified: true, nonce: q.get('nonce'), sub: 'g-ann', email: 'ann.lee@gmail.com' }, scope: q.get('scope'), challenge: q.get('code_challenge') });
+    r = await late.get(`/api/auth/google/callback?${new URLSearchParams({ code, state: q.get('state') })}`);
+    assert.match(where(r).error, /turned off/);
+  } finally {
+    delete process.env.GOOGLE_SIGNIN;
+  }
 });
 
 /** syncGmail after making the cached access token look expired. */

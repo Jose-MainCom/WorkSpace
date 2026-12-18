@@ -28,7 +28,37 @@ test('personal and look-alike questions are left alone', () => {
   for (const label of ['Company name of your last employer', 'Reference name', 'School name', 'How did you hear about us?', '']) {
     assert.notEqual(keyFor(label), 'fullName', label);
   }
-  assert.equal(keyFor('How did you hear about us?'), null);
+  assert.equal(keyFor('How did you hear about us?'), 'heardFrom');
+});
+
+test('Greenhouse-style questions (Pure Storage form, 2026-12-18): employer, title, worked here before, export rule', () => {
+  const cases = {
+    'Who is your current (or most recent) employer?*': 'currentCompany', 'What is your current (or most recent) title?*': 'currentTitle',
+    'Most recent employer': 'currentCompany', 'Have you previously worked for Everpure (formerly Pure Storage)?*': 'formerEmployee',
+    'Have you ever been employed by Acme?': 'formerEmployee', 'Are you a former employee of Acme?': 'formerEmployee',
+    'Does the deemed export rule affect your employment by Everpure?*': 'exportAffected', 'Are you a U.S. person?': 'usPerson',
+    'How did you hear about this job?': 'heardFrom', 'Country* | country': 'country',
+    'Are you authorized to work in the country you are applying to work in?*': 'workAuthorization',
+  };
+  for (const [label, key] of Object.entries(cases)) assert.equal(keyFor(label), key, label);
+  for (const label of ['Have you previously worked with React?', 'Are you a current employee of Acme?', 'Describe a project you worked on before']) {
+    assert.equal(keyFor(label), null, label);
+  }
+  const { POLICY, NOT_POLICY } = globalThis.JCFill;
+  const policy = (t) => POLICY.test(t.toLowerCase()) && !NOT_POLICY.test(t.toLowerCase());
+  assert.ok(policy('Personal Information Policy | Acknowledge/Confirm'));
+  assert.ok(policy('I have read the Candidate Privacy Notice'));
+  for (const t of ['Send me text messages about future jobs (SMS policy)', 'Join our talent community', 'I certify that the information in my application is true and complete', 'Subscribe to our newsletter']) {
+    assert.equal(policy(t), false, t);
+  }
+});
+
+test('education questions are filled from the resume, not taken for other questions', () => {
+  const cases = { School: 'school', 'School*': 'school', 'Name of your university': 'school', Degree: 'degree', 'Highest level of education': 'degree',
+    Discipline: 'discipline', 'Field of study': 'discipline', Major: 'discipline', 'Graduation year': 'gradYear', 'Start date year': 'eduStartYear',
+    'When can you start?': 'notice', 'Start date': 'notice' };
+  for (const [label, key] of Object.entries(cases)) assert.equal(keyFor(label), key, label);
+  assert.equal(keyFor('Do you have a bachelor\'s degree?'), null);
 });
 
 test('job ids in application URLs; yes/no answers', () => {

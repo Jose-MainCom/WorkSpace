@@ -18,6 +18,17 @@
   // first match wins; `not` excludes look-alikes ("company name" is not the candidate's name)
   const RULES = [
     { key: 'skip', re: /gender|\brace\b|ethnic|hispanic|latino|veteran|disabilit|pronoun|sexual orientation|transgender|date of birth|\bage\b|social security|\bssn\b|criminal|convicted/ },
+    // "Have you previously worked for Acme?" (No unless the resume names the company), "U.S. person" / deemed export rule
+    { key: 'formerEmployee', re: /\b(previously|ever|formerly|before|in the past)\b[^|?]{0,30}\b(worked|been employed|employed)\s+(for|at|by)\b|\b(former|previous|past|ex-?)\s*employee\b|\bworked (for|at)\b[^|?]{0,60}\b(before|previously|in the past)\b/ },
+    { key: 'usPerson', re: /\bu\.?\s?s\.?\s+person\b|protected individual/ },
+    { key: 'exportAffected', re: /deemed export|export (control|administration)[^|?]{0,60}\b(affect|appl(y|ies)|subject)|subject to (u\.?s\.? )?export/ },
+    { key: 'heardFrom', re: /how did you (hear|learn|find out) (about|of)|where did you (hear|find|see|learn) (about|of)|how did you (find|come across) (this|the|our|us)|referral source|source of (your )?(application|referral)/ },
+    // education, from the resume ("Start date year" in an education block is not "when can you start")
+    { key: 'eduStartYear', re: /start_date\]\[year|education[^|]{0,40}start|\bstart (date )?year\b/ },
+    { key: 'gradYear', re: /graduat(ion|ed)?\s*(year|date)|year (of )?graduat|end_date\]\[year|\bend (date )?year\b|expected graduation/ },
+    { key: 'school', re: /^school\b|school name|^(university|college|institution)( name)?\s*\*?\s*($|\|)|name of (your )?(school|university|college)|(school|university|college) attended|which (school|university|college)/ },
+    { key: 'degree', re: /^degree\b|degree (type|level|obtained|earned|received)|highest (level of )?(education|degree)|level of education|education level/ },
+    { key: 'discipline', re: /^discipline\b|field of study|^major\b|area of study|what did you study|^concentration\b/ },
     { key: 'firstName', re: /first[\s_-]*name|given[\s_-]*name|\bfname\b|preferred first/ },
     { key: 'lastName', re: /last[\s_-]*name|family[\s_-]*name|surname|\blname\b/ },
     { key: 'email', re: /e-?mail/ },
@@ -33,12 +44,20 @@
     { key: 'salary', re: /salary|compensation|pay (expectation|range)|desired pay|expected pay|rate expectation/ },
     { key: 'notice', re: /notice period|start date|available to start|earliest (possible )?start|when (can|could) you start|availability/ },
     { key: 'yearsExperience', re: /years of (professional |relevant |work )?experience|how many years/ },
-    { key: 'currentCompany', re: /current (company|employer)|most recent (company|employer)|present employer/ },
-    { key: 'currentTitle', re: /current (job |role )?title|current (role|position)|most recent (job )?title/ },
+    // "What is your current (or most recent) title?", "Who is your current (or most recent) employer?"
+    { key: 'currentTitle', re: /\b(current|most recent|present|latest)\b[^|?]{0,25}\b(job )?title\b|\b(current|most recent) (role|position)\b/ },
+    { key: 'currentCompany', re: /\b(current|most recent|present|latest)\b[^|?]{0,25}\b(company|employer|organi[sz]ation)\b/ },
     { key: 'fullName', re: /full[\s_-]*name|legal name|your name|candidate name|^name\b|\bname\s*\*?$/, not: /company|employer|school|university|college|reference|manager|recruiter|referr|emergency|user ?name|file ?name|\bpreferred\b/ },
     { key: 'location', re: /location|current city|where are you (based|located)|city|address|where do you live/, not: /relocat|office location|willing/ },
+    { key: 'country', re: /^country\b|country of residence|which country do you (live|reside)|\|\s*country\s*$/ },
   ];
-  const YES_NO = new Set(['sponsorship', 'workAuthorization', 'relocate']);
+  const YES_NO = new Set(['sponsorship', 'workAuthorization', 'relocate', 'formerEmployee', 'usPerson', 'exportAffected']);
+  // "How did you hear about us?" when its list has no entry for the site the job came from
+  const HEARD_FALLBACK = ['job board', 'online job', 'internet', 'website', 'other'];
+  // required "I have read the privacy notice" boxes, ticked only when the profile says so (Standard answers);
+  // never marketing, text messages, talent pools, or statements about the application itself
+  const POLICY = /privacy|personal (information|data)|applicant data|candidate data|data (protection|processing|privacy)|gdpr|ccpa|\bpolicy\b|\bnotice\b/;
+  const NOT_POLICY = /market|newsletter|\bsms\b|text messag|subscribe|future (job|opportunit|role|opening|position)|talent (community|network|pool)|keep me|contact me|e-?mail me|whatsapp|promot|arbitration|background check|certify|attest|true and (complete|correct|accurate)/;
   // never remembered, even when the person types them (identity documents, money, passwords, one-time codes)
   const NEVER_LEARN = /password|passcode|captcha|verification code|one[- ]time|\botp\b|passport (number|no\b|#|id)|licen[cs]e (number|no\b|#)|\bbank\b|routing|account number|card number|credit card|\biban\b|tax (id|number)|\bssn\b|social security|national (id|insurance)|date of birth|birth ?date|signature/;
 
@@ -135,6 +154,10 @@
     if (q && !q.contains(el)) return clean(q.textContent);
     return clean(el.getAttribute('placeholder') || el.getAttribute('name'));
   }
+  /** The field an input asks for: by its own label first ("Country" inside a "Phone" group is a country), then all. */
+  const keyOf = (el) => keyFor(questionText(el)) || keyFor(describe(el));
+  // stand-ins custom widgets keep for the browser's "required" check (react-select's hidden input): never filled
+  const standIn = (el) => el.getAttribute('aria-hidden') === 'true' || el.closest('[aria-hidden="true"]');
   const optionText = (el) => clean(el.closest('label')?.textContent || el.ownerDocument.querySelector(`label[for="${CSS.escape(el.id || '')}"]`)?.textContent || el.value);
 
   // ------------------------------------------------------------ writing values the way a person would (React-safe)
@@ -164,6 +187,99 @@
     for (const type of ['input', 'change']) input.dispatchEvent(new Event(type, { bubbles: true }));
   }
 
+  // ------------------------------------------------------------ custom dropdowns (react-select and the like: Greenhouse)
+  // <input role="combobox"> in a "control" box; the menu opens on a press of the box, its options are [role=option] in
+  // the listbox the input's aria-controls names, a click picks one and the box then shows it ("single-value").
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const isCombo = (el) => el.tagName === 'INPUT' && el.getAttribute('role') === 'combobox' && !/(^|\s)iti/.test(`${el.id} ${el.className}`); // not the phone widget's country search
+  const comboBox = (el) => el.closest('[class*="control" i]') || el.parentElement?.parentElement || el;
+  /** What a custom dropdown shows as chosen ('' = nothing yet). */
+  const comboValue = (el) => clean(comboBox(el).querySelector('[class*="single-value" i], [class*="singleValue"], [class*="multi-value__label" i]')?.textContent || '');
+  function typeInto(el, v) {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(el, v);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  function pressOpen(el) {
+    const box = comboBox(el);
+    const view = el.ownerDocument.defaultView;
+    for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+      const Ev = type.startsWith('pointer') && typeof view.PointerEvent === 'function' ? view.PointerEvent : view.MouseEvent;
+      box.dispatchEvent(new Ev(type, { bubbles: true, cancelable: true, button: 0, buttons: 1, view }));
+    }
+  }
+  function comboOptions(el) {
+    const id = el.getAttribute('aria-controls') || el.getAttribute('aria-owns');
+    const list = id && el.ownerDocument.getElementById(id);
+    return list ? [...list.querySelectorAll('[role="option"]')].filter((o) => o.getAttribute('aria-disabled') !== 'true') : [];
+  }
+  async function waitOptions(el, ms) {
+    for (let t = 0; t <= ms; t += 100) {
+      const o = comboOptions(el);
+      if (o.length) return o;
+      await sleep(100);
+    }
+    return [];
+  }
+  function closeCombo(el) {
+    if (el.value) typeInto(el, '');
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+    el.blur();
+  }
+  // an option's text without a dialling code ("United States +1")
+  const optText = (o) => clean(o.textContent).replace(/\s*\+\d{1,4}$/, '');
+  const reEsc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  function bestOption(opts, wants, yesNo) {
+    for (const w of wants) {
+      const lw = String(w || '').toLowerCase().trim();
+      if (!lw) continue;
+      const t = (o) => optText(o).toLowerCase();
+      const hit = yesNo
+        ? opts.find((o) => new RegExp(`^\\s*${reEsc(lw)}\\b`, 'i').test(optText(o)))
+        : opts.find((o) => t(o) === lw) || opts.find((o) => t(o).startsWith(lw)) || (lw.length >= 4 ? opts.find((o) => t(o).includes(lw)) : null)
+          || opts.filter((o) => t(o).length >= 6 && !/^other\b/.test(t(o)) && lw.includes(t(o))).sort((a, b) => t(b).length - t(a).length)[0];
+      if (hit) return hit;
+    }
+    return null;
+  }
+  const STATES = { AL: 'Alabama', AK: 'Alaska', AZ: 'Arizona', AR: 'Arkansas', CA: 'California', CO: 'Colorado', CT: 'Connecticut', DE: 'Delaware', DC: 'District of Columbia', FL: 'Florida', GA: 'Georgia', HI: 'Hawaii', ID: 'Idaho', IL: 'Illinois', IN: 'Indiana', IA: 'Iowa', KS: 'Kansas', KY: 'Kentucky', LA: 'Louisiana', ME: 'Maine', MD: 'Maryland', MA: 'Massachusetts', MI: 'Michigan', MN: 'Minnesota', MS: 'Mississippi', MO: 'Missouri', MT: 'Montana', NE: 'Nebraska', NV: 'Nevada', NH: 'New Hampshire', NJ: 'New Jersey', NM: 'New Mexico', NY: 'New York', NC: 'North Carolina', ND: 'North Dakota', OH: 'Ohio', OK: 'Oklahoma', OR: 'Oregon', PA: 'Pennsylvania', RI: 'Rhode Island', SC: 'South Carolina', SD: 'South Dakota', TN: 'Tennessee', TX: 'Texas', UT: 'Utah', VT: 'Vermont', VA: 'Virginia', WA: 'Washington', WV: 'West Virginia', WI: 'Wisconsin', WY: 'Wyoming' };
+  /** The city suggestion for "Denver, CO": same city, and the same state when the place names one. */
+  function cityOption(opts, place) {
+    const [city, region = ''] = String(place || '').split(',').map((x) => x.trim());
+    if (!city) return null;
+    const state = (STATES[region.toUpperCase()] || region).toLowerCase();
+    const same = opts.filter((o) => optText(o).toLowerCase().startsWith(`${city.toLowerCase()},`) || optText(o).toLowerCase() === city.toLowerCase());
+    return (state && same.find((o) => optText(o).toLowerCase().split(',').slice(1).some((x) => x.trim() === state || x.trim() === region.toLowerCase()))) || same[0] || null;
+  }
+  /**
+   * Picks an option in a custom dropdown: opens it (typing `type` first, for searchable lists such as cities), then
+   * clicks the first option matching `wants` (or `choose(options)`). Returns the text it now shows, '' if none fit
+   * (the dropdown is closed again, untouched).
+   */
+  async function pickCombo(el, wants, { yesNo = false, type = '', choose = null } = {}) {
+    if (comboValue(el)) return '';
+    el.focus();
+    pressOpen(el);
+    if (type) typeInto(el, type);
+    let opts = await waitOptions(el, type ? 4000 : 1500);
+    // a long list that only shows matches once something is typed
+    if (!opts.length && !type && !yesNo && wants[0]) { typeInto(el, String(wants[0]).slice(0, 40)); opts = await waitOptions(el, 2500); }
+    const o = choose ? choose(opts) : bestOption(opts, wants, yesNo);
+    if (!o) { closeCombo(el); return ''; }
+    o.click();
+    await sleep(150);
+    el.blur();
+    return comboValue(el) || '';
+  }
+  /** A custom dropdown's options (opened and closed again), for the questions Job Collector answers. */
+  async function readComboOptions(el) {
+    if (comboValue(el)) return [];
+    el.focus();
+    pressOpen(el);
+    const opts = (await waitOptions(el, 1200)).map((o) => clean(o.textContent)).filter(Boolean);
+    closeCombo(el);
+    return opts.length > 60 ? [] : opts; // a long list (schools, countries) is searched by typing: not guessed from
+  }
+
   /** Drops a file on a drag-and-drop box the way a person's drag would (for boxes with no file input to set). */
   function dropFile(zone, file) {
     const dt = new DataTransfer();
@@ -191,8 +307,30 @@
 
   const textValue = (key, f) => {
     if (YES_NO.has(key)) return f[key] ? (f[key] === 'yes' ? 'Yes' : 'No') : '';
+    if (key === 'degree') return f.degreeName || f.degree || ''; // a text box: the degree as the resume writes it
     return f[key] || '';
   };
+  /** What to look for in a list for `key`, best first. */
+  function wantsFor(key, f) {
+    if (YES_NO.has(key)) return [f[key]];
+    if (key === 'heardFrom') return [f.heardFrom, ...HEARD_FALLBACK];
+    if (key === 'degree') return [f.degree, String(f.degree || '').replace(/'s degree$|\s*\(.*\)$/i, ''), f.degreeName].filter(Boolean);
+    return [textValue(key, f)];
+  }
+  // a school's name in a list: most of its words the same ("University of Colorado Boulder" ~ "… at Boulder")
+  const nameWords = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter((w) => w.length > 1 && !['of', 'the', 'at', 'and', 'in', 'for'].includes(w));
+  function schoolOption(opts, name) {
+    const want = new Set(nameWords(name));
+    if (!want.size) return null;
+    let best = null; let score = 0;
+    for (const o of opts) {
+      const ws = nameWords(optText(o));
+      const shared = ws.filter((w) => want.has(w)).length;
+      const sc = shared / Math.max(want.size, ws.length);
+      if (sc > score) { best = o; score = sc; }
+    }
+    return score >= 0.6 ? best : null;
+  }
 
   /**
    * Fill the form(s) in `doc` with `data` (from GET /api/me/autofill). `files`: { resume: File, coverLetter: File }.
@@ -201,30 +339,34 @@
   // what the extension itself put in each field (a field the person then leaves as it is isn't "learned")
   const putByUs = new WeakMap();
 
-  function fillPage(doc, data, files = {}) {
-    const f = data.fields;
+  const mark = (el, ok) => { el.style.outline = ok ? '2px solid #22c55e' : '2px solid #f59e0b'; el.style.outlineOffset = '1px'; };
+  /** The saved answer for `el`'s question; one that names another company ("I'd love to join Acme") isn't reused. */
+  function savedFor(data, out) {
     const company = data.match?.company || '';
-    const out = { filled: [], learned: [], files: [], todo: [], skipped: 0, stale: 0 };
-    const mark = (el, ok) => { el.style.outline = ok ? '2px solid #22c55e' : '2px solid #f59e0b'; el.style.outlineOffset = '1px'; };
     const learned = new Map((data.learned || []).map((a) => [a.q, a]));
-    // a saved answer for this question; one that names another company ("I'd love to join Acme") isn't reused
-    const saved = (el) => {
+    return (el) => {
       const a = learned.get(normQuestion(questionText(el), company));
       if (!a) return null;
       const other = String(a.company || '').toLowerCase().trim();
       if (other.length >= 2 && other !== company.toLowerCase().trim() && a.value.toLowerCase().includes(other)) { out.stale++; return null; }
       return a;
     };
+  }
+
+  function fillPage(doc, data, files = {}) {
+    const f = data.fields;
+    const out = { filled: [], learned: [], files: [], todo: [], skipped: 0, stale: 0 };
+    const saved = savedFor(data, out);
 
     // text fields and selects
     for (const el of doc.querySelectorAll('input, textarea, select')) {
       const type = (el.getAttribute('type') || '').toLowerCase();
-      if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'file', 'password', 'search', 'image', 'reset'].includes(type) || el.disabled || el.readOnly || !visible(el)) continue;
-      const key = keyFor(describe(el));
+      if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'file', 'password', 'search', 'image', 'reset'].includes(type) || el.disabled || el.readOnly || !visible(el) || standIn(el)) continue;
+      const key = keyOf(el);
       if (key === 'skip') { out.skipped++; continue; }
       const isSelect = el.tagName === 'SELECT';
       if (isSelect ? el.value && el.selectedIndex > 0 : el.value.trim()) continue; // never overwrite
-      if (!isSelect && el.getAttribute('role') === 'combobox' && key !== 'location') continue; // custom dropdowns: the person picks
+      if (!isSelect && isCombo(el)) continue; // custom dropdowns: fillCombos() picks in them
       // the person's own answer to this question beats the rules
       const a = saved(el);
       if (a && (isSelect ? chooseOption(el, a.value, false) : (setValue(el, a.value), true))) {
@@ -235,8 +377,8 @@
       }
       if (!key) continue;
       if (isSelect) {
-        const v = YES_NO.has(key) ? f[key] : textValue(key, f);
-        if (v && chooseOption(el, v, YES_NO.has(key))) { putByUs.set(el, el.value); out.filled.push(key); mark(el, true); }
+        const wants = wantsFor(key, f);
+        if (wants.some((v) => v && chooseOption(el, v, YES_NO.has(key)))) { putByUs.set(el, el.value); out.filled.push(key); mark(el, true); }
         continue;
       }
       const v = textValue(key, f);
@@ -260,6 +402,22 @@
       if (!YES_NO.has(key) || !f[key]) continue;
       const pick = radios.find((r) => new RegExp(`^\\s*${f[key]}\\b`, 'i').test(optionText(r)));
       if (pick) { pick.click(); putByUs.set(pick, optionText(pick)); out.filled.push(key); }
+    }
+
+    // required "I have read the privacy notice" boxes: only when the profile says to tick them (Standard answers)
+    if (f.acknowledgePolicies === 'yes') {
+      const boxes = new Map();
+      for (const c of doc.querySelectorAll('input[type="checkbox"]')) if (visible(c) && !c.disabled) boxes.set(c.name || c.id || questionText(c), [...(boxes.get(c.name || c.id || questionText(c)) || []), c]);
+      for (const [, group] of boxes) {
+        const [c] = group;
+        if (group.length !== 1 || c.checked) continue;
+        const q = questionText(c);
+        const all = `${q} | ${optionText(c)}`.toLowerCase();
+        if (!(isRequired(c) || /\*\s*$/.test(q)) || keyFor(all) === 'skip' || !POLICY.test(all) || NOT_POLICY.test(all)) continue;
+        c.click();
+        putByUs.set(c, 'on');
+        out.filled.push('policy');
+      }
     }
 
     // files: the resume, and a cover letter where there's a file field for it but no text box. File inputs are often
@@ -295,17 +453,57 @@
     return out;
   }
 
+  /**
+   * The custom dropdowns fillPage leaves (Greenhouse's yes/no questions, Country, Location (City)…): picks the saved
+   * answer or the profile's, waiting for each menu. Adds to `out` (fillPage's report) and returns it.
+   */
+  async function fillCombos(doc, data, out = { filled: [], learned: [], files: [], todo: [], skipped: 0, stale: 0 }) {
+    const f = data.fields;
+    const saved = savedFor(data, out);
+    for (const el of doc.querySelectorAll('input[role="combobox"]')) {
+      if (!isCombo(el) || el.disabled || !visible(el) || comboValue(el)) continue;
+      const key = keyOf(el);
+      if (key === 'skip') { out.skipped++; continue; }
+      let got = '';
+      const a = saved(el);
+      if (a) {
+        got = await pickCombo(el, [a.value]);
+        if (got) { putByUs.set(el, got); out.learned.push(a.label || a.q); mark(comboBox(el), true); continue; }
+      }
+      if (!key) continue;
+      if (key === 'location') {
+        const city = f.city || String(f.location || '').split(',')[0].trim();
+        if (city) got = await pickCombo(el, [], { type: city, choose: (opts) => cityOption(opts, f.location || city) });
+      } else if (YES_NO.has(key)) {
+        if (f[key]) got = await pickCombo(el, [f[key]], { yesNo: true });
+      } else if (key === 'heardFrom' || key === 'degree') got = await pickCombo(el, wantsFor(key, f));
+      else if (key === 'school') {
+        // long lists: type the first words, then pick the closest name
+        if (f.school) got = await pickCombo(el, [], { type: f.school.split(/\s+/).slice(0, 3).join(' '), choose: (opts) => schoolOption(opts, f.school) });
+      } else if (key === 'country') {
+        if (f.country) got = await pickCombo(el, [f.country], { type: f.country });
+      } else {
+        const v = textValue(key, f);
+        if (v && v.length <= 80) got = await pickCombo(el, [v]);
+      }
+      if (got) { putByUs.set(el, got); out.filled.push(key); mark(comboBox(el), true); }
+    }
+    out.todo = requiredLeft(doc);
+    return out;
+  }
+
   const isRequired = (el) => el.required || el.getAttribute('aria-required') === 'true' || /\*\s*$/.test(clean(describe(el).split(' | ')[0]));
   /** Required fields still empty (orange outline): their names. */
   function requiredLeft(doc) {
     const todo = [];
     for (const el of doc.querySelectorAll('input, textarea, select')) {
       const type = (el.getAttribute('type') || '').toLowerCase();
-      if (['hidden', 'submit', 'button', 'image', 'reset'].includes(type) || !visible(el) || !isRequired(el)) continue;
+      if (['hidden', 'submit', 'button', 'image', 'reset'].includes(type) || !visible(el) || standIn(el) || !isRequired(el)) continue;
       const empty = type === 'radio' || type === 'checkbox'
-        ? !doc.querySelector(`input[name="${CSS.escape(el.name)}"]:checked`) : type === 'file' ? !el.files?.length : !String(el.value || '').trim();
+        ? !doc.querySelector(`input[name="${CSS.escape(el.name)}"]:checked`) : type === 'file' ? !el.files?.length
+          : isCombo(el) ? !comboValue(el) : !String(el.value || '').trim();
       const id = el.name || el.id || describe(el).slice(0, 40);
-      if (empty && !todo.includes(id)) { todo.push(id); el.style.outline = '2px solid #f59e0b'; el.style.outlineOffset = '1px'; }
+      if (empty && !todo.includes(id)) { todo.push(id); mark(isCombo(el) ? comboBox(el) : el, false); }
     }
     return todo;
   }
@@ -321,22 +519,23 @@
   function openQuestions(doc, skipLabels = new Set()) {
     asked = new Map();
     const out = [];
-    const add = (els, kind, options) => {
+    const add = (els, kind, options, combo = false) => {
       const raw = questionText(els[0]);
       const label = raw.replace(/\s*(\*|\((required|optional)\))\s*$/i, '').slice(0, 500);
       const all = `${raw} | ${describe(els[0])}`.toLowerCase();
       if (!label || label.length < 3 || skipLabels.has(label) || keyFor(all) === 'skip' || NEVER_LEARN.test(all)) return;
       if (out.some((q) => q.label === label && q.kind === kind)) return;
       const id = `q${out.length + 1}`;
-      asked.set(id, { els, kind });
-      out.push({ id, label, kind, options, required: els.some(isRequired), max: Number(els[0].maxLength) > 0 ? Number(els[0].maxLength) : 0 });
+      asked.set(id, { els, kind, combo });
+      out.push({ id, label, kind, options, required: els.some(isRequired), max: Number(els[0].maxLength) > 0 ? Number(els[0].maxLength) : 0, ...(combo && { combo: true }) });
     };
     const groups = new Map();
     for (const el of doc.querySelectorAll('input, textarea, select')) {
       const type = (el.getAttribute('type') || '').toLowerCase();
       if (['hidden', 'submit', 'button', 'file', 'password', 'search', 'image', 'reset', 'email', 'tel', 'date', 'month', 'week', 'time', 'datetime-local', 'color', 'range'].includes(type)
-        || el.disabled || el.readOnly || !visible(el) || isCaptcha(el)) continue;
-      if (el.getAttribute('role') === 'combobox' || el.closest('[role="combobox"]')) continue; // custom dropdowns: the person picks
+        || el.disabled || el.readOnly || !visible(el) || isCaptcha(el) || standIn(el)) continue;
+      if (isCombo(el)) { if (!comboValue(el)) add([el], 'select', [], true); continue; } // options: loadComboOptions()
+      if (el.getAttribute('role') === 'combobox' || el.closest('[role="combobox"]')) continue;
       if (type === 'radio' || type === 'checkbox') {
         const k = `${type}:${el.name || el.closest('fieldset, [role="group"], [role="radiogroup"]')?.id || questionText(el)}`;
         groups.set(k, [...(groups.get(k) || []), el]);
@@ -360,8 +559,23 @@
     return out;
   }
 
+  /**
+   * The options of openQuestions()'s custom dropdowns (each opened and closed again); dropdowns that list nothing
+   * until something is typed (cities, schools) are left out. Returns the questions to send.
+   */
+  async function loadComboOptions(questions) {
+    const out = [];
+    for (const q of questions) {
+      if (!q.combo) { out.push(q); continue; }
+      const f = asked.get(q.id);
+      const options = f ? await readComboOptions(f.els[0]) : [];
+      if (options.length) out.push({ ...q, options });
+    }
+    return out;
+  }
+
   /** Fills Job Collector's answers into the fields openQuestions() found (violet outline). Returns the labels filled. */
-  function applyAnswers(doc, questions, answers) {
+  async function applyAnswers(doc, questions, answers) {
     const done = [];
     for (const a of answers || []) {
       const f = asked.get(a.id);
@@ -369,6 +583,11 @@
       if (!f || !q) continue;
       const [el] = f.els;
       let ok = false;
+      if (f.combo) {
+        const got = await pickCombo(el, [a.value]);
+        if (got) { putByUs.set(el, got); comboBox(el).style.outline = '2px solid #8b5cf6'; done.push({ label: q.label, source: a.source }); }
+        continue;
+      }
       if (f.kind === 'select') ok = !(el.value && el.selectedIndex > 0) && chooseOption(el, a.value, false);
       else if (f.kind === 'radio') {
         const r = f.els.find((x) => optionText(x).toLowerCase() === String(a.value).toLowerCase());
@@ -396,13 +615,17 @@
       if (!el.isConnected || el.disabled) continue;
       const type = (el.getAttribute('type') || '').toLowerCase();
       if (['hidden', 'submit', 'button', 'checkbox', 'file', 'password', 'search', 'image', 'reset'].includes(type) || isCaptcha(el)) continue;
-      if (el.tagName !== 'SELECT' && el.getAttribute('role') === 'combobox') continue;
+      const combo = isCombo(el);
+      if (!combo && el.tagName !== 'SELECT' && el.getAttribute('role') === 'combobox') continue;
       const label = questionText(el);
       const all = `${label} | ${describe(el)}`.toLowerCase();
       if (!label || keyFor(all) === 'skip' || NEVER_LEARN.test(all)) continue;
       let kind = 'text';
       let value;
-      if (type === 'radio') {
+      if (combo) {
+        kind = 'select';
+        value = comboValue(el);
+      } else if (type === 'radio') {
         const on = el.name ? doc.querySelector(`input[type="radio"][name="${CSS.escape(el.name)}"]:checked`) : el.checked && el;
         kind = 'radio';
         value = on ? optionText(on) : '';
@@ -413,7 +636,7 @@
       } else value = String(el.value || '').trim();
       if (!value || value.length > 3000) continue;
       const ours = putByUs.get(type === 'radio' ? doc.querySelector(`input[type="radio"][name="${CSS.escape(el.name || '')}"]:checked`) || el : el);
-      if (ours != null && String(ours) === (el.tagName === 'SELECT' ? el.value : value)) continue; // left as we filled it
+      if (ours != null && String(ours) === (el.tagName === 'SELECT' && !combo ? el.value : value)) continue; // left as we filled it
       const shown = label.replace(/\s*(\*|\((required|optional)\))\s*$/i, '').trim() || label;
       out.set(label.toLowerCase(), { label: shown.slice(0, 300), kind, value });
     }
@@ -449,7 +672,7 @@
   }
 
   globalThis.JCFill = {
-    RULES, keyFor, describe, contextText, normQuestion, questionText, fillPage, collectAnswers, setValue, setFile, dropFile, attached, asksResume,
-    requiredLeft, openQuestions, applyAnswers, NEVER_LEARN, applyFormUrl,
+    RULES, keyFor, describe, contextText, normQuestion, questionText, fillPage, fillCombos, collectAnswers, setValue, setFile, dropFile, attached, asksResume,
+    requiredLeft, openQuestions, loadComboOptions, applyAnswers, NEVER_LEARN, applyFormUrl, POLICY, NOT_POLICY, isCombo, comboValue,
   };
 })();

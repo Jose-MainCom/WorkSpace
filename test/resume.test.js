@@ -167,6 +167,31 @@ test('jobFit: seniority above your years lowers the fit', () => {
   assert.equal(jobFit(job, senior).fit, 100);
 });
 
+test('jobFit: "nice to have" skills, a choice of alternatives and board categories are not missing', () => {
+  const dev = candidateFrom({ stack: ['c#', '.net', 'react'], years: 7 });
+  const job = {
+    title: 'Senior .NET Developer',
+    tags: ['C++-Engineer', 'Backend-Developer', 'C#', 'SQL Server'],
+    description: [
+      'What you need:',
+      '• 5+ years with C# and .NET',
+      '• A front-end framework: React, Angular or Vue',
+      '• Kubernetes in production',
+      'Nice to have:',
+      '• Terraform',
+      '• Python',
+      'Requirements:',
+      '• Go experience',
+      'Experience with Kafka is a plus.',
+    ].join('\n'),
+  };
+  const f = jobFit(job, dev);
+  assert.deepEqual(f.missingSkills.sort(), ['Kubernetes', 'SQL Server'], JSON.stringify(f)); // ("Go" never counts from descriptions: too common a word)
+  // without React the choice is still open: Angular / Vue count as missing
+  const noFront = jobFit(job, candidateFrom({ stack: ['c#', '.net'], years: 7 }));
+  assert.ok(noFront.missingSkills.includes('Angular') || noFront.missingSkills.includes('React'), JSON.stringify(noFront));
+});
+
 test('search options: fit turns on with known skills / years / minFit', () => {
   assert.equal(buildOptions({ stack: 'react' }).fit, false);
   const o = buildOptions({ stack: 'react', known: 'aws,graphql', years: '4', minFit: '40' });

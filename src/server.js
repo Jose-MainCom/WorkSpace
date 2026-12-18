@@ -139,7 +139,8 @@ async function serveStatic(res, urlPath) {
   if (!file.startsWith(PUBLIC_DIR)) return send(res, 403, 'Forbidden');
   try {
     const data = await readFile(file);
-    send(res, 200, data, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
+    // no-cache: the browser checks for a newer page / script each time (after an update, no stale dashboard.js)
+    send(res, 200, data, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
   } catch {
     send(res, 404, 'Not found');
   }

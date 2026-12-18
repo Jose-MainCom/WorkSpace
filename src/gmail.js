@@ -1,11 +1,12 @@
 // Import job-alert emails (LinkedIn, Indeed, ZipRecruiter, Glassdoor, Dice) from a user's Gmail into
-// one of their profiles' apply queues.
+// one of their profiles' apply queues, and track replies to applications (gmail-replies.js: "application
+// received", interview, assessment, offer, rejection -> the job's status on the Track board).
 //
 // - Access: the user connects Gmail once (Google's consent screen, read-only scope). Only the refresh
 //   token is kept, encrypted (auth.js seal). Disconnecting revokes it at Google.
 // - Only alert emails are read: a Gmail search for those senders, and then each message must carry
 //   Gmail's own DMARC "pass" for that site's domain (fake "job alerts" are a common phishing trick).
-//   Email bodies are not stored; only the jobs found in them.
+//   Email bodies are not stored; only the jobs found in them (replies: sender, subject, date, Gmail's preview).
 // - Only links to the site itself count, and they are cleaned (LinkedIn / Indeed: the plain job link).
 // - Nothing is ever sent or changed in the mailbox.
 
@@ -17,6 +18,7 @@ import { decodeEntities, detectWorkType, parseSalary, platformOf } from './norma
 import { searchOptions, canAccess } from './profiles.js';
 import { jobFit, jobSkills, candidateFrom } from './skills.js';
 import { queueJobs } from './autopilot.js';
+import { REPLY_QUERY, readReply, findJobForReply, replyPatch } from './gmail-replies.js';
 
 export class GmailError extends Error {}
 
@@ -25,6 +27,9 @@ const FIRST_DAYS = () => Math.min(Math.max(Number(process.env.GMAIL_FIRST_DAYS) 
 export const SYNC_HOURS = () => Math.min(Math.max(Number(process.env.GMAIL_SYNC_HOURS) || 3, 1), 48);
 const MAX_MESSAGES = 100; // per import
 const KEEP_SEEN = 1000;
+const REPLY_FIRST_DAYS = () => Math.min(Math.max(Number(process.env.GMAIL_REPLY_DAYS) || 30, 1), 90);
+const MAX_REPLY_MESSAGES = 150; // per import
+const KEEP_UNMATCHED = 50;
 
 // Alert senders: their domain -> platform name
 export const ALERT_SITES = {
@@ -51,6 +56,10 @@ export function connectGmail(user, tokens, claims) {
       lastSyncAt: prev.lastSyncAt || null,
       lastSync: prev.lastSync || null,
       seen: prev.seen || [],
+      trackReplies: prev.trackReplies ?? true,
+      replySeen: prev.replySeen || [],
+      unmatched: prev.unmatched || [],
+      lastReplySyncAt: prev.lastReplySyncAt || null,
     },
   });
   accessTokens.set(user.id, { token: tokens.access_token, exp: Date.now() + (Number(tokens.expires_in || 3600) - 60) * 1000 });
@@ -61,16 +70,29 @@ export function gmailView(user) {
   const g = user.gmail;
   if (!g) return { connected: false };
   const { email, status, error, profileId, lastSyncAt, lastSync, connectedAt } = g;
-  return { connected: true, email, status, error, profileId, lastSyncAt, lastSync, connectedAt, everyHours: SYNC_HOURS() };
+  return {
+    connected: true, email, status, error, profileId, lastSyncAt, lastSync, connectedAt, everyHours: SYNC_HOURS(),
+    trackReplies: g.trackReplies !== false, unmatched: (g.unmatched || []).length,
+  };
 }
 
-export function setGmailProfile(user, profileId) {
+/** Gmail settings: { profileId?: id | '' (no alert import), trackReplies?: boolean }. */
+export function setGmailSettings(user, body = {}) {
   const { users, profiles } = getDb();
   if (!user.gmail) throw new GmailError('Connect Gmail first.');
-  const p = profiles.get(profileId);
-  if (!p || p.userId !== user.id) throw new GmailError('Pick one of your profiles.');
-  return users.update(user.id, { gmail: { ...user.gmail, profileId } });
+  const patch = {};
+  if ('profileId' in body) {
+    const id = String(body.profileId || '');
+    if (id) {
+      const p = profiles.get(id);
+      if (!p || p.userId !== user.id) throw new GmailError('Pick one of your profiles.');
+    }
+    patch.profileId = id || null;
+  }
+  if ('trackReplies' in body) patch.trackReplies = Boolean(body.trackReplies);
+  return users.update(user.id, { gmail: { ...user.gmail, ...patch } });
 }
+export const setGmailProfile = (user, profileId) => setGmailSettings(user, { profileId });
 
 const accessTokens = new Map(); // userId -> { token, exp }
 
@@ -266,78 +288,61 @@ export function jobsFromAlert(html, site) {
 
 const running = new Set();
 
+/** Message ids for a Gmail search, newest first, skipping `seen` ones (at most `max`). */
+async function listIds(user, q, seen, max) {
+  const ids = [];
+  let pageToken = '';
+  do {
+    const qs = new URLSearchParams({ q, maxResults: '50', ...(pageToken && { pageToken }) });
+    const list = await gmailGet(user, `/messages?${qs}`);
+    for (const m of list.messages || []) if (!seen.has(m.id) && !ids.includes(m.id)) ids.push(m.id);
+    pageToken = list.nextPageToken || '';
+  } while (pageToken && ids.length < max);
+  return ids.slice(0, max);
+}
+const sinceFor = (lastAt, firstDays) => (lastAt
+  ? `after:${Math.floor(Date.parse(lastAt) / 1000) - 2 * 3600}` // 2h overlap; seen ids stop repeats
+  : `newer_than:${firstDays}d`);
+
 /**
- * Read new alert emails and queue their jobs in the user's chosen profile.
- * Returns { messages, alerts, jobs, added, at }.
+ * Read new alert emails and queue their jobs in the user's chosen profile (when one is chosen), and read replies to
+ * applications (when reply tracking is on). Returns { at, reason, messages, alerts, jobs, added, profileId,
+ * replies: { messages, recognized, matched, updated, unmatched } }.
  */
 export async function syncGmail(userId, { reason = 'manual' } = {}) {
   const { users, profiles } = getDb();
   let user = users.get(userId);
   if (!user?.gmail) throw new GmailError('Connect Gmail first.');
-  const profile = profiles.get(user.gmail.profileId);
-  if (!profile || !canAccess(user, profile) || profile.userId !== user.id) throw new GmailError('Pick the profile that gets your alert jobs.');
+  const chosen = user.gmail.profileId ? profiles.get(user.gmail.profileId) : null;
+  const profile = chosen && canAccess(user, chosen) && chosen.userId === user.id ? chosen : null;
+  const repliesOn = user.gmail.trackReplies !== false;
+  if (!profile && !repliesOn) throw new GmailError('Pick the profile that gets your alert jobs, or turn on reply tracking.');
   if (running.has(userId)) return { busy: true };
   running.add(userId);
   const startedAt = new Date().toISOString();
   try {
-    const since = user.gmail.lastSyncAt
-      ? `after:${Math.floor(Date.parse(user.gmail.lastSyncAt) / 1000) - 2 * 3600}` // 2h overlap; seen ids stop repeats
-      : `newer_than:${FIRST_DAYS()}d`;
-    const q = `from:(${Object.keys(ALERT_SITES).join(' OR ')}) ${since}`;
+    const fetched = new Map(); // one download per message, even when both searches find it
+    const getMessage = async (id) => {
+      if (!fetched.has(id)) fetched.set(id, await gmailGet(user, `/messages/${id}?format=full`));
+      return fetched.get(id);
+    };
+    const summary = { at: startedAt, reason };
     const seen = new Set(user.gmail.seen || []);
-    const ids = [];
-    let pageToken = '';
-    do {
-      const qs = new URLSearchParams({ q, maxResults: '50', ...(pageToken && { pageToken }) });
-      const list = await gmailGet(user, `/messages?${qs}`);
-      for (const m of list.messages || []) if (!seen.has(m.id)) ids.push(m.id);
-      pageToken = list.nextPageToken || '';
-    } while (pageToken && ids.length < MAX_MESSAGES);
-
-    const opts = searchOptions(profile);
-    const candidate = candidateFrom(opts);
-    const exclude = opts.exclude.map((w) => new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i'));
-    const found = [];
-    let alerts = 0;
-    for (const id of ids.slice(0, MAX_MESSAGES)) {
-      const msg = await gmailGet(user, `/messages/${id}?format=full`);
-      seen.add(id);
-      const site = alertSite(msg);
-      if (!site) continue;
-      alerts++;
-      const postedAt = msg.internalDate ? new Date(Number(msg.internalDate)).toISOString() : startedAt;
-      for (const a of jobsFromAlert(messageBody(msg), site)) {
-        if (exclude.some((r) => r.test(a.title))) continue;
-        const pay = a.salaryText ? parseSalary(a.salaryText) : { min: null, max: null };
-        const job = {
-          source: 'gmail',
-          id: `gmail:${a.key}`,
-          title: a.title,
-          company: a.company,
-          url: a.url,
-          platform: platformOf(a.url) || site,
-          location: a.location,
-          workType: detectWorkType({ title: a.title, location: a.location }),
-          tags: [],
-          salaryMin: pay.min, salaryMax: pay.max, salaryText: a.salaryText,
-          postedAt,
-          description: '',
-          via: `${site} alert`,
-        };
-        // The site picked these for you; the title alone rarely names skills, so fit may be unknown.
-        if (jobSkills(job).size) Object.assign(job, (({ fit, matchedSkills, missingSkills, notes }) => ({ fit, matchedSkills, missingSkills, fitNotes: notes }))(jobFit(job, candidate)));
-        if (opts.minFit && job.fit != null && job.fit < opts.minFit) continue;
-        found.push(job);
-      }
+    if (profile) Object.assign(summary, await importAlerts(user, profile, seen, getMessage, startedAt));
+    const replySeen = new Set(user.gmail.replySeen || []);
+    let unmatched = user.gmail.unmatched || [];
+    if (repliesOn) {
+      const r = await importReplies(user, replySeen, getMessage);
+      summary.replies = r.summary;
+      unmatched = [...r.unmatched, ...unmatched.filter((x) => !r.unmatched.some((y) => y.id === x.id))]
+        .sort((a, b) => b.at.localeCompare(a.at)).slice(0, KEEP_UNMATCHED);
     }
-    // Newest emails first; within the same fit band, as the emails listed them.
-    found.sort((a, b) => Math.floor((b.fit ?? 50) / 10) - Math.floor((a.fit ?? 50) / 10) || b.postedAt.localeCompare(a.postedAt));
-    const { added } = queueJobs(profile, found, { runAt: startedAt, reason: 'gmail' });
-
-    const summary = { at: startedAt, reason, messages: ids.length, alerts, jobs: found.length, added: added.length, profileId: profile.id };
     user = users.get(userId);
     users.update(userId, {
-      gmail: { ...user.gmail, status: 'ok', error: '', lastSyncAt: startedAt, lastSync: summary, seen: [...seen].slice(-KEEP_SEEN) },
+      gmail: {
+        ...user.gmail, status: 'ok', error: '', lastSyncAt: startedAt, lastSync: summary, seen: [...seen].slice(-KEEP_SEEN),
+        ...(repliesOn && { lastReplySyncAt: startedAt, replySeen: [...replySeen].slice(-KEEP_SEEN), unmatched }),
+      },
     });
     return summary;
   } catch (e) {
@@ -349,9 +354,96 @@ export async function syncGmail(userId, { reason = 'manual' } = {}) {
   }
 }
 
-/** Users whose Gmail import is due (approved, connected and working, a profile chosen). */
+async function importAlerts(user, profile, seen, getMessage, startedAt) {
+  const q = `from:(${Object.keys(ALERT_SITES).join(' OR ')}) ${sinceFor(user.gmail.lastSyncAt, FIRST_DAYS())}`;
+  const ids = await listIds(user, q, seen, MAX_MESSAGES);
+  const opts = searchOptions(profile);
+  const candidate = candidateFrom(opts);
+  const exclude = opts.exclude.map((w) => new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i'));
+  const found = [];
+  let alerts = 0;
+  for (const id of ids) {
+    const msg = await getMessage(id);
+    seen.add(id);
+    const site = alertSite(msg);
+    if (!site) continue;
+    alerts++;
+    const postedAt = msg.internalDate ? new Date(Number(msg.internalDate)).toISOString() : startedAt;
+    for (const a of jobsFromAlert(messageBody(msg), site)) {
+      if (exclude.some((r) => r.test(a.title))) continue;
+      const pay = a.salaryText ? parseSalary(a.salaryText) : { min: null, max: null };
+      const job = {
+        source: 'gmail',
+        id: `gmail:${a.key}`,
+        title: a.title,
+        company: a.company,
+        url: a.url,
+        platform: platformOf(a.url) || site,
+        location: a.location,
+        workType: detectWorkType({ title: a.title, location: a.location }),
+        tags: [],
+        salaryMin: pay.min, salaryMax: pay.max, salaryText: a.salaryText,
+        postedAt,
+        description: '',
+        via: `${site} alert`,
+      };
+      // The site picked these for you; the title alone rarely names skills, so fit may be unknown.
+      if (jobSkills(job).size) Object.assign(job, (({ fit, matchedSkills, missingSkills, notes }) => ({ fit, matchedSkills, missingSkills, fitNotes: notes }))(jobFit(job, candidate)));
+      if (opts.minFit && job.fit != null && job.fit < opts.minFit) continue;
+      found.push(job);
+    }
+  }
+  // Newest emails first; within the same fit band, as the emails listed them.
+  found.sort((a, b) => Math.floor((b.fit ?? 50) / 10) - Math.floor((a.fit ?? 50) / 10) || b.postedAt.localeCompare(a.postedAt));
+  const { added } = queueJobs(profile, found, { runAt: startedAt, reason: 'gmail' });
+  return { messages: ids.length, alerts, jobs: found.length, added: added.length, profileId: profile.id };
+}
+
+/** The user's queued jobs across their profiles (the ones a reply can be about). */
+export function userMatches(user) {
+  const { profiles, matches } = getDb();
+  const mine = new Set(profiles.filter((p) => p.userId === user.id).map((p) => p.id));
+  return matches.filter((m) => mine.has(m.profileId));
+}
+
+/** What replies to applications say: each recognized reply goes on its job (and may move its status). */
+async function importReplies(user, seen, getMessage) {
+  const { matches } = getDb();
+  const ids = await listIds(user, `${REPLY_QUERY} ${sinceFor(user.gmail.lastReplySyncAt, REPLY_FIRST_DAYS())}`, seen, MAX_REPLY_MESSAGES);
+  const pool = userMatches(user);
+  const own = String(user.gmail.email || '').toLowerCase();
+  const summary = { messages: ids.length, recognized: 0, matched: 0, updated: 0, unmatched: 0 };
+  const unmatched = [];
+  for (const id of ids.reverse()) { // oldest first: statuses move in the order things happened
+    const msg = await getMessage(id);
+    seen.add(id);
+    const reply = readReply(msg, messageBody(msg));
+    if (reply.address === own) continue; // the user's own message in a thread
+    if (reply.kind === 'other' && alertSite(msg)) continue; // job-alert digests
+    const hit = findJobForReply(reply, pool);
+    if (!hit) {
+      if (reply.kind !== 'other') {
+        summary.recognized++;
+        summary.unmatched++;
+        const { text, ...keep } = reply;
+        unmatched.push(keep);
+      }
+      continue;
+    }
+    if (reply.kind !== 'other') summary.recognized++;
+    const patch = replyPatch(hit.match, reply);
+    if (!patch) continue;
+    summary.matched++;
+    if (patch.status) summary.updated++;
+    const saved = matches.update(hit.match.id, patch);
+    pool[pool.indexOf(hit.match)] = saved; // later replies see the new status
+  }
+  return { summary, unmatched };
+}
+
+/** Users whose Gmail import is due (approved, connected and working, a profile chosen or replies tracked). */
 export function dueGmailUsers(now = Date.now()) {
-  return getDb().users.filter((u) => u.status === 'approved' && u.gmail?.status === 'ok' && u.gmail.profileId
+  return getDb().users.filter((u) => u.status === 'approved' && u.gmail?.status === 'ok' && (u.gmail.profileId || u.gmail.trackReplies !== false)
     && (!u.gmail.lastSyncAt || now - Date.parse(u.gmail.lastSyncAt) >= SYNC_HOURS() * 3600_000)
     && !(u.gmail.lastSync?.error && now - Date.parse(u.gmail.lastSync.at) < 3600_000)); // failed: retry after an hour
 }
@@ -367,9 +459,12 @@ export async function gmailPass({ deadline = Infinity } = {}) {
       if (Date.now() >= deadline) break;
       try {
         const r = await syncGmail(u.id, { reason: 'schedule' });
-        if (!r.busy) { n++; console.log(`[gmail] ${u.email}: ${r.alerts} alert emails, ${r.jobs} jobs, ${r.added} new`); }
+        if (!r.busy) {
+          n++;
+          console.log(`[gmail] user ${u.id}: ${r.alerts ?? '-'} alert emails, ${r.jobs ?? '-'} jobs, ${r.added ?? '-'} new; replies ${r.replies ? `${r.replies.matched} matched, ${r.replies.updated} moved` : 'off'}`);
+        }
       } catch (e) {
-        console.error(`[gmail] ${u.email}: ${e.message}`);
+        console.error(`[gmail] user ${u.id}: ${e.message}`);
       }
     }
   } finally {

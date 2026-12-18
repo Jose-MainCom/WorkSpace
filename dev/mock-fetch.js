@@ -117,10 +117,39 @@ const BOARDS = {
   },
 };
 
+// A Greenhouse posting's application questions (?questions=true), shaped like a real one (2026-12-18): standard fields,
+// a yes/no "worked here before" select, current employer / title, how did you hear, a privacy-notice box, the
+// deemed export rule, work authorization, sponsorship, a question nothing answers, and the location question.
+const GH_QUESTIONS = {
+  'acmecloud/9001': () => ({
+    id: 9001, title: 'Senior Frontend Engineer (React)', absolute_url: 'https://job-boards.greenhouse.io/acmecloud/jobs/9001',
+    questions: [
+      { label: 'First Name', required: true, fields: [{ name: 'first_name', type: 'input_text', values: [] }] },
+      { label: 'Last Name', required: true, fields: [{ name: 'last_name', type: 'input_text', values: [] }] },
+      { label: 'Email', required: true, fields: [{ name: 'email', type: 'input_text', values: [] }] },
+      { label: 'Phone', required: true, fields: [{ name: 'phone', type: 'input_text', values: [] }] },
+      { label: 'Resume/CV', required: true, fields: [{ name: 'resume', type: 'input_file', values: [] }, { name: 'resume_text', type: 'textarea', values: [] }] },
+      { label: 'Cover Letter', required: false, fields: [{ name: 'cover_letter', type: 'input_file', values: [] }, { name: 'cover_letter_text', type: 'textarea', values: [] }] },
+      { label: 'Have you previously worked for Acme Cloud?', required: true, fields: [{ name: 'question_1', type: 'multi_value_single_select', values: [{ label: 'No', value: 1 }, { label: 'Yes', value: 2 }, { label: 'Current Contractor', value: 3 }] }] },
+      { label: 'LinkedIn Profile', required: false, fields: [{ name: 'question_2', type: 'input_text', values: [] }] },
+      { label: 'Who is your current (or most recent) employer?', required: true, fields: [{ name: 'question_3', type: 'input_text', values: [] }] },
+      { label: 'How did you hear about this job?', required: false, fields: [{ name: 'question_4', type: 'input_text', values: [] }] },
+      { label: 'Personal Information Policy', required: true, fields: [{ name: 'question_5[]', type: 'multi_value_multi_select', values: [{ label: 'Acknowledge/Confirm', value: 1 }] }] },
+      { label: 'Does the deemed export rule affect your employment by Acme Cloud?', required: true, fields: [{ name: 'question_6', type: 'multi_value_single_select', values: [{ label: 'Yes', value: 1 }, { label: 'No', value: 0 }] }] },
+      { label: 'Are you authorized to work in the country you are applying to work in?', required: true, fields: [{ name: 'question_7', type: 'multi_value_single_select', values: [{ label: 'Yes', value: 1 }, { label: 'No', value: 0 }] }] },
+      { label: 'Will you now or in the future require sponsorship for employment visa status?', required: true, fields: [{ name: 'question_8', type: 'multi_value_single_select', values: [{ label: 'Yes', value: 1 }, { label: 'No', value: 0 }] }] },
+      { label: 'Which of our office hubs would you report to?', required: true, fields: [{ name: 'question_9', type: 'multi_value_single_select', values: [{ label: 'Austin hub', value: 1 }, { label: 'Dublin hub', value: 2 }] }] },
+    ],
+    location_questions: [{ label: 'Location (City)', required: true, fields: [{ name: 'location', type: 'input_text', values: [] }, { name: 'latitude', type: 'input_hidden', values: [] }] }],
+    compliance: [{ type: 'eeoc', questions: [{ label: 'Gender', required: false, fields: [] }] }],
+  }),
+};
+
 function boardFixture(url) {
   const u = new URL(url);
   const seg = u.pathname.split('/').filter(Boolean);
   let ats; let token;
+  if (u.host === 'boards-api.greenhouse.io' && seg[3] === 'jobs' && seg[4]) return GH_QUESTIONS[`${seg[2]}/${seg[4]}`]?.() ?? null;
   if (u.host === 'boards-api.greenhouse.io') [ats, token] = ['greenhouse', seg[2]];
   else if (u.host === 'api.lever.co') [ats, token] = ['lever', seg[2]];
   else if (u.host === 'api.ashbyhq.com') [ats, token] = ['ashby', seg[2]];
