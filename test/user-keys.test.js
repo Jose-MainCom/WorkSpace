@@ -20,7 +20,8 @@ let server; let alice; let bob;
 
 before(async () => {
   installMockFetch();
-  for (const k of ['SERPER_API_KEY', 'BRAVE_API_KEY', 'SERPAPI_KEY', 'JSEARCH_API_KEY', 'ADZUNA_APP_ID', 'ADZUNA_APP_KEY', 'WEB_SEARCH_PROVIDER']) delete process.env[k];
+  for (const k of ['SERPER_API_KEY', 'BRAVE_API_KEY', 'SERPAPI_KEY', 'JSEARCH_API_KEY', 'ADZUNA_APP_ID', 'ADZUNA_APP_KEY', 'WEB_SEARCH_PROVIDER',
+    'FANTASTIC_JOBS_API_KEY', 'USAJOBS_API_KEY', 'USAJOBS_EMAIL', 'JOOBLE_API_KEY', 'FINDWORK_API_KEY']) delete process.env[k];
   Object.assign(process.env, {
     DATA_DIR: tmp, SITES_DB: path.join(tmp, 'sites.json'),
     SITES_SEED: new URL('../dev/sites.demo.json', import.meta.url).pathname,
@@ -151,7 +152,7 @@ test('every job-search key: listed, used for the customer, usage counted, credit
   const SA = 'serpapikey0123456789abcdef';
   let r = await alice.put('/api/me/keys', { jsearch: { key: JS }, serpapi: { key: SA } });
   assert.equal(r.status, 200);
-  assert.deepEqual(Object.keys(r.json.keys), ['serper', 'serpapi', 'jsearch', 'adzuna', 'brave', 'ziprecruiter', 'anthropic', 'gemini', 'groq', 'openrouter', 'openai', 'xai', 'mistral', 'deepseek']);
+  assert.deepEqual(Object.keys(r.json.keys), ['serper', 'serpapi', 'jsearch', 'adzuna', 'brave', 'ziprecruiter', 'fantastic', 'usajobs', 'jooble', 'findwork', 'anthropic', 'gemini', 'groq', 'openrouter', 'openai', 'xai', 'mistral', 'deepseek']);
   assert.ok(Object.values(r.json.keys).every((k) => k.label && k.adds && k.free && k.fields));
 
   mockCalls.length = 0;
@@ -198,4 +199,72 @@ test('test and remove keys', async () => {
   r = await alice.put('/api/me/keys', { serper: { key: '' }, adzuna: { appId: '', appKey: '' } });
   assert.deepEqual([r.json.keys.serper.set, r.json.keys.adzuna.set], [false, false]);
   assert.equal((await alice.get('/api/sources')).json.find((s) => s.name === 'websearch').enabled, false);
+});
+
+test('US job APIs (Active Jobs DB, USAJOBS, Jooble, Findwork): saved, used for searches, checked', async () => {
+  const FJ = 'fantastickey0123456789';
+  const JO = 'joobleSecretKey0123456789';
+  // USAJOBS needs the key and the email it was sent to
+  let r = await bob.put('/api/me/keys', { usajobs: { key: 'usajobskey0123456789' } });
+  assert.equal(r.status, 400);
+  assert.equal((await bob.put('/api/me/keys', { usajobs: { key: 'usajobskey0123456789', email: 'not-an-email' } })).status, 400);
+  r = await bob.put('/api/me/keys', {
+    fantastic: { key: FJ }, usajobs: { key: 'usajobskey0123456789', email: 'bob.dev@example.com' },
+    jooble: { key: JO }, findwork: { key: 'findworkkey0123456789' },
+  });
+  assert.equal(r.status, 200, r.body);
+  assert.ok(['fantastic', 'usajobs', 'jooble', 'findwork'].every((k) => r.json.keys[k].set));
+  assert.deepEqual(r.json.keys.usajobs.fields, { key: 'API key', email: 'Email the key was sent to' });
+
+  mockCalls.length = 0;
+  r = await bob.get('/api/search?stack=react,node&work=remote,hybrid,onsite');
+  assert.equal(r.status, 200);
+  for (const n of ['fantastic', 'usajobs', 'jooble', 'findwork']) assert.ok(r.json.status.find((x) => x.source === n).ok, n);
+  assert.ok(!r.body.includes(FJ) && !r.body.includes(JO));
+  const fj = mockCalls.filter((c) => c.host === 'data.fantastic.jobs');
+  assert.equal(fj.length, 1, 'one request for all the skills (billed per job)');
+  assert.equal(fj[0].headers.Authorization, `Bearer ${FJ}`);
+  const q = new URL(fj[0].url).searchParams;
+  assert.deepEqual([q.get('title'), q.get('location'), q.get('limit'), q.get('time_frame')], ['react OR node', '"United States"', '50', '7d']);
+  const usa = mockCalls.find((c) => c.host === 'data.usajobs.gov');
+  assert.deepEqual([usa.headers['User-Agent'], usa.headers['Authorization-Key'], usa.headers.Host], ['bob.dev@example.com', 'usajobskey0123456789', 'data.usajobs.gov']);
+  const jo = mockCalls.find((c) => c.host === 'jooble.org');
+  assert.equal(jo.method, 'POST');
+  assert.deepEqual(JSON.parse(jo.body).location, 'United States');
+  assert.equal(mockCalls.find((c) => c.host === 'findwork.dev').headers.Authorization, 'Token findworkkey0123456789');
+
+  // the jobs: career-site links (Greenhouse / Lever forms), yearly salaries, work types
+  const by = (src) => r.json.jobs.filter((j) => j.source === src);
+  const nw = by('fantastic').find((j) => j.company === 'Northwind Health');
+  assert.deepEqual([nw.url, nw.workType, nw.salaryMin, nw.platform], ['https://job-boards.greenhouse.io/northwind/jobs/5501', 'hybrid', 150000, 'greenhouse']);
+  const tw = by('fantastic').find((j) => j.company === 'Tidewater Payments');
+  assert.deepEqual([tw.workType, tw.salaryMin, tw.salaryMax], ['remote', 145600, 145600], '$70 an hour');
+  const gov = by('usajobs')[0];
+  assert.deepEqual([gov.workType, gov.salaryMin, gov.salaryMax, gov.company], ['remote', 117962, 153354, 'Technology Transformation Services · General Services Administration']);
+  assert.ok(by('jooble').some((j) => j.title === 'React Developer' && j.salaryMin === 95000 && j.url.startsWith('https://jooble.org/')));
+  assert.ok(by('findwork').some((j) => j.title === 'Frontend Engineer (React)' && j.workType === 'remote'));
+
+  r = await bob.get('/api/me/keys');
+  assert.deepEqual([r.json.keys.fantastic.usage.quota.remaining, r.json.keys.fantastic.usage.quota.limit, r.json.keys.fantastic.usage.quota.unit], [448, 500, 'jobs']);
+  assert.ok(r.json.keys.jooble.usage.calls >= 1);
+
+  // Check buttons
+  for (const [svc, re] of [['fantastic', /Active Jobs DB works: 448 of 500 jobs left/], ['usajobs', /USAJOBS works \(1 /], ['jooble', /Jooble works \(2 US/], ['findwork', /Findwork works \(1 /]]) {
+    r = await bob.post('/api/me/keys/test', { service: svc });
+    assert.equal(r.status, 200, r.body);
+    assert.match(r.json.note, re);
+  }
+  // a refused Jooble key: the error never shows the key (it sits in Jooble's URL)
+  await bob.put('/api/me/keys', { jooble: { key: 'bad-jooble-secret-99' } });
+  r = await bob.post('/api/me/keys/test', { service: 'jooble' });
+  assert.equal(r.status, 400);
+  assert.ok(!r.body.includes('bad-jooble-secret-99'), r.body);
+  r = await bob.get('/api/search?stack=vue&work=remote,hybrid,onsite');
+  assert.ok(!r.body.includes('bad-jooble-secret-99'));
+  assert.match(r.json.status.find((x) => x.source === 'jooble').error, /403 for https:\/\/jooble\.org\/api\/\*\*\*/);
+
+  // outside the US: USAJOBS and Jooble say so instead of searching
+  r = await bob.get('/api/search?stack=react&country=gb');
+  assert.match(r.json.status.find((x) => x.source === 'usajobs').note, /US government jobs only/);
+  await bob.put('/api/me/keys', { fantastic: { key: '' }, usajobs: { key: '', email: '' }, jooble: { key: '' }, findwork: { key: '' } });
 });

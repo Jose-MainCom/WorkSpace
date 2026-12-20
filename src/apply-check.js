@@ -15,7 +15,7 @@
 
 import { requiredYears, skillInfo, canonicalSkill } from './skills.js';
 import { platformOf } from './normalize.js';
-import { missingSkillsOf, SKILL_GAP } from './tailor.js';
+import { missingSkillsOf, skillGapAt } from './tailor.js';
 
 const SITE_HOW = {
   linkedin: 'Apply on LinkedIn while signed in (Easy Apply, or it sends you to the company site). LinkedIn forbids automated applying.',
@@ -91,13 +91,15 @@ export function applyCheck(profile, match) {
   if (match.tailorError && !(blockers.length && /description/i.test(match.tailorError))) add(blockers, 'tailor', `Tailoring failed: ${match.tailorError}`);
 
   // skills, years, work type, place, pay
-  // 4+ missing: a skill gap (needs you: decide whether to apply); 1-3: added to the tailored resume (Settings → Tailor)
+  // more missing than the tailored resume could take (and 4+): a skill gap (needs you: decide whether to apply); fewer:
+  // added to the tailored resume (Settings → Tailor: how many, `resume.addLimit`)
+  const gapAt = skillGapAt(match.resume?.addLimit);
   const study = missingSkillsOf(match, profile); // against the profile as it is now
   const added = (match.resume?.added || []).filter((s) => study.includes(s));
   // a gap = 4+ missing technologies; an AI's longer list of domain words ("scheduling", "accounting") only when the
   // job also fits badly
   const tech = study.filter((s) => skillInfo(canonicalSkill(s)).category !== 'other');
-  if (tech.length >= SKILL_GAP || (study.length >= SKILL_GAP && (job.fit ?? 100) < 50)) {
+  if (tech.length >= gapAt || (study.length >= gapAt && (job.fit ?? 100) < 50)) {
     add(blockers, 'skillgap', `Skill gap: the job asks for ${study.length} skills your resume doesn't show (${study.join(', ')}). Apply only if you can cover them; nothing was added to the resume.`);
   } else if (added.length) {
     add(warnings, 'skills', `Added to your tailored resume: ${added.join(', ')} (the job asks for ${added.length === 1 ? 'it' : 'them'}). Study ${added.length === 1 ? 'it' : 'them'} before you apply and be ready to talk about ${added.length === 1 ? 'it' : 'them'}.${study.length > added.length ? ` Also asks for: ${study.filter((s) => !added.includes(s)).join(', ')}.` : ''}`);

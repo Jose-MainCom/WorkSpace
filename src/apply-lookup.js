@@ -206,6 +206,8 @@ export function autofillData(profile, match, guess = false) {
       exportAffected: us === 'yes' ? 'no' : '', // the deemed export rule is about foreign nationals
       heardFrom: String(a.heardFrom || '').trim() || HEARD[platform] || 'Company website',
       country: REGIONS[cc] && cc !== 'any' ? REGIONS[cc] : '',
+      countryCode: cc && cc !== 'any' && cc.length === 2 ? cc.toUpperCase() : '',
+      ...placeParts(profile.location),
       acknowledgePolicies: yesNo(a.acknowledgePolicies),
       school: String(edu.school || '').slice(0, 120),
       degree: degreeLevel(edu.degree), // "Bachelor's Degree", as forms list it
@@ -219,4 +221,55 @@ export function autofillData(profile, match, guess = false) {
     // what the person typed into forms before (the extension fills the same questions with them)
     learned: [...prepared, ...(profile.learnedAnswers || []).map(({ q, label, kind, value, company }) => ({ q, label, kind, value, company }))],
   };
+}
+
+// ATS hosts whose first path part is the company ("jobs.lever.co/acme/…"), and those where the subdomain is
+const PATH_COMPANY = /^(boards|job-boards)\.greenhouse\.io$|^jobs\.lever\.co$|^jobs\.ashbyhq\.com$|^apply\.workable\.com$|^jobs\.smartrecruiters\.com$|^jobs\.jobvite\.com$|^ats\.rippling\.com$/i;
+const SUB_COMPANY = /^([a-z0-9-]+)\.(recruitee\.com|bamboohr\.com|breezy\.hr|applytojob\.com|teamtailor\.com|pinpointhq\.com|myworkdayjobs\.com|wd\d+\.myworkdayjobs\.com|jobvite\.com)$/i;
+const words = (slug) => String(slug || '').replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()).trim();
+
+/**
+ * A page that isn't a job in the queue: its job title and company, read from the page's title and address
+ * ("Job Application for Senior Engineer at Acme", "Acme - Senior Engineer", jobs.lever.co/acme/…).
+ */
+export function pageJob(pageUrl, pageTitle = '') {
+  let title = String(pageTitle || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+  let company = '';
+  const m = title.match(/^job application for (.+?) at (.+)$/i) || title.match(/^(.+?) (?:at|@) (.+?)(?: \| .*)?$/i);
+  if (m) [title, company] = [m[1], m[2]];
+  else {
+    const parts = title.split(/\s+[|–—-]\s+/);
+    if (parts.length > 1) {
+      // "Acme - Senior Engineer" (Lever) or "Senior Engineer | Acme Careers"
+      const t = parts.findIndex((p) => /engineer|developer|manager|designer|analyst|scientist|lead|architect|specialist|consultant/i.test(p));
+      if (t >= 0) { company = parts.filter((_, i) => i !== t)[0] || ''; title = parts[t]; }
+    }
+  }
+  try {
+    const u = new URL(pageUrl);
+    const host = u.hostname.replace(/^www\./, '');
+    const first = u.pathname.split('/').filter(Boolean)[0] || '';
+    const fromUrl = PATH_COMPANY.test(host) ? (first === 'embed' ? u.searchParams.get('for') : first) : (host.match(SUB_COMPANY)?.[1] || '');
+    if (!company && fromUrl) company = words(fromUrl);
+    if (!company && !PATH_COMPANY.test(host)) company = words(host.split('.').slice(-2)[0]); // careers.acme.com
+  } catch { /* not a web address */ }
+  return { title: title.replace(/\s*\|.*$/, '').trim().slice(0, 140), company: company.replace(/\s*(careers|jobs)$/i, '').trim().slice(0, 100) };
+}
+
+// US states and Canadian provinces, for "State" / "Province" lists that want the full name (or the code)
+const US_STATES = { AL: 'Alabama', AK: 'Alaska', AZ: 'Arizona', AR: 'Arkansas', CA: 'California', CO: 'Colorado', CT: 'Connecticut', DE: 'Delaware', DC: 'District of Columbia', FL: 'Florida', GA: 'Georgia', HI: 'Hawaii', ID: 'Idaho', IL: 'Illinois', IN: 'Indiana', IA: 'Iowa', KS: 'Kansas', KY: 'Kentucky', LA: 'Louisiana', ME: 'Maine', MD: 'Maryland', MA: 'Massachusetts', MI: 'Michigan', MN: 'Minnesota', MS: 'Mississippi', MO: 'Missouri', MT: 'Montana', NE: 'Nebraska', NV: 'Nevada', NH: 'New Hampshire', NJ: 'New Jersey', NM: 'New Mexico', NY: 'New York', NC: 'North Carolina', ND: 'North Dakota', OH: 'Ohio', OK: 'Oklahoma', OR: 'Oregon', PA: 'Pennsylvania', RI: 'Rhode Island', SC: 'South Carolina', SD: 'South Dakota', TN: 'Tennessee', TX: 'Texas', UT: 'Utah', VT: 'Vermont', VA: 'Virginia', WA: 'Washington', WV: 'West Virginia', WI: 'Wisconsin', WY: 'Wyoming', PR: 'Puerto Rico' };
+const CA_PROVINCES = { AB: 'Alberta', BC: 'British Columbia', MB: 'Manitoba', NB: 'New Brunswick', NL: 'Newfoundland and Labrador', NS: 'Nova Scotia', NT: 'Northwest Territories', NU: 'Nunavut', ON: 'Ontario', PE: 'Prince Edward Island', QC: 'Quebec', SK: 'Saskatchewan', YT: 'Yukon' };
+/** "Denver, CO" / "Austin, Texas, United States" -> { city, state: 'Colorado', stateCode: 'CO' } (state '' when unknown). */
+export function placeParts(location) {
+  const parts = String(location || '').split(',').map((x) => x.trim()).filter(Boolean);
+  const city = parts[0] || '';
+  for (const p of parts.slice(1)) {
+    const code = p.toUpperCase();
+    const named = (map) => Object.entries(map).find(([, n]) => n.toLowerCase() === p.toLowerCase());
+    if (US_STATES[code]) return { city, state: US_STATES[code], stateCode: code };
+    if (CA_PROVINCES[code]) return { city, state: CA_PROVINCES[code], stateCode: code };
+    const hit = named(US_STATES) || named(CA_PROVINCES);
+    if (hit) return { city, state: hit[1], stateCode: hit[0] };
+  }
+  return { city, state: '', stateCode: '' };
 }

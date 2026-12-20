@@ -2,7 +2,7 @@ import { ALL_SOURCES, REMOTE_ONLY } from './sources/index.js';
 import { discoverFromJobs, guessFromJobs } from './sources/boards.js';
 import { expandStack, matchDetails, salaryMatches, normalizeUrl, pickLink, platformRank, countriesIn } from './normalize.js';
 import { jobFit, candidateFrom } from './skills.js';
-import { blockedSites, withoutBlocked } from './blocked-sites.js';
+import { blockedSites, withoutBlocked, SOURCE_SITES } from './blocked-sites.js';
 
 /**
  * Apply all filters to normalized jobs. Pure function — easy to test.
@@ -16,8 +16,8 @@ export function filterJobs(jobs, opts) {
     fit = false, knownSkills = [], years = null, minFit = 0,
   } = opts;
   const candidate = fit ? candidateFrom({ stack, knownSkills, years }) : null;
-  // never Jobgether (and BLOCKED_SITES): their copies and their links
-  const blocked = blockedSites();
+  // never Jobgether (and BLOCKED_SITES, and the customer's own blocked sites): their copies and their links
+  const blocked = blockedSites(process.env, opts.blockSites);
   jobs = jobs.map((j) => withoutBlocked(j, blocked)).filter(Boolean);
 
   const expanded = expandStack(stack);
@@ -105,11 +105,17 @@ export async function fetchAllDetailed(opts, cache = null, { waitMs = null } = {
   const wanted = opts.sources?.length ? opts.sources : Object.keys(ALL_SOURCES);
   const onlyNonRemote = !opts.workTypes.includes('remote');
   const status = [];
+  const blocked = blockedSites(process.env, opts.blockSites);
 
   const active = wanted
     .map((n) => ALL_SOURCES[n])
     .filter(Boolean)
     .filter((s) => {
+      const site = SOURCE_SITES[s.name];
+      if (site && blocked.includes(site)) {
+        status.push({ source: s.name, skipped: `you blocked ${site} (Settings → Blocked job sites)` });
+        return false;
+      }
       if (onlyNonRemote && REMOTE_ONLY.has(s.name)) {
         status.push({ source: s.name, skipped: 'remote-only source' });
         return false;

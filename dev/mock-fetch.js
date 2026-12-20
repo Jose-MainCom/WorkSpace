@@ -176,6 +176,7 @@ const QUOTA_HEADERS = {
   'jsearch.p.rapidapi.com': { 'x-ratelimit-requests-limit': '200', 'x-ratelimit-requests-remaining': '187' },
   'api.search.brave.com': { 'X-RateLimit-Limit': '1, 2000', 'X-RateLimit-Remaining': '0, 1890' },
   'api.groq.com': { 'x-ratelimit-limit-requests': '1000', 'x-ratelimit-remaining-requests': '996' },
+  'data.fantastic.jobs': { 'x-api-jobs-limit': '500', 'x-api-jobs-remaining': '448', 'x-api-requests-limit': '100', 'x-api-requests-remaining': '97' },
 };
 
 // What a Google search for job pages returns: LinkedIn / Indeed / ZipRecruiter / Dice pages, a company
@@ -287,7 +288,29 @@ function chatFixture(u, init) {
 }
 const CHAT_HOSTS = ['generativelanguage.googleapis.com', 'api.groq.com', 'openrouter.ai', 'api.openai.com', 'api.x.ai', 'api.mistral.ai', 'api.deepseek.com'];
 
-const FIXTURES_ALL = { ...FIXTURES, ...FIXTURES_MORE, 'api.anthropic.com': claudeFixture, ...Object.fromEntries(CHAT_HOSTS.map((h) => [h, chatFixture])) };
+// Key APIs (src/sources/key-apis.js), shaped like their docs
+const KEY_API_FIXTURES = {
+  // Active Jobs DB (Fantastic.jobs): a JSON array
+  'data.fantastic.jobs': () => ([
+    { id: 2506058001, title: 'Senior React Engineer', organization: 'Northwind Health', url: 'https://job-boards.greenhouse.io/northwind/jobs/5501', date_posted: ago(1).slice(0, 23), locations_normalized: ['Boston, Massachusetts, United States'], location_type: null, source: 'greenhouse', source_type: 'ats', ai_work_arrangement: 'Hybrid', ai_salary_min_value: 150000, ai_salary_max_value: 175000, ai_salary_unit_text: 'YEAR', ai_key_skills: ['React', 'TypeScript', 'GraphQL'], ai_employment_type: ['FULL_TIME'], description_text: 'Hybrid, 2 days in our Boston office. React and TypeScript.' },
+    { id: 2506058002, title: 'Node.js Backend Developer', organization: 'Tidewater Payments', url: 'https://jobs.lever.co/tidewater/8c1d2e3f', date_posted: ago(2).slice(0, 23), locations_normalized: ['United States'], location_type: 'TELECOMMUTE', source: 'lever.co', source_type: 'ats', ai_work_arrangement: 'Remote Solely', ai_salary_value: 70, ai_salary_unit_text: 'HOUR', ai_key_skills: ['Node.js', 'PostgreSQL'], ai_employment_type: ['CONTRACTOR'], description_text: 'Fully remote contract. Node.js services on AWS.' },
+  ]),
+  // USAJOBS search
+  'data.usajobs.gov': () => ({ LanguageCode: 'EN-US', SearchResult: { SearchResultCount: 1, SearchResultCountAll: 1, SearchResultItems: [
+    { MatchedObjectId: '812345600', MatchedObjectDescriptor: { PositionID: 'GSA-26-0042', PositionTitle: 'IT Specialist (Application Software) - React', PositionURI: 'https://www.usajobs.gov:443/job/812345600', ApplyURI: ['https://www.usajobs.gov:443/job/812345600/apply'], PositionLocationDisplay: 'Anywhere in the U.S. (remote job)', PositionLocation: [{ LocationName: 'Anywhere in the U.S. (remote job)', CountryCode: 'United States' }], OrganizationName: 'Technology Transformation Services', DepartmentName: 'General Services Administration', JobCategory: [{ Name: 'Information Technology Management', Code: '2210' }], PositionSchedule: [{ Name: 'Full-time', Code: '1' }], QualificationSummary: 'Experience building web applications with React and Node.js.', PositionRemuneration: [{ MinimumRange: '117962', MaximumRange: '153354', RateIntervalCode: 'PA', Description: 'Per Year' }], PublicationStartDate: ago(3).slice(0, 19), UserArea: { Details: { JobSummary: 'Build digital services for the public with React and TypeScript.', RemoteIndicator: true } } } },
+  ], UserArea: { NumberOfPages: '1', IsRadialSearch: false } } }),
+  // Jooble: POST /api/<key>
+  'jooble.org': (u, init) => (/bad/.test(u.pathname) ? { __status: 403 } : { totalCount: 2, jobs: [
+    { id: 7120000001, title: '<b>React</b> Developer', location: 'Phoenix, AZ', snippet: '&nbsp;...build <b>React</b> apps for our clinics. On-site in Phoenix...', salary: '$95k - $115k', source: 'careers.desertmed.com', type: 'Full-time', link: 'https://jooble.org/desc/7120000001', company: 'Desert Medical Group', updated: ago(1).slice(0, 19) },
+    { id: 7120000002, title: 'Remote Node.js Engineer', location: 'Remote', snippet: 'Fully remote Node.js role...', salary: '', source: 'example-board.com', type: 'Contract', link: 'https://jooble.org/desc/7120000002', company: 'Granite Apps', updated: ago(2).slice(0, 19) },
+  ] }),
+  // Findwork.dev
+  'findwork.dev': () => ({ count: 1, next: null, previous: null, results: [
+    { id: 'fw-81234', role: 'Frontend Engineer (React)', company_name: 'Lattice Robotics', company_num_employees: '51-200', employment_type: 'full time', location: 'Seattle, WA', remote: true, logo: null, url: 'https://findwork.dev/81234/frontend-engineer-react-at-lattice-robotics', text: '<p>Remote-friendly. React, TypeScript and WebGL.</p>', date_posted: ago(2), keywords: ['react', 'typescript'], source: 'Hackernews' },
+  ] }),
+};
+
+const FIXTURES_ALL = { ...FIXTURES, ...FIXTURES_MORE, ...KEY_API_FIXTURES, 'api.anthropic.com': claudeFixture, ...Object.fromEntries(CHAT_HOSTS.map((h) => [h, chatFixture])) };
 
 /** Every request the mock answered: { host, method, url, body } — lets tests count API calls. */
 export const mockCalls = [];
@@ -318,6 +341,8 @@ export function installMockFetch() {
     }
     const fx = FIXTURES_ALL[u.host];
     if (!fx) return new Response('not mocked', { status: 503 });
-    return json(fx(u, init), 200, QUOTA_HEADERS[u.host]);
+    const body = fx(u, init);
+    if (body?.__status) return json({ error: 'refused' }, body.__status);
+    return json(body, 200, QUOTA_HEADERS[u.host]);
   };
 }

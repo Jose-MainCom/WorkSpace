@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Job Collector Autofill",
-  "version": "1.2.2",
+  "version": "1.3.2",
   "description": "Fills job application forms from your Job Collector profile, attaches the tailored resume and, when you start it from Job Collector, submits company forms (Greenhouse, Lever, Ashby, Workable) for you.",
   "permissions": [
     "storage",
@@ -38,7 +38,22 @@
         "https://*.pinpointhq.com/*",
         "https://*.myworkdayjobs.com/*",
         "https://ats.rippling.com/*",
-        "https://*.jobvite.com/*"
+        "https://*.jobvite.com/*",
+        "https://*.icims.com/*",
+        "https://*.taleo.net/*",
+        "https://*.successfactors.com/*",
+        "https://*.successfactors.eu/*",
+        "https://*.oraclecloud.com/hcmUI/CandidateExperience/*",
+        "https://jobs.gem.com/*",
+        "https://app.dover.com/*",
+        "https://recruiting.paylocity.com/*",
+        "https://*.ultipro.com/*",
+        "https://*.freshteam.com/*",
+        "https://*.zohorecruit.com/*",
+        "https://*.personio.com/*",
+        "https://*.personio.de/*",
+        "https://www.comeet.com/*",
+        "https://*.workable.com/*"
       ],
       "js": [
         "fill.js",

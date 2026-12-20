@@ -796,3 +796,16 @@ button.aa-tile:hover { border-color: var(--line-2); }
 .aan-list .field label { font-weight: 600; }
 .aan-list select, .aan-list input, .aan-list textarea { width: 100%; }
 .btn.primary-soft { background: #eef2ff; border-color: #c7d2fe; color: #3730a3; }
+
+/* Settings → Blocked job sites */
+.block-sites { display: flex; flex-wrap: wrap; gap: 6px 8px; }
+.block-site { border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px 4px 8px; gap: 6px; background: var(--panel); cursor: pointer; }
+.block-site .meta { font-size: 11px; }
+.block-site.on { border-color: #fca5a5; background: #fef2f2; }
+.block-site.on .meta { color: #991b1b; }
+
+/* Settings → Tailor: missing skills to add */
+.ts-skills { margin-top: 10px; display: grid; gap: 4px; max-width: 640px; }
+.ts-skills label { font-weight: 600; font-size: 13px; }
+.ts-skills select { max-width: 260px; }
+.ts-skills .meta { margin: 0; }

@@ -37,6 +37,7 @@ Options:
       --pages <n>           Max pages per paged source (default: 3)
       --platforms <list>    Job sites whose links rank first (default: ziprecruiter,indeed,jobright,linkedin,lensa)
       --platforms-only      Keep only jobs with a link on those sites
+      --block <list>        Job sites not to search, e.g. "linkedin,dice.com"
       --wide                Wider search: also Google (LinkedIn, Indeed, ZipRecruiter, Dice, career sites)
                             and 5 pages per paid API. Needs SERPER_API_KEY, BRAVE_API_KEY or SERPAPI_KEY
       --deep                Deep search: --wide plus one Google query per skill on each job site
@@ -90,6 +91,7 @@ async function main() {
       pages: { type: 'string' },
       platforms: { type: 'string' },
       'platforms-only': { type: 'boolean' },
+      block: { type: 'string' },
       wide: { type: 'boolean' },
       deep: { type: 'boolean' },
       format: { type: 'string', short: 'f' },

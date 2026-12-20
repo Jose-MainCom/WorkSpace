@@ -11,7 +11,7 @@ import { getDb } from './store.js';
 import { searchOptions, applicationPacket } from './profiles.js';
 import { withUserKeys } from './user-keys.js';
 import { tailorPendingMatches, cleanDescription } from './tailor.js';
-import { isBlockedJob } from './blocked-sites.js';
+import { isBlockedJob, blockedSites, withUserBlocks } from './blocked-sites.js';
 
 export const MATCH_STATUSES = ['new', 'saved', 'applied', 'interview', 'offer', 'rejected', 'skipped'];
 const KEEP_PER_PROFILE = 1000;
@@ -39,7 +39,9 @@ export async function runProfile(profileId, { cache = null, waitMs = 60_000, rea
     // "Search now" (manual) is a deep search: Google per skill and job site, more pages from the paid APIs.
     // Scheduled runs go as deep as the profile's autopilot setting says.
     // The profile owner's own Serper / Adzuna keys (Settings), if they added any.
-    const opts = withUserKeys(searchOptions(profile, { depth: reason === 'manual' ? 'deep' : undefined }), users.get(profile.userId));
+    const owner = users.get(profile.userId);
+    // + the sites the owner blocked (Settings → Blocked job sites): not searched, their links dropped
+    const opts = withUserBlocks(withUserKeys(searchOptions(profile, { depth: reason === 'manual' ? 'deep' : undefined }), owner), owner);
     const { jobs: raw, status } = await fetchAllDetailed(opts, cache, { waitMs });
     const found = filterJobs(raw, opts);
 
@@ -89,10 +91,11 @@ export function queueJobs(profile, jobs, { runAt = new Date().toISOString(), rea
     known.add(m.titleKey);
   }
   const fresh = [];
+  const blocked = blockedSites(process.env, getDb().users.get(profile.userId)?.blockedSites);
   for (const j of jobs) {
     const keys = [normalizeUrl(j.url), titleKey(j)];
     if (keys.some((k) => known.has(k))) continue;
-    if (isBlockedJob(j)) continue; // Jobgether (Gmail alerts don't go through filterJobs)
+    if (isBlockedJob(j, blocked)) continue; // Jobgether + the owner's blocked sites (Gmail alerts skip filterJobs)
     keys.forEach((k) => known.add(k)); // the same job twice in one batch counts once
     fresh.push(j);
   }

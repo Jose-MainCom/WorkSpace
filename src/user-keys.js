@@ -1,5 +1,5 @@
 // Job-search API keys a customer adds in Settings → Gmail & account: their own Serper, SerpApi, JSearch,
-// Adzuna, Brave and ZipRecruiter keys, plus keys for Tailor's AI services (tailor.js, ai-providers.js: Claude, Gemini,
+// Adzuna, Brave, ZipRecruiter, Active Jobs DB, USAJOBS, Jooble and Findwork keys (sources/key-apis.js), plus keys for Tailor's AI services (tailor.js, ai-providers.js: Claude, Gemini,
 // Groq, OpenRouter, ChatGPT, Grok, Mistral, DeepSeek) (the same ones the server can have in .env). Their searches and their
 // profiles' autopilot runs use their own keys first (their credits, not the service's), then the server's.
 //
@@ -15,7 +15,9 @@
 //   Brave    X-RateLimit-Remaining / -Limit headers (2nd value = month), only on plans with a monthly quota.
 //   Groq     x-ratelimit-remaining-requests / -limit-requests headers: requests left today.
 //   OpenRouter its key API (free), checked by "Test": free-model requests left today when it says.
-//   Serper, Adzuna, ZipRecruiter don't report it: we show how many requests this service made with the key.
+//   Active Jobs DB  x-api-jobs-remaining / -limit headers: jobs left (each job returned costs one).
+//   Serper, Adzuna, ZipRecruiter, USAJOBS, Jooble, Findwork don't report it: we show how many requests this service
+//   made with the key.
 
 import { seal, unseal } from './auth.js';
 import { getDb } from './store.js';
@@ -23,6 +25,7 @@ import { getJson } from './sources/http.js';
 import { UserError } from './options.js';
 import { KEYS, USAGE } from './sources/keys.js';
 import { AI_PROVIDERS } from './ai-providers.js';
+import { usajobsHeaders } from './sources/key-apis.js';
 
 export { KEYS, apiKey, isOwnKey, ownKeyNames, adzunaCreds } from './sources/keys.js';
 
@@ -58,6 +61,26 @@ export const USER_KEY_SERVICES = {
     adds: 'ZipRecruiter\'s own job search',
     free: 'not free: only for approved ZipRecruiter partners',
   },
+  fantastic: {
+    label: 'Active Jobs DB (Fantastic.jobs)', fields: { key: 'FANTASTIC_JOBS_API_KEY' }, quota: 'headers', url: 'https://fantastic.jobs/api',
+    adds: 'New jobs from company career sites and hiring systems (Workday, Greenhouse, Lever and 70 more): many 🤖 forms to auto-apply',
+    free: '14-day free trial, no card: 500 jobs, 100 requests (each search uses 1 request and up to 50 jobs); then from $45 a month',
+  },
+  usajobs: {
+    label: 'USAJOBS', fields: { key: 'USAJOBS_API_KEY', email: 'USAJOBS_EMAIL' }, quota: 'none', url: 'https://developer.usajobs.gov/apirequest/',
+    adds: 'US government (federal) jobs from the official USAJOBS feed, many remote',
+    free: 'free key from the US government: fill in the API request form, the key is emailed to you',
+  },
+  jooble: {
+    label: 'Jooble', fields: { key: 'JOOBLE_API_KEY' }, quota: 'none', url: 'https://jooble.org/api/about',
+    adds: 'US jobs Jooble gathers from thousands of job sites and company pages (links open on Jooble)',
+    free: 'free key (request form, emailed): 100 requests a day',
+  },
+  findwork: {
+    label: 'Findwork', fields: { key: 'FINDWORK_API_KEY' }, quota: 'none', url: 'https://findwork.dev/developers/',
+    adds: 'Software developer jobs, remote and on-site',
+    free: 'free key when you sign up (daily request limit)',
+  },
   // Tailor (AI): one key per AI service, listed on the Tailor page (ai-providers.js)
   ...Object.fromEntries(Object.entries(AI_PROVIDERS).map(([id, p]) => [id, {
     label: p.label, fields: { key: p.env }, quota: id === 'groq' ? 'headers' : 'none', url: p.url, group: 'tailor',
@@ -68,7 +91,7 @@ export const USER_KEY_SERVICES = {
 const ALL_FIELDS = Object.entries(USER_KEY_SERVICES)
   .flatMap(([service, s]) => Object.entries(s.fields).map(([field, env]) => ({ service, field, env })));
 const SERVICE_OF = Object.fromEntries(ALL_FIELDS.map((f) => [f.env, f.service]));
-const FIELD_LABEL = { appId: 'App ID', appKey: 'App Key', key: 'API key' };
+const FIELD_LABEL = { appId: 'App ID', appKey: 'App Key', key: 'API key', email: 'Email the key was sent to' };
 
 /** The customer's keys, readable: { SERPER_API_KEY: '...', ... } (unreadable ones left out). */
 export function userKeys(user) {
@@ -104,6 +127,12 @@ export function quotaFromHeaders(service, headers) {
     const remaining = num(h('x-ratelimit-requests-remaining'));
     const limit = num(h('x-ratelimit-requests-limit'));
     return remaining == null ? null : { remaining, limit };
+  }
+  if (service === 'fantastic') {
+    // jobs left (each job returned costs one; requests run out much later)
+    const remaining = num(h('x-api-jobs-remaining'));
+    const limit = num(h('x-api-jobs-limit'));
+    return remaining == null ? null : { remaining, limit, unit: 'jobs' };
   }
   if (service === 'groq') {
     const remaining = num(h('x-ratelimit-remaining-requests'));
@@ -226,6 +255,7 @@ export function saveKeys(user, body = {}) {
     for (const [field, env] of Object.entries(s.fields)) {
       if (input[field] === undefined) continue;
       const v = clean(input[field]);
+      if (v && field === 'email' && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)) throw new UserError(`Enter the email address your ${s.label} key was sent to.`);
       if (v) next[env] = seal(v); else delete next[env];
       changed = true;
     }
@@ -289,6 +319,31 @@ export async function testKey(user, service) {
       const qs = new URLSearchParams({ app_id: keys.ADZUNA_APP_ID, app_key: keys.ADZUNA_APP_KEY, what: 'developer', results_per_page: '1', 'content-type': 'application/json' });
       const d = await getJson(`https://api.adzuna.com/v1/api/jobs/us/search/1?${qs}`, http);
       return { ok: true, note: `Adzuna works (${Number(d.count || 0).toLocaleString('en-US')} US developer jobs listed).` };
+    }
+    if (service === 'fantastic') {
+      // 1 request and at most 1 job credit
+      await getJson(`https://data.fantastic.jobs/v1/active-ats?${new URLSearchParams({ time_frame: '24h', limit: '1', title: 'developer' })}`, {
+        headers: { Authorization: `Bearer ${key}` }, ...http,
+      });
+      const q = getDb().users.get(user.id).apiUsage?.fantastic?.quota;
+      return { ok: true, note: `Active Jobs DB works${q ? `: ${q.remaining.toLocaleString('en-US')} of ${q.limit != null ? q.limit.toLocaleString('en-US') : '?'} jobs left` : ''} (this check used 1 request and up to 1 job).` };
+    }
+    if (service === 'usajobs') {
+      const d = await getJson(`https://data.usajobs.gov/api/search?${new URLSearchParams({ Keyword: 'developer', ResultsPerPage: '1' })}`, {
+        headers: usajobsHeaders({ key: keys.USAJOBS_API_KEY, email: keys.USAJOBS_EMAIL }), ...http,
+      });
+      return { ok: true, note: `USAJOBS works (${Number(d.SearchResult?.SearchResultCountAll || 0).toLocaleString('en-US')} "developer" jobs listed).` };
+    }
+    if (service === 'jooble') {
+      const d = await getJson(`https://jooble.org/api/${encodeURIComponent(key)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, hide: key,
+        body: JSON.stringify({ keywords: 'developer', location: 'United States', page: 1, ResultOnPage: 1 }), ...http,
+      });
+      return { ok: true, note: `Jooble works (${Number(d.totalCount || 0).toLocaleString('en-US')} US "developer" jobs; this check used 1 of your 100 requests today).` };
+    }
+    if (service === 'findwork') {
+      const d = await getJson(`https://findwork.dev/api/jobs/?${new URLSearchParams({ search: 'developer' })}`, { headers: { Authorization: `Token ${key}` }, ...http });
+      return { ok: true, note: `Findwork works (${Number(d.count || 0).toLocaleString('en-US')} "developer" jobs).` };
     }
     if (service === 'anthropic') {
       // The Models API lists the models this key can use and costs nothing.

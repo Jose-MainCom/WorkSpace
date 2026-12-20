@@ -35,7 +35,13 @@
 //                                  description, tailor?}  -> add the job to the apply queue (tailor = tailor it now)
 //   POST   /api/matches/:id/prepare {resume?, again?, description?}   -> ⚡ Auto apply for one job: description, letter (+ resume) and the
 //                                                      "before you apply" check (apply-check.js). Never submits.
+//   GET|PUT /api/me/blocked-sites {sites}          -> job sites this account never searches (names or domains)
 //   POST   /api/profiles/:id/skip {ids, undo?}      -> ⚡ Auto apply: skip those jobs (new/saved -> skipped), or undo
+//   GET    /api/profiles/:id/resume.pdf|.docx|.txt  -> the profile's resume as a file (no job): the extension attaches it
+//                                                      on pages that aren't in the queue (GET /api/me/autofill answers
+//                                                      those with a stand-in job "profile:<id>": the profile used last)
+//   POST   /api/profiles/:id/recheck                -> ⚡ Auto apply: prepared jobs checked again with the settings as they
+//                                                      are now (added skills, fit, check); free, no AI
 //   POST   /api/matches/:id/answers {answers:[{label, value}]}  -> the person's answers to its form's open required
 //                                                      questions (form-preflight.js): saved answers; jobs checked again
 //   POST   /api/matches/:id/form                     -> 🤖 the same job on the company's own Greenhouse / Lever / Ashby /
@@ -73,7 +79,7 @@ import { getDb, storageMode } from './store.js';
 import { UserError } from './options.js';
 import { validateProfile, profilesFor, canAccess, MAX_PROFILES, resumeFileName, coverLetterFileName } from './profiles.js';
 import { applyCheck, withConfirmed } from './apply-check.js';
-import { findMatchForUrl, autofillData, learnAnswers, cleanLearned } from './apply-lookup.js';
+import { findMatchForUrl, autofillData, learnAnswers, cleanLearned, pageJob } from './apply-lookup.js';
 import { answerQuestions, skillNotes } from './form-answers.js';
 import { preflightForm, answerGaps } from './form-preflight.js';
 import { runProfile, queueJobs, MATCH_STATUSES } from './autopilot.js';
@@ -86,10 +92,13 @@ import { matchesToCsv } from './output.js';
 import { setupWarnings } from './platform.js';
 import { keysView, saveKeys, testKey, refreshQuotas } from './user-keys.js';
 import { filterMatches, sortMatches, facets, hasFilters } from './queue-filter.js';
-import { parseJob, tailorMatch, saveTailored, tailorView, saveTailorSettings, testTailor, listModels, loadDescription, cleanDescription, jobFromFields, MAX_DESCRIPTION, refreshedRulesResume, refitJob, findCompanyForm, autoFormOf } from './tailor.js';
-import { resumePdf, resumeDocx, letterPdf, letterDocx, letterPlainText } from './resume-doc.js';
+import { parseJob, tailorMatch, saveTailored, tailorView, saveTailorSettings, testTailor, listModels, loadDescription, cleanDescription, jobFromFields, MAX_DESCRIPTION, refreshedRulesResume, refitJob, findCompanyForm, autoFormOf, tailorSettings, withSkillLimit, resumeRules } from './tailor.js';
+import { resumePdf, resumeDocx, resumePlainText, letterPdf, letterDocx, letterPlainText } from './resume-doc.js';
 import { platformOf, normalizeUrl } from './normalize.js';
-import { hiddenMatch } from './blocked-sites.js';
+import { hiddenMatch, blockedSites, cleanBlockedSites, KNOWN_SITES, MAX_BLOCKED } from './blocked-sites.js';
+
+/** The sites hidden in a profile's queue: everyone's, plus its owner's own blocked sites. */
+const ownerBlocks = (p) => blockedSites(process.env, getDb().users.get(p.userId)?.blockedSites);
 
 export async function readJson(req, max = 64_000) {
   const body = await new Promise((resolve, reject) => {
@@ -113,7 +122,8 @@ const json = (res, status, body, headers = {}) => {
 function profileView(p, { withStats = true } = {}) {
   if (!withStats) return p;
   const counts = {};
-  for (const m of getDb().matches.filter((x) => x.profileId === p.id && !hiddenMatch(x))) counts[m.status] = (counts[m.status] || 0) + 1;
+  const blocked = ownerBlocks(p);
+  for (const m of getDb().matches.filter((x) => x.profileId === p.id && !hiddenMatch(x, blocked))) counts[m.status] = (counts[m.status] || 0) + 1;
   return { ...p, counts };
 }
 
@@ -184,6 +194,18 @@ export async function handleApi(req, res, url, ctx) {
       return json(res, 200, { ...r, keys: keysView(getDb().users.get(user.id)) }), true;
     }
 
+    // ------------------------------------------------------------ job sites this account never searches
+    if (pathname === '/api/me/blocked-sites' && m === 'GET') {
+      return json(res, 200, { sites: user.blockedSites || [], known: KNOWN_SITES, always: blockedSites(process.env), max: MAX_BLOCKED }), true;
+    }
+    if (pathname === '/api/me/blocked-sites' && m === 'PUT') {
+      const { sites } = await readJson(req, 20_000);
+      const r = cleanBlockedSites(sites);
+      if (r.bad.length) throw new UserError(`Not a job site: ${r.bad.slice(0, 3).join(', ')} (use a name like LinkedIn or a domain like dice.com).`);
+      const u = getDb().users.update(user.id, { blockedSites: r.sites });
+      return json(res, 200, { sites: u.blockedSites }), true;
+    }
+
     if (pathname === '/api/me/google' && m === 'DELETE') {
       if (!user.passwordHash) throw new UserError('Set a password first (Change password), or you could not log in any more.');
       getDb().users.update(user.id, { googleSub: null, googleEmail: null });
@@ -245,21 +267,36 @@ export async function handleApi(req, res, url, ctx) {
     // ------------------------------------------------------------ tailor
     if (pathname === '/api/me/tailor' && m === 'GET') return json(res, 200, tailorView(user)), true;
     if (pathname === '/api/me/tailor' && m === 'PUT') {
-      return json(res, 200, tailorView(saveTailorSettings(user, await readJson(req, 8000)))), true;
+      const before = tailorSettings(user).maxAddedSkills;
+      const saved = saveTailorSettings(user, await readJson(req, 8000));
+      // a new number of added skills: the prepared jobs' resumes and checks follow it right away (free, no AI)
+      let rechecked = null;
+      if (tailorSettings(saved).maxAddedSkills !== before) {
+        rechecked = { jobs: 0, changed: 0 };
+        for (const p of getDb().profiles.filter((x) => x.userId === user.id)) {
+          const r = recheckProfile(saved, p);
+          rechecked.jobs += r.matches.length;
+          rechecked.changed += r.changed;
+        }
+      }
+      return json(res, 200, { ...tailorView(saved), ...(rechecked && { rechecked }) }), true;
     }
     // the autofill browser extension (extension/): the queued job for the application page it is on, and what to fill
     if (pathname === '/api/me/autofill' && m === 'GET') {
       if (ctx.rateLimited(`autofill:${user.id}`, 60)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
-      const found = findMatchForUrl(user, url.searchParams.get('url') || '', url.searchParams.get('match') || '');
-      if (!found) return json(res, 404, { error: 'This page isn\'t a job in your Job Collector queue. Open the job from Review & apply (Open job, or ▶ Apply one by one) first.' }), true;
-      return json(res, 200, autofillData(getDb().profiles.get(found.match.profileId), found.match, found.guess)), true;
+      const pageUrl = url.searchParams.get('url') || '';
+      const found = findMatchForUrl(user, pageUrl, url.searchParams.get('match') || '');
+      if (found) return json(res, 200, autofillData(getDb().profiles.get(found.match.profileId), found.match, found.guess)), true;
+      // not a job in the queue: still filled, from the profile used last (its resume, standard and saved answers)
+      const p = !url.searchParams.get('match') && fillProfile(user, url.searchParams.get('profile') || '');
+      if (!p) return json(res, 404, { error: 'This page isn\'t a job in your Job Collector queue, and you have no profile to fill it from. Add a profile, or open the job from Review & apply first.' }), true;
+      return json(res, 200, pageData(p, pageMatch(p, pageUrl, url.searchParams.get('title') || ''))), true;
     }
     if (pathname === '/api/me/autofill/learn' && m === 'POST') {
-      if (ctx.rateLimited(`learn:${user.id}`, 30)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
+      if (ctx.rateLimited(`learn:${user.id}`, 60)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
       const body = await readJson(req, 200_000);
-      const match = getDb().matches.get(String(body.matchId || ''));
-      const profile = match && getDb().profiles.get(match.profileId);
-      if (!match || !canAccess(user, profile)) return json(res, 404, { error: 'No such job in your queue.' }), true;
+      const { match, profile } = extMatch(user, body) || {};
+      if (!match) return json(res, 404, { error: 'No such job in your queue.' }), true;
       const { learned, saved } = learnAnswers(profile, body.answers, match.job.company || '');
       if (saved) getDb().profiles.update(profile.id, { learnedAnswers: learned });
       return json(res, 200, { saved, total: learned.length, learned: learned.map(({ q, label, kind, value, company }) => ({ q, label, kind, value, company })) }), true;
@@ -267,11 +304,10 @@ export async function handleApi(req, res, url, ctx) {
     if (pathname === '/api/me/autofill/answer' && m === 'POST') {
       if (ctx.rateLimited(`answer:${user.id}`, 30)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
       const body = await readJson(req, 200_000);
-      const match = getDb().matches.get(String(body.matchId || ''));
-      const profile = match && getDb().profiles.get(match.profileId);
-      if (!match || !canAccess(user, profile)) return json(res, 404, { error: 'No such job in your queue.' }), true;
+      const { match, profile } = extMatch(user, body) || {};
+      if (!match) return json(res, 404, { error: 'No such job in your queue.' }), true;
       const r = await answerQuestions(user, profile, match, body.questions);
-      getDb().matches.update(match.id, { formAnswers: r.formAnswers });
+      if (!match.page) getDb().matches.update(match.id, { formAnswers: r.formAnswers });
       return json(res, 200, { answers: r.answers, engine: r.engine, why: r.why, who: r.who, model: r.model }), true;
     }
     if (pathname === '/api/me/tailor/models' && m === 'GET') {
@@ -321,6 +357,22 @@ export async function handleApi(req, res, url, ctx) {
       const p = profiles.get(seg[2]);
       if (!canAccess(user, p)) return json(res, 404, { error: 'No such profile.' }), true;
       if (seg.length === 3 && m === 'GET') return json(res, 200, { profile: profileView(p) }), true;
+      // the profile's resume as a file (laid out like the tailored ones, for no job in particular): the autofill
+      // extension attaches it on application pages that aren't in the queue
+      const baseFile = seg.length === 4 && seg[3].match(/^resume\.(pdf|docx|txt)$/);
+      if (baseFile && m === 'GET') {
+        if (!String(p.resumeText || '').trim()) return json(res, 404, { error: 'This profile has no resume: add it in the profile editor.' }), true;
+        const { changes, ownSkills, ...doc } = resumeRules(p, { title: '', description: '' }, { matchedSkills: [] });
+        const kind = baseFile[1];
+        const body = kind === 'pdf' ? resumePdf(doc) : kind === 'docx' ? resumeDocx(doc) : Buffer.from(`${resumePlainText(doc)}\n`);
+        res.writeHead(200, {
+          'Content-Type': { pdf: 'application/pdf', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', txt: 'text/plain; charset=utf-8' }[kind],
+          'Content-Disposition': `attachment; filename="${resumeFileName(p, null, kind)}"`, 'Content-Length': body.length,
+          'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store',
+        });
+        res.end(body);
+        return true;
+      }
       if (seg.length === 3 && m === 'PUT') {
         const { userId, id, createdAt, lastRun, lastRunAt, nextRunAt, ...input } = await readJson(req);
         const next = validateProfile(input, p);
@@ -363,7 +415,8 @@ export async function handleApi(req, res, url, ctx) {
         const status = url.searchParams.get('status');
         const limit = Math.min(Number(url.searchParams.get('limit')) || (csv ? 5000 : 200), csv ? 5000 : 1000);
         const params = Object.fromEntries(url.searchParams);
-        const stage = matches.filter((x) => x.profileId === p.id && (!status || status.split(',').includes(x.status)) && !hiddenMatch(x));
+        const blocked = ownerBlocks(p);
+        const stage = matches.filter((x) => x.profileId === p.id && (!status || status.split(',').includes(x.status)) && !hiddenMatch(x, blocked));
         // Filters and sort (default: newest run first; within a run, the search's best-first order).
         const filtered = sortMatches(filterMatches(stage, params), params.sort);
         // pages (Review & apply): ?page=2&perPage=20; without page, the first `limit` jobs
@@ -406,6 +459,11 @@ export async function handleApi(req, res, url, ctx) {
           done.push(id);
         }
         return json(res, 200, { ids: done, status: undo === true ? 'restored' : 'skipped' }), true;
+      }
+      // settings changed (Tailor's number of added skills, the profile…): the prepared jobs checked again, free
+      if (seg[3] === 'recheck' && seg.length === 4 && m === 'POST') {
+        if (ctx.rateLimited(`recheck:${user.id}`, 30)) return json(res, 429, { error: 'Too many re-checks: wait a minute.' }), true;
+        return json(res, 200, recheckProfile(user, p)), true;
       }
       // the same "check first" reason confirmed on many jobs at once; only this profile's jobs still to apply to
       if (seg[3] === 'confirm' && seg.length === 4 && m === 'POST') {
@@ -722,4 +780,74 @@ function confirmPatch(item, confirm = [], unconfirm = []) {
   for (const k of (Array.isArray(confirm) ? confirm : []).slice(0, 20)) if (typeof k === 'string' && KIND.test(k) && !confirmed[k]) confirmed[k] = now;
   for (const k of (Array.isArray(unconfirm) ? unconfirm : []).slice(0, 20)) if (typeof k === 'string') delete confirmed[k];
   return { confirmed, ...(item.check && { check: withConfirmed(item.check, confirmed) }) };
+}
+
+/**
+ * ⚡ Auto apply → re-check: the profile's prepared jobs (new / saved, with a check) checked again against the settings
+ * as they are now: fit from the profile, the tailored resume's added skills under the Tailor setting's number, then the
+ * "before you apply" check. Free (no AI, no job-site requests). Only jobs whose result changed are written.
+ * { matches: [{ id, check, confirmed, formGaps }], changed, levels: { ready, review, blocked } }
+ */
+function recheckProfile(user, p) {
+  const { matches } = getDb();
+  const limit = tailorSettings(user).maxAddedSkills;
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const out = [];
+  let changed = 0;
+  const levels = { ready: 0, review: 0, blocked: 0 };
+  for (const x of matches.filter((y) => y.profileId === p.id && ['new', 'saved'].includes(y.status) && y.check)) {
+    const job = refitJob(p, x);
+    const resume = withSkillLimit({ ...x, job }, p, limit);
+    const next = { ...x, job, ...(resume && { resume }) };
+    const check = applyCheck(p, next);
+    const patch = {};
+    if (!same([job.fit, job.missingSkills, job.matchedSkills], [x.job.fit, x.job.missingSkills, x.job.matchedSkills])) patch.job = job;
+    if (resume) patch.resume = resume;
+    if (!same({ ...check, at: 0 }, { ...x.check, at: 0 })) patch.check = check;
+    const saved = Object.keys(patch).length ? matches.update(x.id, patch) : x;
+    if (patch.resume || patch.check) changed++;
+    levels[saved.check.level] = (levels[saved.check.level] || 0) + 1;
+    out.push({ id: saved.id, check: saved.check, confirmed: saved.confirmed, ...(saved.formGaps && { formGaps: saved.formGaps }) });
+  }
+  return { matches: out, changed, levels };
+}
+
+// ---------------------------------------------------------------- the autofill extension on pages not in the queue
+const PAGE_ID = /^profile:(.+)$/;
+/** The profile a page that isn't a queued job is filled from: the one asked for, else the one whose jobs were opened last. */
+function fillProfile(user, want = '') {
+  const own = profilesFor(user).filter((p) => p.userId === user.id);
+  const list = own.length ? own : profilesFor(user);
+  if (!list.length) return null;
+  const asked = want && list.find((p) => p.id === want);
+  if (asked) return asked;
+  const ids = new Set(list.map((p) => p.id));
+  const last = new Map();
+  for (const x of getDb().matches.filter((y) => ids.has(y.profileId))) {
+    const t = String(x.openedAt || x.appliedAt || '');
+    if (t > (last.get(x.profileId) || '')) last.set(x.profileId, t);
+  }
+  return [...list].sort((a, b) => (last.get(b.id) || '').localeCompare(last.get(a.id) || ''))[0];
+}
+/** A stand-in queue job for such a page ("profile:<id>"; never saved). */
+function pageMatch(profile, pageUrl, pageTitle, company = '') {
+  const j = pageJob(pageUrl, pageTitle);
+  return { id: `profile:${profile.id}`, profileId: profile.id, status: 'new', page: true, packet: {}, job: { title: j.title, company: String(company || j.company).slice(0, 100), url: pageUrl } };
+}
+function pageData(profile, match) {
+  const d = autofillData(profile, match);
+  const hasResume = Boolean(String(profile.resumeText || '').trim());
+  return { ...d, page: { profileId: profile.id, label: profile.label || profile.fullName || '' }, match: { ...d.match, hasResume, tailored: false, hasLetter: false } };
+}
+/** The queued job (or a page's stand-in) an extension request is about, with its profile; null when not the person's. */
+function extMatch(user, body) {
+  const id = String(body?.matchId || '');
+  const pm = id.match(PAGE_ID);
+  if (pm) {
+    const p = getDb().profiles.get(pm[1]);
+    return canAccess(user, p) ? { match: pageMatch(p, String(body.url || ''), String(body.title || ''), String(body.company || '')), profile: p } : null;
+  }
+  const match = getDb().matches.get(id);
+  const profile = match && getDb().profiles.get(match.profileId);
+  return match && canAccess(user, profile) ? { match, profile } : null;
 }

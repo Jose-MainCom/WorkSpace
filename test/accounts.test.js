@@ -232,6 +232,27 @@ test('customers only see their own profiles and matches', async () => {
   assert.ok((await admin.get('/api/profiles')).json.profiles.some((p) => p.id === profileId));
 });
 
+test('Settings → Blocked job sites: saved per account, used by its searches', async () => {
+  let r = await alice.get('/api/me/blocked-sites');
+  assert.equal(r.status, 200, r.body);
+  assert.deepEqual([r.json.sites, r.json.known.linkedin, r.json.always], [[], 'linkedin.com', ['jobgether.com']]);
+  assert.equal((await alice.put('/api/me/blocked-sites', { sites: ['LinkedIn', 'not a site'] })).status, 400);
+  r = await alice.put('/api/me/blocked-sites', { sites: ['LinkedIn', 'https://remotive.com/jobs', 'linkedin.com'] });
+  assert.deepEqual(r.json.sites, ['linkedin.com', 'remotive.com']);
+  assert.deepEqual((await alice.get('/api/me')).json.user.blockedSites, ['linkedin.com', 'remotive.com']);
+  r = await alice.get('/api/search?stack=react&country=any');
+  assert.equal(r.status, 200, r.body);
+  assert.match(r.json.status.find((s) => s.source === 'remotive').skipped, /blocked/);
+  assert.ok(r.json.jobs.every((j) => !/linkedin\.com|remotive\.com/.test(j.url)));
+  assert.ok(!(await bob.get('/api/search?stack=react&country=any')).json.status.find((s) => s.source === 'remotive').skipped, "only alice's searches");
+  // one search can block more: ?block=
+  r = await bob.get('/api/search?stack=react&country=any&block=remotive');
+  assert.match(r.json.status.find((s) => s.source === 'remotive').skipped, /blocked/);
+  assert.equal((await bob.get('/api/search?stack=react&block=nope')).status, 400);
+  r = await alice.put('/api/me/blocked-sites', { sites: [] });
+  assert.deepEqual(r.json.sites, []);
+});
+
 test('API token works without a cookie and can be revoked', async () => {
   const { token } = (await alice.post('/api/me/token')).json;
   assert.match(token, /^jc_/);

@@ -3,8 +3,12 @@
 // themselves; after that the job can be marked applied in the queue.
 //
 // What the person types or picks themselves (trusted input events only, not the extension's own fills) is sent to
-// Job Collector when they click Submit / Next / Continue / Save, or "Remember my answers": it is kept on the
-// candidate's profile and filled in by itself the next time a form asks the same question.
+// Job Collector as soon as they leave the field (also on Submit / Next / Continue / Save, or "Remember my answers"):
+// it is kept on the candidate's profile, filled in right away wherever this page asks the same question again, and
+// by itself the next time any form asks it.
+//
+// Pages that aren't a job in the queue are filled too, from the profile used last (its resume, standard and saved
+// answers). Questions that appear later (the next step of a form, "If yes, please explain…") are filled as they show.
 //
 // 🤖 In a run started from Job Collector (background.js opens this tab for a job): after filling, it checks that every
 // required question is answered and the resume is attached, counts down (the person can stop it), clicks Submit and
@@ -26,6 +30,7 @@
   const state = { data: null, report: null, cfg: {}, remembered: 0, smart: [], asked: new Set(), smartWhy: '' };
   // fields the person filled in themselves (the extension's own events aren't trusted, so they don't count)
   const touched = new Set();
+  let lastOpener = null;
   for (const type of ['input', 'change']) {
     document.addEventListener(type, (e) => {
       if (e.isTrusted && e.target?.matches?.('input, textarea, select')) touched.add(e.target);
@@ -36,10 +41,22 @@
     document.addEventListener(type, (e) => {
       if (!e.isTrusted) return;
       if (type === 'keydown') { if (e.target?.getAttribute?.('role') === 'combobox') touched.add(e.target); return; }
+      // a button dropdown the person opened ("Country: Select One"): its menu often isn't linked to it
+      const opener = e.target?.closest?.('button[aria-haspopup], [role="combobox"]:not(input)');
+      if (opener && !host?.contains(opener)) { lastOpener = opener; return; }
       const list = e.target?.closest?.('[role="option"]')?.closest('[role="listbox"]');
-      const input = list?.id && document.querySelector(`[aria-controls="${CSS.escape(list.id)}"]`);
-      if (input) touched.add(input);
+      const input = (list?.id && document.querySelector(`[aria-controls="${CSS.escape(list.id)}"]`)) || (list && lastOpener?.isConnected ? lastOpener : null);
+      if (input) { touched.add(input); rememberSoon(900); } // the picked value shows a moment later
     }, true);
+  }
+  // 💾 remembered as soon as the person leaves a field they answered (change fires then; at once for lists and boxes)
+  document.addEventListener('change', (e) => {
+    if (e.isTrusted && e.target?.matches?.('input, textarea, select') && !host?.contains(e.target)) rememberSoon();
+  }, true);
+  let rememberTimer;
+  function rememberSoon(ms = 700) {
+    clearTimeout(rememberTimer);
+    rememberTimer = setTimeout(() => { if (state.data && state.cfg.learn) remember(); }, ms);
   }
 
   // ------------------------------------------------------------ the panel (shadow DOM: the page's styles don't leak in)
@@ -78,6 +95,7 @@
     const warn = (j.check?.warnings || []).slice(0, 3).map((w) => `<li class="warn">${esc(w.text)}</li>`).join('');
     panel(`<div><b>${esc(j.title)}</b>${j.company ? ` · ${esc(j.company)}` : ''}</div>
       ${d.guess ? '<div class="m">Best guess: the job you opened last from your queue. Not this one? Close this and open the right job from Review &amp; apply.</div>' : ''}
+      ${d.page ? `<div class="m">Not a job in your queue: filled from your profile <b>${esc(d.page.label)}</b> (its resume and saved answers). Open the job from Review &amp; apply for the tailored resume and letter.</div>` : ''}
       <ul>
         <li class="ok">✓ Filled ${r.filled.length} field${r.filled.length === 1 ? '' : 's'}${r.filled.length ? `: ${esc([...new Set(r.filled)].map((k) => LABEL[k] || k).join(', '))}` : ''}</li>
         ${r.learned.length ? `<li class="ok">✓ ${r.learned.length} from your saved answers: ${esc(r.learned.slice(0, 4).map((q) => `"${q.length > 40 ? `${q.slice(0, 38)}…` : q}"`).join(', '))}${r.learned.length > 4 ? '…' : ''}</li>` : ''}
@@ -89,18 +107,20 @@
         ${r.skipped ? `<li class="m">Personal questions (gender, veteran status…) are left for you to answer or decline.</li>` : ''}
         ${warn}
       </ul>
-      ${state.cfg.learn ? `<div class="m">${state.remembered ? `<span class="ok">💾 ${state.remembered} answer${state.remembered === 1 ? '' : 's'} remembered for next time.</span> ` : ''}Answer the rest yourself: Job Collector remembers what you type when you click Submit, Next or Continue, and fills it in next time.</div>` : ''}
+      ${state.cfg.learn ? `<div class="m">${state.remembered ? `<span class="ok">💾 ${state.remembered} answer${state.remembered === 1 ? '' : 's'} remembered.</span> ` : ''}Answer the rest yourself: each answer is remembered as soon as you leave the field, and filled in by itself here and on every later form.</div>` : ''}
       ${extra || '<div class="m"><b>Check everything, then click the site\'s Submit button yourself.</b></div>'}
       <div class="b"><button class="a" data-act="fill">Fill again</button>
         ${state.cfg.learn ? '<button class="a" data-act="learn">💾 Remember my answers</button>' : ''}
-        ${j.status === 'applied' ? '<span class="ok">Applied ✓</span>' : '<button class="a pri" data-act="applied">✓ Mark applied</button>'}</div>`);
+        ${d.page ? '' : j.status === 'applied' ? '<span class="ok">Applied ✓</span>' : '<button class="a pri" data-act="applied">✓ Mark applied</button>'}</div>`);
   }
 
   // the tailored files, to attach by hand ("Attach" → pick the downloaded file); links to the Job Collector server
   function fileLinks(j) {
     const base = String(state.cfg.server || '').replace(/\/+$/, '');
     if (!base || !(j.hasResume || j.hasLetter)) return '';
-    const url = (what, kind) => `${base}/api/matches/${encodeURIComponent(j.id)}/${what}.${kind}`;
+    const url = (what, kind) => (String(j.id).startsWith('profile:')
+      ? `${base}/api/profiles/${encodeURIComponent(String(j.id).slice(8))}/${what}.${kind}`
+      : `${base}/api/matches/${encodeURIComponent(j.id)}/${what}.${kind}`);
     const links = [j.hasResume && `<a href="${esc(url('resume', 'pdf'))}" target="_blank" rel="noopener">⤓ Resume (PDF)</a>`,
       j.hasLetter && `<a href="${esc(url('cover-letter', 'pdf'))}" target="_blank" rel="noopener">⤓ Cover letter (PDF)</a>`].filter(Boolean);
     return `<li class="m">Tailored files: ${links.join(' · ')}</li>`;
@@ -111,7 +131,8 @@
     const s = state.smart;
     const by = (src) => s.filter((x) => x.source === src).length;
     const parts = [by('ai') && `${by('ai')} written by AI`, by('saved') && `${by('saved')} from your saved answers`,
-      by('resume') && `${by('resume')} from your resume`, by('cached') && `${by('cached')} as before`].filter(Boolean);
+      by('resume') && `${by('resume')} from your resume`, by('letter') && `${by('letter')} from your cover letter`,
+      by('cached') && `${by('cached')} as before`].filter(Boolean);
     return (s.length ? `<li style="color:#6d28d9">✨ Answered ${s.length} more question${s.length === 1 ? '' : 's'} (${esc(parts.join(', '))}): violet outline, check them</li>` : '')
       + (state.smartWhy && state.report?.todo.length ? `<li class="m">${esc(state.smartWhy)}</li>` : '');
   }
@@ -191,7 +212,7 @@
     }
     await settled(); // let the page finish rendering itself first: what's filled before is lost
     try {
-      const look = await send({ type: 'lookup', url: location.href, match: auto?.matchId });
+      const look = await send({ type: 'lookup', url: location.href, match: auto?.matchId, title: document.title });
       if (!look.ok) {
         if (manual || look.status !== 404) panel(`<p class="${look.status === 404 ? 'warn' : 'bad'}">${esc(look.error)}</p>`);
         if (auto) report(auto, 'error', look.error);
@@ -229,6 +250,7 @@
         await settled();
         return fill(manual);
       }
+      watchNewFields(); // later steps and follow-up questions: filled as they appear
       if (auto) await autoSubmit(auto, files);
     } catch (e) {
       panel(`<p class="bad">${esc(e.message)}</p>`);
@@ -237,15 +259,22 @@
   }
 
   /** ✨ Questions the rules didn't fill: Job Collector answers them (saved answers, resume, the AI service). */
+  // the employer asks applicants not to use AI for their answers: ✨ answers stay off on this page
+  const NO_AI = /refrain from using (ai|artificial intelligence|chatgpt|generative)|(do not|don'?t|please don'?t|must not|should not) use (any )?(ai|artificial intelligence|chatgpt|generative ai|llms?)\b|without (the )?(use|help|assistance) of (ai|artificial intelligence|chatgpt|generative)|no (ai|chatgpt)[- ](generated|written) (answers|responses|content)|(ai|chatgpt)[- ]generated (answers|responses|content) (are|is|will be) not (accepted|allowed|permitted)/i;
   async function smartFill() {
     if (!state.cfg.smart || !state.data) return;
+    if (NO_AI.test(document.body?.innerText || '')) {
+      state.smartWhy = 'This employer asks applicants not to use AI for their answers, so ✨ answers are off here: answer the open questions yourself (they are remembered for next time).';
+      showReport();
+      return;
+    }
     const open = JCFill.openQuestions(document, state.asked);
     if (!open.length) return;
     for (const q of open) state.asked.add(q.label);
     const questions = await JCFill.loadComboOptions(open); // dropdowns: their options
     if (!questions.length) return;
     showReport(`<div class="m">✨ Answering ${questions.length} question${questions.length === 1 ? '' : 's'} from your profile and resume…</div>`);
-    const r = await send({ type: 'answer', id: state.data.match.id, questions });
+    const r = await send({ type: 'answer', id: state.data.match.id, questions, ...pageCtx() });
     if (!r.ok) { state.smartWhy = r.error; showReport(); return; }
     state.smart.push(...(await JCFill.applyAnswers(document, questions, r.data.answers)));
     state.smartWhy = r.data.why ? `Some questions are left for you: ${r.data.why}` : '';
@@ -420,11 +449,71 @@
     if (!answers.length) return { saved: 0 };
     const sent = [...touched];
     touched.clear(); // a click on Submit also fires the form's submit event: send once
-    const r = await send({ type: 'learn', id: state.data.match.id, answers });
+    const r = await send({ type: 'learn', id: state.data.match.id, answers, ...pageCtx() });
     if (!r.ok) { for (const el of sent) touched.add(el); return { error: r.error }; }
     state.remembered += r.data.saved;
-    state.data.learned = r.data.learned || state.data.learned; // "Fill again" uses them too
+    state.lastRemembered = answers.map((a) => a.label);
+    if (r.data.learned) {
+      // the answers worked out for this job before stay; the person's own come last, so they win
+      const fresh = new Set(r.data.learned.map((a) => a.q));
+      state.data.learned = [...(state.data.learned || []).filter((a) => !fresh.has(a.q)), ...r.data.learned];
+    }
     return { saved: r.data.saved };
+  }
+  /** 💾 Remember now, then fill every other empty field on the page that asks the same question. */
+  async function remember() {
+    const r = await learn();
+    if (!r.saved || !state.report) return;
+    chain = chain.then(async () => {
+      const more = JCFill.fillPage(document, state.data, {});
+      addReport(more);
+      showReport(`<div class="m"><span class="ok">💾 Remembered ${esc(state.lastRemembered.slice(0, 3).map((l) => `"${l.length > 40 ? `${l.slice(0, 38)}…` : l}"`).join(', '))}${state.lastRemembered.length > 3 ? '…' : ''}</span>: filled in by itself from now on${more.learned.length ? `, and ${more.learned.length} more here` : ''}.</div>`);
+    }).catch(() => {});
+  }
+  // the page a request is about when it isn't a job in the queue (the server reads its job and company from it)
+  const pageCtx = () => (state.data?.page ? { url: location.href, title: document.title, company: state.data.match.company } : {});
+  function addReport(more) {
+    const r = state.report;
+    r.filled.push(...more.filled);
+    r.learned.push(...more.learned);
+    r.files.push(...more.files);
+    r.skipped = Math.max(r.skipped, more.skipped);
+    r.uploads = [...(r.uploads || []), ...(more.uploads || [])];
+    r.todo = JCFill.requiredLeft(document);
+  }
+
+  // ------------------------------------------------------------ questions that show up later
+  // the next step of a form, "If yes, please explain…", an added "Work experience" block: filled as they appear
+  const seen = new WeakSet();
+  const FIELDS = 'input:not([type="hidden"]), textarea, select';
+  const markSeen = () => { for (const el of document.querySelectorAll(FIELDS)) seen.add(el); };
+  let watching = false;
+  let moreTimer;
+  let refills = 0;
+  function watchNewFields() {
+    markSeen();
+    if (watching) return;
+    watching = true;
+    new MutationObserver((list) => {
+      if (list.every((m) => host && (host === m.target || host.contains(m.target)))) return; // our own panel
+      clearTimeout(moreTimer);
+      moreTimer = setTimeout(() => {
+        if (!state.data || refills >= 30) return;
+        const fresh = [...document.querySelectorAll(FIELDS)].filter((el) => !seen.has(el) && !host?.contains(el));
+        if (!fresh.length) return;
+        refills++;
+        chain = chain.then(fillMore).catch(() => {});
+      }, 1200);
+    }).observe(document.documentElement, { childList: true, subtree: true });
+  }
+  async function fillMore() {
+    markSeen();
+    addReport(JCFill.fillPage(document, state.data, state.files || {}));
+    await JCFill.fillCombos(document, state.data, state.report);
+    await smartFill();
+    await checkUploads();
+    markSeen();
+    showReport();
   }
 
   // ------------------------------------------------------------ Submit / Next (clicked by the person)
@@ -438,7 +527,7 @@
       learn(); // before the page moves on (the extension's service worker finishes the request)
       // 🤖 paused on a CAPTCHA and the person clicked Submit themselves: the next page is followed up like an automatic Submit
       if (isSubmit && state.waiting) sessionStorage.setItem(AUTO_FLAG, JSON.stringify({ id: state.waiting }));
-      if (isSubmit && state.cfg.markApplied && !state.cfg.auto) {
+      if (isSubmit && state.cfg.markApplied && !state.cfg.auto && !state.data.page) {
         sessionStorage.setItem(KEY(), state.data.match.id);
         setTimeout(confirmIfDone, 4000);
       }

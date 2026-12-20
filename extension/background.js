@@ -271,6 +271,9 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   if (run?.active && run.current && run.tabId === tabId) await finishJob(run.current, 'needs', 'Its tab was closed before it finished.');
 });
 
+// the page a request is about, for pages that aren't in the queue (the server reads the job and company from them)
+const pageOf = (msg) => ({ url: String(msg.url || '').slice(0, 2000), title: String(msg.title || '').slice(0, 200), company: String(msg.company || '').slice(0, 100) });
+
 // ---------------------------------------------------------------- messages from content.js, the popup and Options
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   (async () => {
@@ -283,11 +286,14 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       }
       case 'test': return call('/api/me');
       case 'bridge': await registerBridge(); return { ok: true };
-      case 'lookup': return call(`/api/me/autofill?url=${encodeURIComponent(msg.url)}${msg.match ? `&match=${encodeURIComponent(msg.match)}` : ''}`);
-      case 'resume': return call(`/api/matches/${encodeURIComponent(msg.id)}/resume.pdf`, { raw: true });
+      case 'lookup': return call(`/api/me/autofill?url=${encodeURIComponent(msg.url)}${msg.match ? `&match=${encodeURIComponent(msg.match)}` : ''}${msg.title ? `&title=${encodeURIComponent(String(msg.title).slice(0, 200))}` : ''}`);
+      // a page that isn't in the queue ("profile:<id>"): the profile's own resume
+      case 'resume': return call(String(msg.id).startsWith('profile:')
+        ? `/api/profiles/${encodeURIComponent(String(msg.id).slice(8))}/resume.pdf`
+        : `/api/matches/${encodeURIComponent(msg.id)}/resume.pdf`, { raw: true });
       case 'letter': return call(`/api/matches/${encodeURIComponent(msg.id)}/cover-letter.pdf`, { raw: true });
-      case 'answer': return call('/api/me/autofill/answer', { method: 'POST', body: { matchId: msg.id, questions: msg.questions } });
-      case 'learn': return call('/api/me/autofill/learn', { method: 'POST', body: { matchId: msg.id, answers: msg.answers } });
+      case 'answer': return call('/api/me/autofill/answer', { method: 'POST', body: { matchId: msg.id, questions: msg.questions, ...pageOf(msg) } });
+      case 'learn': return call('/api/me/autofill/learn', { method: 'POST', body: { matchId: msg.id, answers: msg.answers, ...pageOf(msg) } });
       case 'applied': {
         const r = await call(`/api/matches/${encodeURIComponent(msg.id)}`, { method: 'PATCH', body: { status: 'applied' } });
         await markedApplied(msg.id);

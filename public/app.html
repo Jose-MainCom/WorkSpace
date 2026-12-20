@@ -241,7 +241,7 @@
     <section class="panel auto-apply" id="autoApply" hidden aria-labelledby="aaTitle">
       <div class="aa-top">
         <h3 id="aaTitle">⚡ Auto apply</h3>
-        <div class="tags"><button type="button" class="btn small" id="aaRefresh" title="Reload the jobs and check again the ones that need you (after you pasted a description, added a key or fixed the resume)">↻ Refresh</button>
+        <div class="tags"><button type="button" class="btn small" id="aaRefresh" title="Check every prepared job again with your settings as they are now (Tailor's added skills, the profile), then prepare again the ones that need you. Free: no AI.">↻ Re-check</button>
           <button type="button" class="btn ghost small" id="aaClose" aria-label="Close Auto apply">✕</button></div>
       </div>
       <ol class="aa-steps" id="aaSteps">
@@ -482,8 +482,7 @@
       <div class="panel feature wide ts-ai">
         <h3>Tailored resume</h3>
         <p class="hint">How the AI rewrites your resume for each job. It always starts from the resume saved in the profile and the
-          job's description and keeps your real employers, titles, dates and degrees. It adds skills only with the "Add up to
-          3 missing skills" option below.</p>
+          job's description and keeps your real employers, titles, dates and degrees. It adds skills only as set in "Missing skills to add to the tailored resume" below.</p>
         <div class="field"><label for="tsResumeInstructions">Your instructions for every resume <span class="meta" id="tsResumeCount"></span></label>
           <textarea id="tsResumeInstructions" rows="7" maxlength="3000" placeholder="e.g.
 Keep it to one page: at most 4 bullets per job, and only the last 10 years.
@@ -497,10 +496,16 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
       <div class="panel feature wide">
         <label class="check"><input type="checkbox" id="tsResume">
           <span>Tailor the resume too when I click ✨ Tailor <span class="meta">(uses the resume text saved in the profile; gives a PDF and a Word file per job)</span></span></label>
-        <label class="check"><input type="checkbox" id="tsAddSkills">
-          <span>Add up to 3 missing skills to the tailored resume <span class="meta">(when a job asks for 1–3 skills your resume
-          doesn't show, they're added to its skills and listed so you can study them; a job missing 4 or more gets a
-          "Skill gap" alert instead)</span></span></label>
+        <div class="ts-skills">
+          <label for="tsAddSkills">Missing skills to add to the tailored resume</label>
+          <select id="tsAddSkills">
+            <option value="0">Off: never add skills</option>
+            <option value="1">Up to 1</option><option value="2">Up to 2</option><option value="3">Up to 3 (default)</option>
+            <option value="4">Up to 4</option><option value="5">Up to 5</option><option value="6">Up to 6</option>
+            <option value="8">Up to 8</option><option value="10">Up to 10</option>
+          </select>
+          <p class="meta" id="tsAddSkillsHint"></p>
+        </div>
       </div>
     </div>
     <div class="ts-save"><button type="button" class="primary" id="tsSave">Save Tailor settings</button>
@@ -517,6 +522,17 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
           again in full. <b>Serper</b> is the best start for LinkedIn, Indeed and ZipRecruiter links.</p>
         <div class="key-list" id="keyList" role="table" aria-label="Job-search API keys"></div>
       </div>
+      <form class="panel feature wide" id="blockPanel" autocomplete="off">
+        <h3>Blocked job sites</h3>
+        <p class="hint">Job sites you never want to see. They aren't searched (their source, and Google web searches on them,
+          are skipped), their links are dropped from every search, auto run and Gmail alert, and jobs from them already in a
+          queue are hidden from New and Saved. A job also listed on a site you didn't block stays, with that link.</p>
+        <div class="block-sites" id="blockKnown" role="group" aria-label="Common job sites"></div>
+        <div class="field spaced"><label for="blockOther">Other sites <span class="meta">(domains, one per line, e.g. example-jobs.com)</span></label>
+          <textarea id="blockOther" rows="2" maxlength="3000" placeholder="example-jobs.com"></textarea></div>
+        <div class="actions"><button class="primary" type="submit" id="blockSave">Save blocked sites</button>
+          <span class="meta" id="blockInfo" aria-live="polite"></span></div>
+      </form>
       <div class="panel feature" id="gmailPanel">
         <h3>Gmail: job alerts &amp; replies</h3>
         <p class="hint">Bring the job alerts that LinkedIn, Indeed, ZipRecruiter, Glassdoor and Dice email you into a

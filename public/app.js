@@ -323,12 +323,13 @@
     $('countLabel').textContent = jobs.length === 1 ? 'job' : 'jobs';
     $('fetched').textContent = q ? `(of ${data.count} matching)` : `matched out of ${data.fetched} scanned`;
 
+    const SOURCE_LABEL = { boards: 'company boards', websearch: 'Google search', fantastic: 'Active Jobs DB', usajobs: 'USAJOBS', jooble: 'Jooble', findwork: 'Findwork' };
     $('sources').innerHTML = data.status.map((s) => {
+      const label = SOURCE_LABEL[s.source] || s.source;
       if (s.skipped && s.source === 'websearch' && /wider/.test(s.skipped)) return `<span class="src" title="${esc(s.skipped)}">Google search: pick Wider or Deep</span>`;
-      if (s.skipped) return `<span class="src" title="${esc(s.skipped)}">${esc(s.source)}: skipped</span>`;
-      if (s.pending) return `<span class="src" title="${esc(s.error)}">${esc(s.source)}: loading…</span>`;
-      if (!s.ok) return `<span class="src fail" title="${esc(s.error)}">${esc(s.source)}: failed</span>`;
-      const label = { boards: 'company boards', websearch: 'Google search' }[s.source] || s.source;
+      if (s.skipped) return `<span class="src" title="${esc(s.skipped)}">${esc(label)}: skipped</span>`;
+      if (s.pending) return `<span class="src" title="${esc(s.error)}">${esc(label)}: loading…</span>`;
+      if (!s.ok) return `<span class="src fail" title="${esc(s.error)}">${esc(label)}: failed</span>`;
       return `<span class="src" title="${esc(s.note || '')}">${esc(label)}: ${s.count}${s.note ? ` · ${esc(s.note.split(' company')[0])}` : ''}${s.cached ? ' (cached)' : ''}</span>`;
     }).join('');
 

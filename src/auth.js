@@ -181,6 +181,7 @@ export function publicUser(u) {
     id, email, name, company, role, status, note, createdAt, approvedAt, maxProfiles, hasApiToken: Boolean(u.apiTokenHash), apiTokenCreatedAt, lastLoginAt,
     hasPassword: Boolean(u.passwordHash), google: u.googleSub ? { email: u.googleEmail || '' } : null,
     gmail: u.gmail ? { email: u.gmail.email, status: u.gmail.status } : null,
+    blockedSites: u.blockedSites || [],
   };
 }
 

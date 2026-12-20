@@ -7,10 +7,23 @@ form and click Submit, or click **🤖 Start applying** in Job Collector and let
 ## What it does
 
 - Works on company application forms: Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Recruitee, BambooHR,
-  Breezy, JazzHR (applytojob), Teamtailor, Pinpoint, Workday, Rippling and Jobvite.
+  Breezy, JazzHR (applytojob), Teamtailor, Pinpoint, Workday, Rippling, Jobvite, iCIMS, Taleo, SuccessFactors,
+  Oracle Recruiting, Gem, Dover, Paylocity, UKG (UltiPro), Freshteam, Zoho Recruit, Personio and Comeet.
   On any other site, click the extension's icon → **Fill this page**.
 - Finds the job in your queue from the page address. If the address doesn't match, it uses the job you opened from
-  Job Collector in the last 30 minutes.
+  Job Collector in the last 30 minutes. **Not in your queue at all?** It still fills the form from the profile you
+  used last: its details, its resume (as a PDF in the same layout as the tailored ones), your standard and saved
+  answers, and ✨ answers from your resume. The panel says so; open the job from Review & apply for the tailored
+  resume and letter.
+- **Country, state and city lists:** picks your country under the name the list uses ("United States", "United
+  States of America", "USA", "US"…), your state as "Colorado" or "CO", and your city, from the profile's location.
+  Works with plain lists, searchable lists, place search boxes ("Start typing…"), option buttons ("○ United States
+  ○ Other"), styled lists (Select2 and the like), "Select One" buttons (Workday) and menus drawn at the end of the
+  page.
+- **Employers who ask for no AI:** when the page asks applicants not to use AI for their answers, ✨ answers stay off
+  there (your own saved answers are still filled).
+- **Questions that show up later** (the next step of a form, "If yes, please explain…", an added block) are filled as
+  they appear, the same way.
 - Fills name, email, phone, location, LinkedIn / GitHub / website, current title and company, years of
   experience, salary, notice period, work authorization, sponsorship, relocation, the cover letter and "why this job".
   Also: "Have you previously worked for <company>?" (No, unless your resume names the company), "Does the deemed export
@@ -50,10 +63,11 @@ form and click Submit, or click **🤖 Start applying** in Job Collector and let
   submitted with the form after the countdown, so keep your saved answers and skill notes accurate. Never personal
   questions, consents, signatures or ID numbers. Each form's answers are kept on the job: filling it again costs no
   second AI call.
-- **Learns your answers.** When you answer a question it doesn't know ("How did you hear about us?", "Are you
-  comfortable working EST hours?", "Tell us about a project…") and click Submit, Next or Continue, or
-  **💾 Remember my answers** in the panel, it saves your answer on the candidate's profile. The next form that asks
-  the same question gets it filled in. Your saved answer also replaces what the extension would have filled.
+- **Learns your answers at once.** When you answer a question it doesn't know ("How did you hear about us?", "Are
+  you comfortable working EST hours?", "Tell us about a project…"), it saves your answer on the candidate's profile
+  as soon as you leave the field (also on Submit / Next / Continue and **💾 Remember my answers**). Right away it
+  fills the same question wherever else this form asks it (the next step too), and every later form that asks it
+  gets it filled in. Your saved answer also replaces what the extension would have filled.
   - Same question = same wording, ignoring capitals, punctuation, "*" / "required" and the company's name
     ("Why Acme?" and "Why Birch?" match). An answer that names another company isn't reused.
   - Only what you typed or picked yourself is saved: text boxes, dropdowns and Yes/No buttons. Never personal

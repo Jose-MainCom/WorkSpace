@@ -112,3 +112,33 @@ test('🤖 automatic applying: only one-page company forms (Greenhouse, Lever, A
     assert.equal(applyFormUrl(u), '', u);
   }
 });
+
+test('country, state and city lists (2026-12-20: "dropdowns not selecting country, region, state")', async () => {
+  const { bestOption, wantsFor } = globalThis.JCFill;
+  const { placeParts } = await import('../src/apply-lookup.js');
+  for (const [label, key] of Object.entries({
+    'Country *': 'country', 'Country of residence': 'country', 'Country/Region': 'country', 'State *': 'state', 'State / Province': 'state',
+    'Province': 'state', 'Region': 'state', 'City': 'city', 'address[city]': 'city', 'Location (City)': 'location',
+    'Are you legally authorized to work in the United States?': 'workAuthorization', 'Personal statement': null,
+    // Ashby (Help Scout form, 2026-12-20): a country question with options, a place search box
+    'What country do you live in?': 'country', 'Please type out the city and state/province/country you live in.': 'location',
+    'Where are you currently located?': 'location', 'Which state do you live in?': 'state',
+  })) assert.equal(keyFor(label), key, label);
+  assert.deepEqual(placeParts('Denver, CO'), { city: 'Denver', state: 'Colorado', stateCode: 'CO' });
+  assert.deepEqual(placeParts('Austin, Texas, United States'), { city: 'Austin', state: 'Texas', stateCode: 'TX' });
+  assert.deepEqual(placeParts('Toronto, ON'), { city: 'Toronto', state: 'Ontario', stateCode: 'ON' });
+  assert.equal(placeParts('London, UK').state, '');
+
+  const opt = (textContent, value = textContent) => ({ textContent, value });
+  const f = { country: 'United States', countryCode: 'US', state: 'Colorado', stateCode: 'CO' };
+  const pick = (opts, key) => bestOption(opts, wantsFor(key, f), false)?.textContent;
+  // not "United States Minor Outlying Islands", which comes first alphabetically
+  assert.equal(pick([opt('United States Minor Outlying Islands', 'UM'), opt('United States of America', 'US')], 'country'), 'United States of America');
+  assert.equal(pick([opt('Canada'), opt('USA')], 'country'), 'USA');
+  assert.equal(pick([opt('Canada', 'CA'), opt('America (US)', 'US')], 'country'), 'America (US)', 'by the option\'s value');
+  assert.equal(pick([opt('🇺🇸 United States (+1)'), opt('🇨🇦 Canada (+1)')], 'country'), '🇺🇸 United States (+1)');
+  assert.equal(pick([opt('TX'), opt('CO')], 'state'), 'CO');
+  assert.equal(pick([opt('Connecticut', 'CT'), opt('Colorado', 'CO')], 'state'), 'Colorado');
+  assert.equal(pick([opt('Alabama', 'al'), opt('Colorado', 'co')], 'state'), 'Colorado');
+  assert.equal(pick([opt('Canada')], 'country'), undefined, 'nothing that fits: left for the person');
+});

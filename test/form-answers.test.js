@@ -189,3 +189,44 @@ test('profile: experience by skill written from the resume, edited and saved', a
   assert.deepEqual(r.json.profile.skillNotes.map((x) => [x.skill, x.years, x.text]), [['C#', 6, r.json.profile.skillNotes[0].text], ['Go', null, 'Some Go.']]);
   assert.equal((await bob.post(`/api/profiles/${pid}/skill-notes`, {})).status, 404);
 });
+
+test('open questions about you: the cover letter written for this job; the AI also gets it, the tailored resume and the hint', async () => {
+  const { letterBody, ABOUT_YOU } = await import('../src/form-answers.js');
+  const { getDb } = await import('../src/store.js');
+  const LETTER = 'Dear Hiring Team,\n\nI build C# services on Azure and want to bring that to Cobalt Freight.\n\nAt Birch Payments I moved the billing services to Azure App Service.\n\nSincerely,\nAlice Example';
+  assert.equal(letterBody(LETTER), 'I build C# services on Azure and want to bring that to Cobalt Freight.\n\nAt Birch Payments I moved the billing services to Azure App Service.');
+  assert.equal(letterBody(LETTER, 80), 'I build C# services on Azure and want to bring that to Cobalt Freight.', 'whole paragraphs that fit');
+  for (const q of ['What should we know about you?', 'Tell us about yourself', 'Why are you interested in this role?', 'Why do you want to work at Acme?']) assert.match(q, ABOUT_YOU, q);
+  assert.doesNotMatch('Describe your experience with C#', ABOUT_YOU);
+
+  // no AI service: answered from the letter (greeting and sign-off left out); an optional "anything else" stays empty
+  await alice.put('/api/me/keys', { anthropic: { key: '' } });
+  await alice.put('/api/me/tailor', { mode: 'auto', serverKey: false });
+  assert.equal((await alice.patch(`/api/matches/${matchId}`, { coverLetter: LETTER })).status, 200);
+  const about = { id: 'a1', label: 'What should we know about you?', kind: 'textarea', required: true };
+  let r = await alice.post('/api/me/autofill/answer', { matchId, questions: [about, { id: 'a2', label: "Anything else you'd like to share?", kind: 'textarea' }] });
+  assert.equal(r.status, 200, r.body);
+  let a = Object.fromEntries(r.json.answers.map((x) => [x.id, x]));
+  assert.equal(a.a1.source, 'letter');
+  assert.match(a.a1.value, /^I build C# services/);
+  assert.doesNotMatch(a.a1.value, /Dear|Sincerely/);
+  assert.ok(!a.a2, 'optional: left empty');
+
+  // with an AI service: a question it couldn't answer under the old rules is asked again, with the form's hint;
+  // it sees the cover letter written for this job
+  await alice.put('/api/me/keys', { anthropic: { key: 'sk-ant-api03-alicetestkey0123456789' } });
+  const llm = { id: 'p1', label: 'What’s your most complex project with LLM?', hint: 'Please provide context (scale of data, technical complexities, fine-tuning, ...) In case you have very few LLM experiment, please present a product engineering/AI project.', kind: 'textarea', required: true };
+  const m = getDb().matches.get(matchId);
+  getDb().matches.update(matchId, { formAnswers: { ...m.formAnswers, [normQuestion(llm.label, 'Cobalt Freight')]: { value: '', values: [], source: 'none' } } });
+  const n = claudeCalls().length;
+  r = await alice.post('/api/me/autofill/answer', { matchId, questions: [llm, about] });
+  assert.equal(claudeCalls().length, n + 1, 'asked again');
+  a = Object.fromEntries(r.json.answers.map((x) => [x.id, x]));
+  assert.equal(a.p1.source, 'ai');
+  assert.equal(a.a1.source, 'letter', 'kept from before');
+  const body = JSON.parse(claudeCalls().at(-1).body);
+  assert.match(body.messages[0].content, /<cover_letter>[\s\S]*bring that to Cobalt Freight/);
+  assert.match(body.messages[0].content, /"hint":"Please provide context/);
+  assert.match(body.system, /most complex[\s\S]*Never claim experience with X/);
+  assert.match(body.system, /What should we know about you\?/);
+});

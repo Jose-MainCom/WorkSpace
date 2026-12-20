@@ -37,7 +37,7 @@ import { AI_PROVIDERS, PROVIDER_IDS } from './ai-providers.js';
 import { boardDescription } from './sources/boards.js';
 import { parseBoardUrl } from './sites.js';
 import { companyBoardPosting, googleJobsPosting, googleJobsKey, AUTO_FORM } from './find-description.js';
-import { parseExperience, parseEducation, groupSkills, leadWith, skillGroup } from './resume-parse.js';
+import { parseExperience, parseEducation, groupSkills, leadWith, skillGroup, parseSkillGroups, matchingGroup, skillsBlock } from './resume-parse.js';
 
 export const MAX_DESCRIPTION = 15000;
 const API_URL = 'https://api.anthropic.com/v1/messages';
@@ -64,12 +64,15 @@ const LENGTHS = { short: '130-180 words', medium: '180-280 words', long: '280-38
 const TONES = { professional: 'professional and warm', friendly: 'friendly and conversational', confident: 'confident and direct', formal: 'formal and polished' };
 export const DEFAULT_TAILOR = {
   mode: 'auto', provider: '', model: '', effort: 'auto', length: 'medium', tone: 'professional', instructions: '', serverKey: true, autoTailor: true,
-  resume: true, resumeInstructions: '', addMissingSkills: true,
+  resume: true, resumeInstructions: '', addMissingSkills: true, maxAddedSkills: 3,
 };
-// a job asking for this many skills the resume doesn't show is a skill gap: an alert, nothing added to the resume.
-// Fewer (1-3) are added to the tailored resume's skills when settings.addMissingSkills is on (the person's choice).
+// Missing skills (the job asks for them, the resume doesn't show them): up to `maxAddedSkills` (Settings → Tailor,
+// 0 = off, default 3, at most MAX_ADDED_SKILLS) are added to the tailored resume's skills. A job missing more than
+// that (and at least SKILL_GAP) is a skill gap: an alert, nothing added. `resume.addLimit` keeps the limit used.
 export const SKILL_GAP = 4;
-export const MAX_ADDED_SKILLS = 3;
+export const MAX_ADDED_SKILLS = 10;
+/** The missing-skill count that makes a skill gap, for a resume tailored with this add limit. */
+export const skillGapAt = (addLimit = 0) => Math.max(SKILL_GAP, (Number(addLimit) || 0) + 1);
 /** The skills a tailored job asks for that the profile doesn't show (AI's list + the fit's), case-insensitive, unique. */
 export function missingSkillsOf(match, profile = null) {
   const seen = new Set();
@@ -110,6 +113,8 @@ function serverModelFor(pid) {
 
 export function tailorSettings(user) {
   const s = { ...DEFAULT_TAILOR, ...(user?.tailor || {}) };
+  // saved before the number existed: the old on/off box decides (off = 0)
+  if (user?.tailor && user.tailor.maxAddedSkills === undefined) s.maxAddedSkills = user.tailor.addMissingSkills === false ? 0 : DEFAULT_TAILOR.maxAddedSkills;
   return { ...s, mode: MODE_ALIAS[s.mode] || s.mode };
 }
 
@@ -130,11 +135,17 @@ export function validateTailorSettings(input = {}, old = {}) {
   if (!LENGTHS[v.length]) throw new UserError('Letter length must be short, medium or long.');
   if (!TONES[v.tone]) throw new UserError(`Tone must be one of ${Object.keys(TONES).join(', ')}.`);
   const yes = (x) => x === true || x === 'true' || x === 1 || x === '1';
+  // how many missing skills go on a tailored resume: a number (0 = off); the older on/off box maps to 3 / 0
+  let maxAdded = input.maxAddedSkills !== undefined ? Number(input.maxAddedSkills)
+    : input.addMissingSkills !== undefined ? (yes(input.addMissingSkills) ? (Number(old.maxAddedSkills) || 3) : 0)
+      : old.maxAddedSkills !== undefined ? Number(old.maxAddedSkills) : (old.addMissingSkills === false ? 0 : DEFAULT_TAILOR.maxAddedSkills);
+  if (!Number.isInteger(maxAdded) || maxAdded < 0 || maxAdded > MAX_ADDED_SKILLS) throw new UserError(`Missing skills to add must be a whole number from 0 to ${MAX_ADDED_SKILLS}.`);
   return {
     mode: v.mode, provider, model, effort: v.effort, length: v.length, tone: v.tone,
     instructions: String(v.instructions ?? '').replace(/\r/g, '').trim().slice(0, 1000),
     resumeInstructions: String(v.resumeInstructions ?? '').replace(/\r/g, '').trim().slice(0, MAX_RESUME_INSTRUCTIONS),
-    serverKey: yes(v.serverKey), autoTailor: yes(v.autoTailor), resume: yes(v.resume), addMissingSkills: yes(v.addMissingSkills),
+    serverKey: yes(v.serverKey), autoTailor: yes(v.autoTailor), resume: yes(v.resume),
+    maxAddedSkills: maxAdded, addMissingSkills: maxAdded > 0,
   };
 }
 
@@ -606,11 +617,11 @@ const RESUME_SCHEMA = obj({
 const RESUME_RULES = `You tailor a candidate's resume for one job posting and return the whole resume as structured data, written like the resume of a strong senior software engineer.
 Hard rules: use only facts in the resume and profile. Never add employers, job titles, dates, degrees, certifications, numbers, tools or skills the candidate doesn't show. Never change dates, titles, employers or schools. Keep every job and every degree. Never invent metrics: keep the numbers the resume has, and where it has none, describe scope and outcome in words.
 Style (senior software engineer):
-- headline: "<their real title> | <2-3 skills this job wants most, from their skills>", e.g. "Senior Software Engineer | React · Node.js · AWS".
+- headline: "<their real title> | <2-3 skills this job wants most, from their skills>", e.g. "Senior Software Engineer | React · Node.js · AWS". The title is one they have had (the title line under their name, or their latest job): never the posting's title when they haven't held it.
 - contact: location, email, phone, LinkedIn, GitHub, portfolio, as in the profile (links without https://).
 - summary: 2-3 sentences, no "I" or "my": years of experience and level, the kind of systems they build and at what scale, the strengths this job asks for, one leadership or ownership point if the resume shows it.
-- skills: 4-7 groups named from these, in this order, only those that apply: "Languages", "Frontend", "Backend", "Mobile", "Databases", "Cloud & DevOps", "Data", "AI / ML", "Testing", "Tools & Practices". In each group the skills this job asks for first. Only skills the candidate has; official names (TypeScript, Node.js, PostgreSQL, AWS, Kubernetes).
-- experience: every job, newest first. title, company, location as written; dates as "Mon YYYY – Present" or "YYYY – YYYY" in the same form everywhere. Keep the resume's bullets: usually 4-7 for recent jobs, 3-5 for older ones. Each bullet one sentence of 1-2 lines (at most about 30 words): a strong past-tense verb (present tense for the current job is fine) such as Led, Architected, Designed, Built, Scaled, Migrated, Automated, Reduced, Mentored; then what they did, the technology, and the result or scale with the resume's numbers. No "Responsible for", "Worked on", "Helped", no first person, no filler adjectives. Put the bullets that matter most for this posting first and use the posting's words where they truthfully apply; move the others down (drop only repeats).
+- skills: when the resume has its own skill groups, keep its group names, their order and every skill in them (the skills this job asks for first in each group). Otherwise 4-7 groups named from these, in this order, only those that apply: "Languages", "Frontend", "Backend", "Mobile", "Databases", "Cloud & DevOps", "Data", "AI / ML", "Testing", "Tools & Practices". In each group the skills this job asks for first. Only skills the candidate has; official names (TypeScript, Node.js, PostgreSQL, AWS, Kubernetes).
+- experience: every job, newest first. title, company, location as written; dates as "Mon YYYY – Present" or "YYYY – YYYY" in the same form everywhere. Keep every bullet of every job (rewrite them, don't drop them; drop only exact repeats). PDF text can put a job's dates and place in the middle of its bullets: the bullets after them still belong to that job. Each bullet one sentence of 1-2 lines (at most about 30 words): a strong past-tense verb (present tense for the current job is fine) such as Led, Architected, Designed, Built, Scaled, Migrated, Automated, Reduced, Mentored; then what they did, the technology, and the result or scale with the resume's numbers. No "Responsible for", "Worked on", "Helped", no first person, no filler adjectives. Put the bullets that matter most for this posting first and use the posting's words where they truthfully apply; move the others down (drop only repeats).
 - education: degree (e.g. "B.S. Computer Science"), school, year as written.
 - extra: other sections the resume has, with standard headings: "Projects" (name: what it is, tech, result), "Certifications", "Awards", "Publications", "Languages".
 - No page limit: don't cut a job or a strong bullet to save space; the length follows the candidate's experience.
@@ -635,33 +646,81 @@ export function resumeRules(profile, job, fit) {
   const experience = parseExperience(sec.experience).map((e) => ({ ...e, bullets: leadWith(e.bullets, first) }));
   const education = parseEducation(sec.education);
   const raw = { ...(experience.length ? {} : { experience: 1 }), ...(education.length ? {} : { education: 1 }) };
+  const grouped = new Set(parseSkillGroups(skillsBlock(text)).map((g) => g.group.toLowerCase())); // "Languages" read as a skill group
   const extra = Object.entries(sec)
-    .filter(([k, v]) => v && (!['top', 'summary', 'skills', 'experience', 'education'].includes(k) || raw[k]))
+    .filter(([k, v]) => v && !grouped.has(k) && (!['top', 'summary', 'skills', 'experience', 'education'].includes(k) || raw[k]))
     .map(([k, v]) => ({ heading: titleCase(k), items: v.split('\n').map((l) => l.trim()).filter(Boolean) }));
-  const title = experience[0]?.title || '';
+  // their own title: the resume's title line under the name, else the latest job's
+  const title = ownTitle(sec.top, profile.fullName) || experience[0]?.title || '';
   const years = profile.yearsExperience ?? r.years;
   // the job's skills to lead with (not the ones the title already names: "Senior Software Engineer (.NET)")
   const inTitle = (x) => title.toLowerCase().includes(x.toLowerCase());
   const lead = (first.length ? first : have).filter((x) => !inTitle(x)).slice(0, 3);
-  const summary = profile.summary || r.summary
-    || (title && years ? `${title} with ${years}+ years of experience${lead.length ? `, building with ${lead.length > 1 ? `${lead.slice(0, -1).join(', ')} and ${lead.at(-1)}` : lead[0]}` : ''}.` : '');
-  const skills = groupSkills(have, first);
+  const written = profile.summary || r.summary || sec.summary?.replace(/\s*\n\s*/g, ' ').trim();
+  const summary = written ? leadSentences(written, first)
+    : (title && years ? `${title} with ${years}+ years of experience${lead.length ? `, building with ${lead.length > 1 ? `${lead.slice(0, -1).join(', ')} and ${lead.at(-1)}` : lead[0]}` : ''}.` : '');
+  // the resume's own skill groups, kept as written (the job's skills first in each); else grouped by kind
+  const own = parseSkillGroups(skillsBlock(text) || sec.skills);
+  const skills = own.length ? ownSkillGroups(own, first) : groupSkills(have, first);
+  // a headline the profile gives, unless it is a sentence (then it reads as the summary's first line)
+  const given = String(profile.headline || '').trim();
+  const headline = given && given.length <= 90 && !/[.!]$/.test(given) ? given : (title ? [title, lead.join(' · ')].filter(Boolean).join(' | ') : '');
   return {
     name: profile.fullName,
-    headline: profile.headline || (title ? [title, lead.join(' · ')].filter(Boolean).join(' | ') : ''),
+    headline,
     contact: contactLine(profile),
     summary,
     skills,
+    ...(own.length && { ownSkills: true }),
     experience,
     education,
     extra,
     changes: [
-      first.length ? `Grouped your skills (${skills.map((g) => g.group).join(', ')}) with this job's first in each group: ${first.join(', ')}.` : 'This job names none of the profile\'s skills; they are grouped as usual.',
+      first.length ? `${own.length ? 'Kept your skill groups' : 'Grouped your skills'} (${skills.map((g) => g.group).join(', ')}) with this job's first in each group: ${first.join(', ')}.` : 'This job names none of the profile\'s skills; they are grouped as usual.',
+      ...(headline && lead.length && headline.includes(' | ') ? [`Headline: your title with the skills this job wants most (${lead.join(', ')}).`] : []),
       ...(experience.length && first.length ? [`In each job, the bullets that mention ${first.slice(0, 3).join(', ')} come first.`] : []),
       ...(experience.length ? [] : ['Your Experience section is kept as written: its jobs couldn\'t be read one by one (put each job on a line like "Senior Engineer, Acme (2021 – Present)" with its bullets under it).']),
       'Every word is from your resume. Set up an AI service in Settings → Tailor (AI) to have each job\'s resume rewritten for it.',
     ],
   };
+}
+
+const TITLE_LINE = /\b(engineer|developer|programmer|architect|lead|manager|director|consultant|analyst|scientist|designer|specialist|administrator|devops|sre)\b/i;
+/** The title line under the name at the top of a resume ("Senior AI Full Stack Engineer"), or ''. */
+function ownTitle(top, name = '') {
+  const n = String(name || '').trim().toLowerCase();
+  for (const raw of String(top || '').split('\n').slice(0, 6)) {
+    const l = raw.replace(/\s+/g, ' ').trim();
+    if (!l || l.toLowerCase() === n || l.length > 70 || /@|\d{3}|https?:|www\.|linkedin/i.test(l) || /[.!?]$/.test(l)) continue;
+    if (TITLE_LINE.test(l)) return l.split(/\s+[|•·]\s+/)[0];
+  }
+  return '';
+}
+
+const skillRe = (s) => new RegExp(`(^|[^\\w])${s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w])`, 'i');
+const namesSkill = (text, s) => canonicalSkill(text) === canonicalSkill(s) || skillRe(s).test(text);
+
+/** The resume's own skill groups with the job's skills first in each; the job's skills the profile has but the groups miss go in. */
+function ownSkillGroups(groups, first) {
+  const out = groups.map((g) => ({
+    group: g.group,
+    items: g.items.map((x, i) => ({ x, i, n: first.some((s) => namesSkill(x, s)) ? 1 : 0 })).sort((a, b) => b.n - a.n || a.i - b.i).map((y) => y.x),
+  }));
+  for (const s of first) {
+    if (out.some((g) => g.items.some((x) => namesSkill(x, s)))) continue;
+    const into = matchingGroup(out, skillGroup(s)) || out[0];
+    into.items.unshift(s);
+  }
+  return out;
+}
+
+/** The summary with its first sentence kept and the others naming the job's skills moved up (nothing reworded). */
+function leadSentences(text, skills) {
+  const parts = String(text).match(/[^.!?]+(?:[.!?]+(?=\s|$)|$)/g)?.map((x) => x.trim()).filter(Boolean) || [];
+  if (parts.length < 3 || !skills.length) return String(text).trim();
+  const score = (p) => skills.filter((s) => skillRe(s).test(p)).length;
+  const rest = parts.slice(1).map((p, i) => ({ p, i, n: score(p) })).sort((a, b) => b.n - a.n || a.i - b.i).map((x) => x.p);
+  return [parts[0], ...rest].join(' ');
 }
 
 function contactLine(p) {
@@ -700,7 +759,7 @@ function addSkills(resume, skills, title) {
   for (const s of add) {
     const g = skillGroup(s);
     const into = doc.skills.find((x) => x.group.toLowerCase() === g.toLowerCase())
-      || doc.skills.find((x) => x.group.toLowerCase().includes(g.split(' ')[0].toLowerCase()))
+      || matchingGroup(doc.skills, g)
       || (g !== 'Tools & Practices' && doc.skills.length < 8 ? null : doc.skills[0]);
     if (into) into.items.push(s);
     else doc.skills.push({ group: g, items: [s] });
@@ -712,8 +771,100 @@ function addSkills(resume, skills, title) {
   };
 }
 
+/**
+ * An AI's resume checked against the resume as the built-in rules read it (`base`): dates and places it left out,
+ * jobs and bullets it dropped, the skills it lost (small free models sometimes return few or none) and a headline
+ * title the candidate never had are put back, each noted in its changes.
+ */
+export function repairResume(ai, base, profile = {}) {
+  if (!base) return ai;
+  const out = structuredClone(ai);
+  const fixes = [];
+  const key = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const words = (s) => new Set(key(s).split(' ').filter((w) => w.length > 3));
+  const overlap = (a, b) => {
+    const A = words(a);
+    const B = words(b);
+    if (!A.size || !B.size) return 0;
+    let n = 0;
+    for (const w of A) if (B.has(w)) n++;
+    return n / Math.min(A.size, B.size);
+  };
+  if (base.experience?.length) {
+    const used = new Set();
+    const order = new Map();
+    base.experience.forEach((b, bi) => {
+      const e = out.experience.find((x) => !used.has(x) && key(b.company) && key(x.company) === key(b.company))
+        || out.experience.find((x) => !used.has(x) && key(x.title) === key(b.title));
+      if (!e) {
+        const back = structuredClone(b);
+        out.experience.push(back);
+        used.add(back);
+        order.set(back, bi);
+        fixes.push(`Put back ${[b.title, b.company].filter(Boolean).join(' at ')}: the AI left this job out.`);
+        return;
+      }
+      used.add(e);
+      order.set(e, bi);
+      if (!e.dates && b.dates) e.dates = b.dates;
+      if (!e.location && b.location) e.location = b.location;
+      const lost = b.bullets.filter((x) => !e.bullets.some((y) => overlap(x, y) >= 0.4));
+      const room = b.bullets.length - e.bullets.length;
+      if (lost.length && room > 0) {
+        e.bullets.push(...lost.slice(0, room));
+        fixes.push(`${e.company || e.title}: put back ${Math.min(room, lost.length)} bullet${Math.min(room, lost.length) === 1 ? '' : 's'} the AI dropped.`);
+      }
+    });
+    // newest first, as the resume has them
+    out.experience = out.experience.map((e, i) => ({ e, i })).sort((a, b) => (order.get(a.e) ?? 99) - (order.get(b.e) ?? 99) || a.i - b.i).map((x) => x.e);
+  }
+  const had = (base.skills || []).flatMap((g) => g.items);
+  const kept = new Set((out.skills || []).flatMap((g) => g.items).map((x) => canonicalSkill(x)));
+  // the resume's own groups (`base.ownSkills`) are kept closely; grouped by kind, the AI may leave more out
+  if (had.length >= 4 && had.filter((x) => kept.has(canonicalSkill(x))).length < had.length * (base.ownSkills ? 0.7 : 0.4)) {
+    out.skills = structuredClone(base.skills);
+    fixes.push('Skills: kept your own groups and skills (the AI\'s list left many out).');
+  }
+  if (!out.education?.length && base.education?.length) out.education = structuredClone(base.education);
+  // the headline's title must be one the candidate has had ("Senior Data Engineer" for a full-stack engineer is not)
+  const head = String(out.headline || '');
+  const t = head.split(/\s+[|·•—–]\s+|\s+-\s+/)[0].trim();
+  const text = `${profile.resumeText || ''} ${profile.headline || ''}`.toLowerCase().replace(/\s+/g, ' ');
+  const real = String(base.headline || '').split(/\s+\|\s+/)[0];
+  if (t && real && TITLE_LINE.test(t) && !text.includes(t.toLowerCase())) {
+    out.headline = `${real}${head.slice(t.length)}`;
+    fixes.push(`Headline: kept your own title (${real}); "${t}" is the job's, not one you've held.`);
+  }
+  if (!out.summary && base.summary) out.summary = base.summary;
+  out.changes = [...(out.changes || []), ...fixes].slice(0, 12);
+  return out;
+}
+
+const ADDED_LINE = /^Added .+ to the skills: /;
+/**
+ * A prepared job's tailored resume with the skills added again under a new limit (Settings → Tailor changed): the
+ * skills added before are taken out, then up to `limit` missing skills go in, as tailorMatch does. Null when the
+ * resume stays the same (or there is none). No AI call: the rest of the resume is kept as it is.
+ */
+export function withSkillLimit(match, profile, limit) {
+  const r = match?.resume;
+  if (!r?.doc) return null;
+  const lim = Math.max(0, Math.min(Number(limit) || 0, MAX_ADDED_SKILLS));
+  const was = (r.added || []).map((s) => String(s).toLowerCase());
+  const doc = structuredClone(r.doc);
+  doc.skills = (doc.skills || []).map((g) => ({ ...g, items: (g.items || []).filter((s) => !was.includes(String(s).toLowerCase())) }))
+    .filter((g) => g.items.length);
+  const { added, ...rest } = r;
+  let next = { ...rest, doc, text: resumePlainText(doc), changes: (r.changes || []).filter((c) => !ADDED_LINE.test(c)), addLimit: lim };
+  const missing = missingSkillsOf(match, profile);
+  if (lim && missing.length && missing.length < skillGapAt(lim)) next = addSkills(next, missing.slice(0, lim), match.job?.title || '');
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  if (same((next.added || []).map((s) => s.toLowerCase()), was) && (r.addLimit ?? null) === lim) return null;
+  return next;
+}
+
 // Resumes made by the built-in rules carry the version of the rules; older ones are rebuilt when downloaded.
-export const RULES_RESUME_VERSION = 2;
+export const RULES_RESUME_VERSION = 3;
 
 const resumeResult = (doc, engine, model, plan) => {
   const { changes, ...body } = doc;
@@ -1013,7 +1164,7 @@ Never invent experience, employers, degrees, numbers or skills that the profile 
     if (doResume && serial) resumeCall = startResume();
     if (resumeCall) {
       const { r, e } = await resumeCall;
-      if (r) resume = resumeResult(cleanResume(r.out, profile), 'ai', r.model, plan);
+      if (r) resume = { ...resumeResult(repairResume(cleanResume(r.out, profile), resume ? { ...resume.doc, changes: [] } : null, profile), 'ai', r.model, plan), checked: true };
       else if (!(e instanceof AiError)) throw e;
       else if (s.mode === 'ai') throw new UserError(`Resume: ${e.message}`);
       else notes.push(`Resume: ${e.message} The built-in rules tailored it instead.`);
@@ -1026,11 +1177,13 @@ Never invent experience, employers, degrees, numbers or skills that the profile 
   const fit = fitFor(profile, { ...base, ...jobPatch });
   jobPatch = { ...jobPatch, fit: fit.fit, matchedSkills: fit.matchedSkills, missingSkills: fit.missingSkills, fitNotes: fit.notes };
   if (loaded?.companyUrl) jobPatch.companyUrl = loaded.companyUrl; // found on the company's own site (see loadDescription)
-  // 1-3 skills the job asks for that the resume doesn't show: added to the tailored resume when the person chose so
-  // (Settings → Tailor). 4 or more = a skill gap: nothing added, the check alerts (apply-check.js).
+  // Skills the job asks for that the resume doesn't show: up to the person's number (Settings → Tailor) are added to the
+  // tailored resume. More than that (and 4+) = a skill gap: nothing added, the check alerts (apply-check.js).
   const missing = missingSkillsOf({ tailored, job: jobPatch }, profile);
-  if (resume && plan.settings.addMissingSkills && missing.length && missing.length < SKILL_GAP) {
-    resume = addSkills(resume, missing.slice(0, MAX_ADDED_SKILLS), old.title);
+  const limit = Math.min(Number(plan.settings.maxAddedSkills) || 0, MAX_ADDED_SKILLS);
+  if (resume) resume = { ...resume, addLimit: limit };
+  if (resume && limit && missing.length && missing.length < skillGapAt(limit)) {
+    resume = addSkills(resume, missing.slice(0, limit), old.title);
   }
   if (resume?.engine === 'rules' && plan.settings.resumeInstructions) notes.push('Your resume instructions need an AI service (Settings → Tailor): the built-in rules only reorder the skills.');
   if (!pasted && !loaded?.description) notes.push(`Only the listing's short snippet was available. ${loaded?.why || 'Paste the full description for a better letter and resume.'}`);
@@ -1085,6 +1238,20 @@ export async function tailorPendingMatches({ deadline = Infinity, max = 5 } = {}
  */
 export function refreshedRulesResume(match, profile) {
   const r = match?.resume;
+  if (r?.engine === 'ai' && !r.checked && r.doc && String(profile?.resumeText || '').trim()) {
+    // an AI's resume made before the checks: dropped jobs, bullets, skills and a borrowed title put back
+    const job = { ...match.job, description: match.description || match.job?.snippet || '' };
+    const fixed = repairResume({ ...r.doc, changes: r.changes || [] }, resumeRules(profile, job, fitFor(profile, job)), profile);
+    const { changes, ...rest } = fixed;
+    const doc = { ...rest, name: rest.name || profile.fullName || '' };
+    let out = { ...r, doc, changes, text: resumePlainText(doc), checked: true };
+    // the skills added for this job stay (put in again when the AI's skill list was replaced)
+    const have = new Set(doc.skills.flatMap((g) => g.items).map((x) => x.toLowerCase()));
+    if (r.added?.some((x) => !have.has(x.toLowerCase()))) {
+      out = { ...addSkills({ ...out, changes: changes.filter((c) => !ADDED_LINE.test(c)) }, r.added, match.job?.title || ''), added: r.added };
+    }
+    return out;
+  }
   if (r?.engine !== 'rules' || r.v === RULES_RESUME_VERSION || !String(profile?.resumeText || '').trim()) return null;
   const job = { ...match.job, description: match.description || match.job?.snippet || '' };
   let fresh = resumeResult(resumeRules(profile, job, fitFor(profile, job)), 'rules');

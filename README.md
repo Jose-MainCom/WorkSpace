@@ -171,12 +171,15 @@ What "Testing" means:
     cover letter, tailored resume, and a **"Before you apply"** check of each job (skills you lack, years asked,
     clearance, US citizens only, no visa sponsorship, degree, certifications, travel, language, on-call, on-site in
     another state, pay below your minimum). At the end it lists the restrictions found across all the jobs, with the
-    skills to study. **↻ Refresh** reloads the queue and checks again the jobs that weren't ready (after you pasted a
-    description or changed the profile). Each job says where and how to apply.
-  - **Missing skills:** when the job asks for **4 or more** skills the resume doesn't show, the job is blocked with a
-    **Skill gap** alert. With 1–3 missing, the tailored resume adds up to 3 of them to its skills (Settings → Tailor →
-    "Add up to 3 missing skills", on by default) and the check lists them: only keep skills you can talk about in an
-    interview.
+    skills to study. **↻ Re-check** checks every prepared job again with your settings as they are now (the number of
+    missing skills Tailor adds, the profile, confirmed reasons; free, no AI), reloads the queue and prepares again the
+    jobs that weren't ready (after you pasted a description or added a key). Changing the number of added skills in
+    Settings → Tailor re-checks the prepared jobs by itself. Letter / resume style changes (length, tone, instructions)
+    need ✨ Tailor again on a job. Each job says where and how to apply.
+  - **Missing skills:** the tailored resume adds up to N of the skills the job asks for that the resume doesn't show
+    (Settings → Tailor → "Missing skills to add to the tailored resume": Off or 1–10, default 3) and the check lists
+    them: only keep skills you can talk about in an interview. A job missing more than N (and at least 4) is blocked
+    with a **Skill gap** alert and nothing is added.
   - **🤖 Start applying** (in the Auto apply panel, needs the extension below): the extension opens each prepared job's
     company application form in a background tab, fills it, attaches the tailored resume, shows a countdown (Stop /
     Submit now) and clicks **Submit**. Only Greenhouse, Lever, Ashby and Workable forms, never LinkedIn, Indeed,
@@ -195,8 +198,11 @@ What "Testing" means:
     Workable, SmartRecruiters, Workday and more) it fills your details, the cover letter and the usual questions,
     and attaches the tailored resume PDF. Personal questions (gender, veteran status…) and custom questions are
     left for you, with required ones outlined in orange. You click Submit (or let 🤖 Start applying do it). The job
-    is marked applied when the site confirms. What you type into questions it doesn't know is remembered on the profile (when you click
-    Submit / Next) and filled in next time the same question comes up, also when another form words it differently;
+    is marked applied when the site confirms. Pages that aren't a job in your queue are filled too, from the profile
+    you used last (its resume and answers), and questions that appear later (the next step, "If yes, explain…") are
+    filled as they show. What you type into questions it doesn't know is remembered on the profile as soon as you
+    leave the field, filled in right away wherever the form asks it again, and next time the same question comes up,
+    also when another form words it differently;
     edit them in the profile's Standard answers. Questions it still doesn't know are answered from the profile's
     **Experience by skill** notes and resume, then by your AI service (Settings → Tailor), as you would answer them
     and only from your facts (violet outline). Upload boxes without a visible file field get the resume dropped on
@@ -216,7 +222,10 @@ What "Testing" means:
     (e.g. "Jane Doe Resume.pdf"); change it in the profile's "Tailored resume file name" field.
     The AI is told to write it that way and never to invent numbers. With the built-in rules (no AI) the resume
     text is read into the same layout: each job's title, company, place and dates, the bullets that name the job's
-    skills first, and the job's skills first in each skill group.
+    skills first, and the job's skills first in each skill group. Your own skill groups ("Backend & APIs", "AI &
+    Machine Learning"…) and your title line are kept, and PDFs whose dates and place sit in the middle of a job's
+    bullets are read correctly. An AI's resume is checked against yours: a job, bullet, date, skill or your own
+    title it dropped or changed is put back (listed under the resume's changes).
   - **Auto bid** (profile → Autopilot → "Auto bid: tailor new matches"): the best new matches of each search
     ("Search now", autopilot runs, Gmail alerts) get their cover letter, or letter + resume, tailored in the
     background, at most N a search. The scheduler works through them; on Vercel, the daily cron does as many as
@@ -325,6 +334,12 @@ company or publisher is Jobgether (LinkedIn reposts too), "posted by Jobgether" 
 `-jobgether`. Jobs already queued from it are hidden from New and Saved. Add more sites with `BLOCKED_SITES`
 (comma-separated domains, e.g. `BLOCKED_SITES=example-jobs.com`).
 
+Each account can also block sites for its own searches: **Settings → Gmail & account → Blocked job sites** (tick
+LinkedIn, Indeed, Dice… or type any domain). Blocked sites aren't searched (their source and Google web searches on
+them are skipped), their links are dropped from searches, auto runs and Gmail alerts, and queued jobs from them are
+hidden from New and Saved; a job also listed on another site stays, with that link. One search can block more with
+`block=linkedin,dice.com` (API) or `--block` (CLI).
+
 ### Company job boards (the job-site DB) — free, no key
 
 Most tech companies post their openings on a hosted job board with a public JSON API:
@@ -379,6 +394,18 @@ through these legitimate routes:
 - **ZipRecruiter's own API** (`ZIPRECRUITER_API_KEY`). It's only available to approved ZipRecruiter
   partners (publisher program); apply through ZipRecruiter's partner pages. It covers the US and
   Canada. The adapter follows ZipRecruiter's publisher docs but hasn't been tested with a live key.
+
+More US job APIs, all official (each adds jobs; none resells scraped LinkedIn / Indeed / Glassdoor data):
+
+| Service | Key | What it adds | Free |
+|---|---|---|---|
+| Active Jobs DB (Fantastic.jobs) | `FANTASTIC_JOBS_API_KEY` | New jobs from company career sites and hiring systems (Workday, Greenhouse, Lever…): many forms the extension can fill | 14-day trial (500 jobs); from $45/month |
+| USAJOBS | `USAJOBS_API_KEY` + `USAJOBS_EMAIL` | US federal government jobs | Free key |
+| Jooble | `JOOBLE_API_KEY` | US jobs from many sites (links open on Jooble) | 100 requests a day |
+| Findwork | `FINDWORK_API_KEY` | Software developer jobs | Free key |
+
+Customers can add their own keys for all of them in Settings → Gmail & account. These adapters follow each
+service's docs and haven't been tested with live keys yet.
 
 Without any of these keys, you still get company career sites (the job-site DB) and the remote job
 boards. The page shows a notice when a site you prefer has no key behind it.
@@ -551,7 +578,7 @@ Saves JSON, CSV and HTML to `./output`. Run `npm run cli -- --help` for all opti
 ```
 src/server.js         web service (routes, cache, rate limit, auth)
 src/collect.js        fetch from all sources + filtering
-src/blocked-sites.js  sites never collected (Jobgether, + BLOCKED_SITES)
+src/blocked-sites.js  sites never collected (Jobgether, + BLOCKED_SITES, + each account's blocked sites)
 src/options.js        input validation (shared by API and CLI)
 src/sites.js          the job-site DB (company boards): load/save, link parsing
 src/sites-cli.js      npm run sites -- list|add|guess|check|remove

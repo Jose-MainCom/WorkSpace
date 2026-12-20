@@ -77,7 +77,7 @@
       else if (view === 'pipeline') { $('view-pipeline').hidden = false; await showBoard(); }
       else if (view === 'profiles') { $('view-profiles').hidden = false; await showProfiles(); }
       else if (view === 'tailor') { $('view-tailor').hidden = false; header('Tailor (AI)', 'How job descriptions are read and cover letters are written: mode, AI service and key, model and letter style', [['Settings']]); await showTailorSettings(); }
-      else if (view === 'account') { $('view-account').hidden = false; header('Gmail & account', 'Job-search API keys, Gmail job alerts, sign-in, API token and password', [['Settings']]); await showAccount(); }
+      else if (view === 'account') { $('view-account').hidden = false; header('Gmail & account', 'Job-search API keys, blocked job sites, Gmail job alerts, sign-in, API token and password', [['Settings']]); await showAccount(); }
       else if (view === 'admin' && me.role === 'admin') { $('view-admin').hidden = false; await showAdmin(); }
       else { $('view-overview').hidden = false; await showOverview(); }
     } catch (e) { flash(e.message, true); }
@@ -1451,13 +1451,19 @@
   $('aaClose').onclick = () => { $('autoApply').hidden = true; };
   $('aaStart').onclick = () => runAutoApply().catch((err) => { aa.running = false; flash(err.message, true); });
   $('aaStop').onclick = () => { aa.stop = true; $('aaNow').textContent = 'Stopping after this job…'; };
-  // ↻ Refresh: the queue as it is now, and the jobs that need you checked again (a pasted description, a new key…)
+  // ↻ Re-check: every prepared job checked again with the settings as they are now (Tailor's added skills, the profile,
+  // confirmed reasons…; free, no AI), the queue reloaded, then the jobs that need you prepared again (a pasted
+  // description, a new key…)
   $('aaRefresh').onclick = async () => {
     if (aa.running) { flash('Still preparing: wait for it to finish, or click Stop.'); return; }
     $('aaRefresh').disabled = true;
     try {
+      const before = Object.fromEntries(preparedJobs().map((m) => [m.id, m.check.level]));
+      const r = await api(`/api/profiles/${encodeURIComponent(queueProfile.id)}/recheck`, { method: 'POST', body: {} });
       await loadMatches();
       counts();
+      const moved = r.matches.filter((x) => before[x.id] && before[x.id] !== x.check.level).length;
+      if (r.changed) flash(`Re-checked ${plural(r.matches.length, 'prepared job')}: ${plural(r.changed, 'job')} changed${moved ? `, ${moved} moved` : ''}. Now ${r.levels.ready} can be sent, ${r.levels.review} check first, ${r.levels.blocked} need you.`, false, 8000);
       const again = preparedJobs().filter((m) => m.check.level === 'blocked')
         .concat(aa.results.filter((r) => r.error).map((r) => matchesById[r.id]).filter((m) => m && ['new', 'saved'].includes(m.status)));
       if (again.length) {
@@ -1465,7 +1471,7 @@
         await runAutoApply([...new Set(again)]);
       } else {
         aaGo(aa.step);
-        flash('Refreshed.');
+        if (!r.changed) flash(`Re-checked ${plural(r.matches.length, 'prepared job')}: nothing changed.`);
       }
     } catch (err) { flash(err.message, true); } finally { $('aaRefresh').disabled = false; }
   };
@@ -2022,8 +2028,10 @@
 
   // ---------------------------------------------------------------- account
   async function showAccount() {
-    const [{ user }, gmail, { profiles }, { keys }] = await Promise.all([api('/api/me'), api('/api/gmail'), api('/api/profiles'), api('/api/me/keys')]);
+    const [{ user }, gmail, { profiles }, { keys }, blocks] = await Promise.all([api('/api/me'), api('/api/gmail'), api('/api/profiles'),
+      api('/api/me/keys'), api('/api/me/blocked-sites').catch(() => null)]);
     renderKeys(keys);
+    renderBlocks(blocks);
     $('tokenInfo').textContent = user.hasApiToken ? `You have a token (created ${when(user.apiTokenCreatedAt)}).` : 'No token yet.';
     $('revokeToken').hidden = !user.hasApiToken;
     $('tokenOut').hidden = true;
@@ -2037,6 +2045,42 @@
     $('googleUnlink').hidden = !user.google;
     renderGmail(gmail, profiles);
   }
+
+  // ---------------------------------------------------------------- job sites this account never searches
+  // Common sites as boxes, any other domain in the text box; saved as one list (src/blocked-sites.js).
+  const BLOCK_SHOWN = [['linkedin', 'LinkedIn'], ['indeed', 'Indeed'], ['ziprecruiter', 'ZipRecruiter'], ['glassdoor', 'Glassdoor'],
+    ['jobright', 'Jobright'], ['lensa', 'Lensa'], ['dice', 'Dice'], ['himalayas', 'Himalayas'], ['remotive', 'Remotive'],
+    ['remoteok', 'Remote OK'], ['arbeitnow', 'Arbeitnow'], ['jobicy', 'Jobicy'], ['adzuna', 'Adzuna'], ['builtin', 'Built In'],
+    ['wellfound', 'Wellfound'], ['simplyhired', 'SimplyHired'], ['monster', 'Monster'], ['talent', 'Talent.com']];
+  let blockKnown = {};
+  let blockAlways = [];
+  function renderBlocks(b) {
+    $('blockPanel').hidden = !b; // the server is older than this page
+    if (!b) return;
+    blockKnown = b.known || {};
+    blockAlways = b.always || [];
+    const mine = new Set(b.sites);
+    const shown = BLOCK_SHOWN.filter(([k]) => blockKnown[k]);
+    const shownDomains = new Set(shown.map(([k]) => blockKnown[k]));
+    $('blockKnown').innerHTML = shown.map(([k, label]) => `<label class="check block-site${mine.has(blockKnown[k]) ? ' on' : ''}">
+      <input type="checkbox" value="${esc(blockKnown[k])}" ${mine.has(blockKnown[k]) ? 'checked' : ''}> ${esc(label)}
+      <span class="meta">${esc(blockKnown[k])}</span></label>`).join('');
+    $('blockOther').value = b.sites.filter((d) => !shownDomains.has(d)).join('\n');
+    const always = blockAlways.filter((d) => !mine.has(d));
+    $('blockInfo').textContent = `${b.sites.length ? `${plural(b.sites.length, 'site')} blocked by you.` : 'Nothing blocked by you.'}${always.length ? ` Always blocked here: ${always.join(', ')}.` : ''}`;
+  }
+  $('blockKnown').addEventListener('change', (e) => e.target.closest('.block-site')?.classList.toggle('on', e.target.checked));
+  $('blockPanel').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const sites = [...$('blockKnown').querySelectorAll('input:checked')].map((x) => x.value)
+      .concat($('blockOther').value.split(/[\n,;]+/).map((x) => x.trim()).filter(Boolean));
+    $('blockSave').disabled = true;
+    try {
+      const r = await api('/api/me/blocked-sites', { method: 'PUT', body: { sites } });
+      renderBlocks({ sites: r.sites, known: blockKnown, always: blockAlways });
+      flash(r.sites.length ? `Blocked: ${r.sites.join(', ')}. Your next searches skip them.` : 'No blocked sites: every site is searched again.');
+    } catch (err) { flash(err.message, true); } finally { $('blockSave').disabled = false; }
+  });
 
   // ---------------------------------------------------------------- the customer's job-search API keys
   // One row per service: what it adds, your key's state, free credits left (where the service reports it, else
@@ -2057,7 +2101,7 @@
     if (q && q.remaining != null) {
       const pct = q.limit ? Math.max(0, Math.min(100, Math.round((q.remaining / q.limit) * 100))) : null;
       const cls = q.remaining <= 0 || u.exhaustedAt ? 'out' : pct != null && pct < 20 ? 'low' : '';
-      parts.push(`<div class="big">${n0(q.remaining)}${q.limit ? ` of ${n0(q.limit)}` : ''} left${q.period === 'month' ? ' this month' : ''}</div>`);
+      parts.push(`<div class="big">${n0(q.remaining)}${q.limit ? ` of ${n0(q.limit)}` : ''}${q.unit ? ` ${esc(q.unit)}` : ''} left${q.period === 'month' ? ' this month' : ''}</div>`);
       if (pct != null) parts.push(`<div class="bar ${cls}"><span style="width:${pct}%"></span></div>`);
       parts.push(`<div class="meta">checked ${esc(since(q.at))}${u.calls ? ` · ${n0(u.calls)} used here` : ''}</div>`);
     } else {
@@ -2100,8 +2144,8 @@
         <form class="key-edit" data-service="${esc(service)}" autocomplete="off">
           <div class="row">${Object.entries(k.fields).map(([f, label]) => `
             <div class="field"><label for="key-${esc(service)}-${esc(f)}">${esc(k.label)} ${esc(label)}</label>
-              <input id="key-${esc(service)}-${esc(f)}" data-field="${esc(f)}" type="password" autocomplete="off" spellcheck="false"
-                placeholder="${k.set ? 'Paste a new one to replace the saved one' : `Paste your ${esc(label)}`}" required></div>`).join('')}
+              <input id="key-${esc(service)}-${esc(f)}" data-field="${esc(f)}" type="${f === 'email' ? 'email' : 'password'}" autocomplete="off" spellcheck="false"
+                placeholder="${f === 'email' ? (k.set ? 'Type it again to replace the saved one' : 'you@example.com') : k.set ? 'Paste a new one to replace the saved one' : `Paste your ${esc(label)}`}" required></div>`).join('')}
           </div>
           <div class="actions"><button class="primary" type="submit">Save</button><button class="btn" type="button" data-act="cancel">Cancel</button>
             <span class="meta">Free: ${esc(k.free)}</span></div>
@@ -2310,7 +2354,8 @@
     $('tsResumeInstructions').value = st.resumeInstructions || '';
     tsCount();
     $('tsServerKey').checked = st.serverKey;
-    $('tsAddSkills').checked = st.addMissingSkills !== false;
+    $('tsAddSkills').value = String(st.maxAddedSkills ?? (st.addMissingSkills === false ? 0 : 3));
+    addSkillsHint();
     $('tsResume').checked = st.resume;
     await showModelsFor(t.provider, st.model, false);
     $('tsDirty').hidden = true;
@@ -2325,7 +2370,7 @@
       mode, provider, model: pick === CUSTOM ? $('tsCustom').value.trim() : pick, effort: $('tsEffort').value,
       length: $('tsLength').value, tone: $('tsTone').value, instructions: $('tsInstructions').value,
       resumeInstructions: $('tsResumeInstructions').value,
-      serverKey: $('tsServerKey').checked, addMissingSkills: $('tsAddSkills').checked, resume: $('tsResume').checked,
+      serverKey: $('tsServerKey').checked, maxAddedSkills: Number($('tsAddSkills').value), resume: $('tsResume').checked,
     };
   }
   const customPicked = () => (tsProvider() === 'anthropic'
@@ -2339,6 +2384,16 @@
     $('tsCustom').closest('.field').classList.toggle('off', !customOn);
     document.querySelectorAll('#tsMode .mode-card').forEach((c) => c.classList.toggle('on', c.querySelector('input').checked));
   }
+
+  // Missing skills on the tailored resume: what the chosen number does (tailor.js skillGapAt)
+  function addSkillsHint() {
+    const n = Number($('tsAddSkills').value) || 0;
+    const gap = Math.max(4, n + 1);
+    $('tsAddSkillsHint').textContent = n
+      ? `When a job asks for skills your resume doesn't show, up to ${n} ${n === 1 ? 'is' : 'are'} added to the tailored resume's skills and listed so you can study ${n === 1 ? 'it' : 'them'}. A job missing ${gap} or more gets a "Skill gap" alert and nothing is added. Applies to jobs tailored from now on (✨ Tailor again to redo one).`
+      : `Nothing is added: missing skills are only listed to study. A job missing ${gap} or more gets a "Skill gap" alert.`;
+  }
+  $('tsAddSkills').addEventListener('change', addSkillsHint);
 
   async function showTailorSettings() {
     const { keys } = await api('/api/me/keys');
@@ -2378,10 +2433,11 @@
     if (customPicked() && !f.model) { flash('Type the custom model ID.', true); $('tsCustom').focus(); return; }
     $('tsSave').disabled = true;
     try {
-      await api('/api/me/tailor', { method: 'PUT', body: f });
+      const put = await api('/api/me/tailor', { method: 'PUT', body: f });
       const t = await loadTailorPage();
       tailorInfo = t;
-      flash(`Tailor settings saved. ${t.engine === 'ai' ? `Tailor uses ${t.provider === 'anthropic' ? t.modelLabel : `${t.who} (${t.model})`}.` : t.engine === 'none' ? t.why : `Tailor uses the built-in rules${t.why && f.mode !== 'rules' ? `: ${t.why}` : '.'}`}`, false, 10000);
+      const re = put.rechecked?.jobs ? ` ${plural(put.rechecked.jobs, 'prepared job')} re-checked with the new number of added skills (${put.rechecked.changed} changed).` : '';
+      flash(`Tailor settings saved.${re} ${t.engine === 'ai' ? `Tailor uses ${t.provider === 'anthropic' ? t.modelLabel : `${t.who} (${t.model})`}.` : t.engine === 'none' ? t.why : `Tailor uses the built-in rules${t.why && f.mode !== 'rules' ? `: ${t.why}` : '.'}`}`, false, 10000);
     } catch (err) { flash(err.message, true); } finally { $('tsSave').disabled = false; }
   };
   $('tsTest').onclick = async () => {

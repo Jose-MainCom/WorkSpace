@@ -48,8 +48,13 @@
     { key: 'currentTitle', re: /\b(current|most recent|present|latest)\b[^|?]{0,25}\b(job )?title\b|\b(current|most recent) (role|position)\b/ },
     { key: 'currentCompany', re: /\b(current|most recent|present|latest)\b[^|?]{0,25}\b(company|employer|organi[sz]ation)\b/ },
     { key: 'fullName', re: /full[\s_-]*name|legal name|your name|candidate name|^name\b|\bname\s*\*?$/, not: /company|employer|school|university|college|reference|manager|recruiter|referr|emergency|user ?name|file ?name|\bpreferred\b/ },
+    // "the city and state/province/country you live in", "City, State": the whole place (a search box of places)
+    { key: 'location', re: /\bcity\b[^|?]{0,30}\b(state|province|country)\b|\b(state|province)\b[^|?]{0,15}\bcity\b|where (do|are) you (currently )?(live|located|based|reside)|(place|city|town) (you|where you) (live|reside)/, not: /relocat|willing|office/ },
+    // "State", "State / Province", "Region": the profile's state as a list wants it ("Colorado" or "CO")
+    { key: 'state', re: /^(state|province|region|county)\b(?! of (the )?(art|mind))|state\s*\/\s*province|state or province|province\s*\/\s*state|state of residence|which (state|province)|\|\s*(state|province|region|address[\s_-]*state)\s*\*?\s*($|\|)|\[(state|province|region)\]/, not: /united states|statement|state (your|the|why|how|what)/ },
+    { key: 'city', re: /^(city|town)\b|city of residence|\|\s*(city|town|address[\s_-]*city)\s*\*?\s*($|\|)|\[city\]/, not: /relocat|office|willing|cities/ },
+    { key: 'country', re: /^country\b|country of residence|(which|what) country (do|are) you (currently )?(live|reside|based|located|in)|country (do you|you) (live|reside)|(current|home|residence) country|country\s*\/\s*region|country or region|\|\s*country\s*\*?\s*($|\|)|\[country\]/, not: /united states|authori|citizen of/ },
     { key: 'location', re: /location|current city|where are you (based|located)|city|address|where do you live/, not: /relocat|office location|willing/ },
-    { key: 'country', re: /^country\b|country of residence|which country do you (live|reside)|\|\s*country\s*$/ },
   ];
   const YES_NO = new Set(['sponsorship', 'workAuthorization', 'relocate', 'formerEmployee', 'usPerson', 'exportAffected']);
   // "How did you hear about us?" when its list has no entry for the site the job came from
@@ -154,6 +159,29 @@
     if (q && !q.contains(el)) return clean(q.textContent);
     return clean(el.getAttribute('placeholder') || el.getAttribute('name'));
   }
+  /**
+   * The help text under a question ("Please provide context… In case you have few LLM projects, present…"):
+   * aria-describedby, else the description / hint lines in its box, else the box's other text. '' when none.
+   */
+  function helpText(el) {
+    const doc = el.ownerDocument;
+    const by = clean(byIds(doc, el.getAttribute('aria-describedby')));
+    if (by) return by.slice(0, 600);
+    const box = el.closest('fieldset, [role="group"], .field, .application-question, .application-field, [class*="question" i], [class*="field" i], [data-automation-id*="formField" i], li');
+    if (!box || box.querySelectorAll('input, textarea, select').length > 3) return '';
+    const label = questionText(el);
+    const bits = [];
+    for (const n of box.querySelectorAll('p, small, em, i, [class*="description" i], [class*="help" i], [class*="hint" i], [class*="instruction" i], [class*="subtitle" i]')) {
+      if (n.contains(el) || n.querySelector('input, textarea, select')) continue;
+      const t = clean(n.textContent);
+      if (t.length >= 8 && !label.includes(t) && !bits.some((b) => b.includes(t))) bits.push(t);
+    }
+    if (!bits.length) {
+      const rest = clean(box.textContent.replace(label, ' ').replace(el.value || '', ' ')).replace(/^\s*\*\s*/, '');
+      if (rest.length >= 12 && rest.length <= 600 && rest !== label) bits.push(rest);
+    }
+    return bits.join(' ').slice(0, 600);
+  }
   /** The field an input asks for: by its own label first ("Country" inside a "Phone" group is a country), then all. */
   const keyOf = (el) => keyFor(questionText(el)) || keyFor(describe(el));
   // stand-ins custom widgets keep for the browser's "required" check (react-select's hidden input): never filled
@@ -171,15 +199,16 @@
   }
   function chooseOption(sel, want, yesNo) {
     const opts = [...sel.options].filter((o) => o.value !== '' && !/^(select|choose|please|--)/i.test(clean(o.textContent)));
-    const w = String(want).toLowerCase();
-    const o = yesNo
-      ? opts.find((x) => new RegExp(`^\\s*${w}\\b`, 'i').test(x.textContent))
-      : opts.find((x) => clean(x.textContent).toLowerCase() === w) || opts.find((x) => clean(x.textContent).toLowerCase().includes(w));
+    const o = bestOption(opts, Array.isArray(want) ? want : [want], yesNo);
     if (!o) return false;
     sel.value = o.value;
-    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    for (const type of ['input', 'change']) sel.dispatchEvent(new Event(type, { bubbles: true }));
     return true;
   }
+  // a <select> hidden under a styled list (Select2, Chosen, Selectize, Choices): set the select itself, the list follows
+  const enhanced = (el) => el.tagName === 'SELECT' && (/select2-hidden-accessible|chosen-select|selectized|choices__input/.test(el.className)
+    || el.hasAttribute('data-select2-id') || /select2|chosen-container|selectize-control/.test(el.nextElementSibling?.className || '') || Boolean(el.closest('.choices')));
+  const shownBox = (el) => (enhanced(el) && el.nextElementSibling && visible(el.nextElementSibling) ? el.nextElementSibling : el.closest('.choices') || el);
   function setFile(input, file) {
     const dt = new DataTransfer();
     dt.items.add(file);
@@ -194,7 +223,8 @@
   const isCombo = (el) => el.tagName === 'INPUT' && el.getAttribute('role') === 'combobox' && !/(^|\s)iti/.test(`${el.id} ${el.className}`); // not the phone widget's country search
   const comboBox = (el) => el.closest('[class*="control" i]') || el.parentElement?.parentElement || el;
   /** What a custom dropdown shows as chosen ('' = nothing yet). */
-  const comboValue = (el) => clean(comboBox(el).querySelector('[class*="single-value" i], [class*="singleValue"], [class*="multi-value__label" i]')?.textContent || '');
+  const comboValue = (el) => clean(comboBox(el).querySelector('[class*="single-value" i], [class*="singleValue"], [class*="multi-value__label" i]')?.textContent || '')
+    || (el.getAttribute('aria-expanded') !== 'true' && el.ownerDocument.activeElement !== el ? clean(el.value) : '');
   function typeInto(el, v) {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(el, v);
     el.dispatchEvent(new Event('input', { bubbles: true }));
@@ -207,10 +237,52 @@
       box.dispatchEvent(new Ev(type, { bubbles: true, cancelable: true, button: 0, buttons: 1, view }));
     }
   }
+  // a menu's options: in the listbox the field names (aria-controls / aria-owns); else the open listbox next to it or
+  // the one that opened last (menus drawn at the end of the page: "portals")
+  const OPTION = '[role="option"], [class*="__option"]:not([class*="__options"])';
+  const LISTS = '[role="listbox"], [class*="__menu-list"]';
+  let openedLists = new Set(); // the lists already on the page before a menu was opened (not the one it opened)
+  const noteLists = (el) => { openedLists = new Set(el.ownerDocument.querySelectorAll(LISTS)); };
   function comboOptions(el) {
+    const doc = el.ownerDocument;
     const id = el.getAttribute('aria-controls') || el.getAttribute('aria-owns');
-    const list = id && el.ownerDocument.getElementById(id);
-    return list ? [...list.querySelectorAll('[role="option"]')].filter((o) => o.getAttribute('aria-disabled') !== 'true') : [];
+    let list = id && doc.getElementById(id);
+    if (!list) {
+      // a menu drawn elsewhere: one inside the field's box, or one that appeared when it was opened
+      const box = comboBox(el).parentElement;
+      const open = [...doc.querySelectorAll(LISTS)].filter((l) => visible(l) && l.querySelector(OPTION) && (box?.contains(l) || !openedLists.has(l)));
+      list = open.find((l) => box?.contains(l)) || open.at(-1);
+    }
+    return list ? [...list.querySelectorAll(OPTION)].filter((o) => o.getAttribute('aria-disabled') !== 'true' && !/(^|_)disabled/.test(o.className)) : [];
+  }
+  /** A press on an option the way a pointer does it (some lists pick on mousedown / pointerup, not on click). */
+  function pressOption(o) {
+    const view = o.ownerDocument.defaultView;
+    o.scrollIntoView?.({ block: 'nearest' });
+    for (const type of ['pointerover', 'mouseover', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+      const Ev = type.startsWith('pointer') && typeof view.PointerEvent === 'function' ? view.PointerEvent : view.MouseEvent;
+      o.dispatchEvent(new Ev(type, { bubbles: true, cancelable: true, button: 0, buttons: type.endsWith('down') ? 1 : 0, view }));
+    }
+  }
+
+  // ------------------------------------------------------------ button dropdowns (Workday "Select One", MUI, Headless UI)
+  const isButtonCombo = (el) => (el.tagName === 'BUTTON' && /listbox|true|menu/.test(el.getAttribute('aria-haspopup') || ''))
+    || (el.getAttribute('role') === 'combobox' && !['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName));
+  const PLACEHOLDER = /^(select|choose|please|pick|--|none selected|search)/i;
+  /** What a button dropdown shows as chosen ('' = its placeholder). */
+  const buttonValue = (el) => { const t = clean(el.textContent.replace(/[\u200b\u00a0]/g, ' ')); return t && !PLACEHOLDER.test(t) ? t : ''; };
+  async function pickButton(el, wants, choose = null) {
+    if (buttonValue(el)) return '';
+    noteLists(el);
+    el.focus();
+    pressOption(el); // opens it
+    const opts = await waitOptions(el, 2500);
+    const o = choose ? choose(opts) : bestOption(opts, wants, false);
+    if (!o) { el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true })); el.blur(); return ''; }
+    pressOption(o);
+    await sleep(250);
+    el.blur();
+    return buttonValue(el) || optText(o);
   }
   async function waitOptions(el, ms) {
     for (let t = 0; t <= ms; t += 100) {
@@ -225,20 +297,33 @@
     el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
     el.blur();
   }
-  // an option's text without a dialling code ("United States +1")
-  const optText = (o) => clean(o.textContent).replace(/\s*\+\d{1,4}$/, '');
+  // an option's text without a dialling code or flag ("United States +1", "🇺🇸 United States (+1)")
+  const optText = (o) => clean(o.textContent).replace(/^[\u{1F1E6}-\u{1F1FF}]{2}\s*/u, '').replace(/\s*\(?\+\d{1,4}\)?$/, '');
+  const optValue = (o) => String(o.value ?? o.getAttribute?.('data-value') ?? '').toLowerCase().trim();
   const reEsc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const fold = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[.\s]+/g, ' ').trim();
+  /**
+   * The option for the first of `wants` that fits, trying every want at each step: the same text, the same value
+   * ("CO" = <option value="CO">Colorado</option>), the text starting with it (the shortest: "United States", not
+   * "United States Minor Outlying Islands"), containing it, or named inside it.
+   */
   function bestOption(opts, wants, yesNo) {
-    for (const w of wants) {
-      const lw = String(w || '').toLowerCase().trim();
-      if (!lw) continue;
-      const t = (o) => optText(o).toLowerCase();
-      const hit = yesNo
-        ? opts.find((o) => new RegExp(`^\\s*${reEsc(lw)}\\b`, 'i').test(optText(o)))
-        : opts.find((o) => t(o) === lw) || opts.find((o) => t(o).startsWith(lw)) || (lw.length >= 4 ? opts.find((o) => t(o).includes(lw)) : null)
-          || opts.filter((o) => t(o).length >= 6 && !/^other\b/.test(t(o)) && lw.includes(t(o))).sort((a, b) => t(b).length - t(a).length)[0];
-      if (hit) return hit;
+    const ws = wants.map(fold).filter(Boolean);
+    if (!ws.length || !opts.length) return null;
+    if (yesNo) {
+      for (const lw of ws) { const hit = opts.find((o) => new RegExp(`^\\s*${reEsc(lw)}\\b`, 'i').test(optText(o))); if (hit) return hit; }
+      return null;
     }
+    const t = (o) => fold(optText(o));
+    const shortest = (list) => list.sort((a, b) => t(a).length - t(b).length)[0];
+    const passes = [
+      (lw) => opts.find((o) => t(o) === lw),
+      (lw) => (lw.length <= 3 ? opts.find((o) => optValue(o) === lw) : opts.find((o) => fold(optValue(o)) === lw)),
+      (lw) => shortest(opts.filter((o) => new RegExp(`^${reEsc(lw)}(\\b|$)`).test(t(o)))),
+      (lw) => (lw.length >= 4 ? shortest(opts.filter((o) => new RegExp(`\\b${reEsc(lw)}\\b`).test(t(o)))) : null),
+      (lw) => opts.filter((o) => t(o).length >= 6 && !/^other\b/.test(t(o)) && lw.includes(t(o))).sort((a, b) => t(b).length - t(a).length)[0],
+    ];
+    for (const pass of passes) for (const lw of ws) { const hit = pass(lw); if (hit) return hit; }
     return null;
   }
   const STATES = { AL: 'Alabama', AK: 'Alaska', AZ: 'Arizona', AR: 'Arkansas', CA: 'California', CO: 'Colorado', CT: 'Connecticut', DE: 'Delaware', DC: 'District of Columbia', FL: 'Florida', GA: 'Georgia', HI: 'Hawaii', ID: 'Idaho', IL: 'Illinois', IN: 'Indiana', IA: 'Iowa', KS: 'Kansas', KY: 'Kentucky', LA: 'Louisiana', ME: 'Maine', MD: 'Maryland', MA: 'Massachusetts', MI: 'Michigan', MN: 'Minnesota', MS: 'Mississippi', MO: 'Missouri', MT: 'Montana', NE: 'Nebraska', NV: 'Nevada', NH: 'New Hampshire', NJ: 'New Jersey', NM: 'New Mexico', NY: 'New York', NC: 'North Carolina', ND: 'North Dakota', OH: 'Ohio', OK: 'Oklahoma', OR: 'Oregon', PA: 'Pennsylvania', RI: 'Rhode Island', SC: 'South Carolina', SD: 'South Dakota', TN: 'Tennessee', TX: 'Texas', UT: 'Utah', VT: 'Vermont', VA: 'Virginia', WA: 'Washington', WV: 'West Virginia', WI: 'Wisconsin', WY: 'Wyoming' };
@@ -257,6 +342,7 @@
    */
   async function pickCombo(el, wants, { yesNo = false, type = '', choose = null } = {}) {
     if (comboValue(el)) return '';
+    noteLists(el);
     el.focus();
     pressOpen(el);
     if (type) typeInto(el, type);
@@ -267,12 +353,22 @@
     if (!o) { closeCombo(el); return ''; }
     o.click();
     await sleep(150);
+    if (!comboValue(el) && !el.value && o.isConnected) { pressOption(o); await sleep(150); } // lists that pick on mousedown
     el.blur();
-    return comboValue(el) || '';
+    return comboValue(el) || (el.value && !PLACEHOLDER.test(el.value) ? el.value : '');
+  }
+  /** A searchable list: typing each of `wants` in turn ("United States", then "USA") until one fits. */
+  async function pickTyped(el, wants) {
+    for (const w of wants.slice(0, 4)) {
+      const got = await pickCombo(el, wants, { type: String(w).slice(0, 40) });
+      if (got) return got;
+    }
+    return '';
   }
   /** A custom dropdown's options (opened and closed again), for the questions Job Collector answers. */
   async function readComboOptions(el) {
     if (comboValue(el)) return [];
+    noteLists(el);
     el.focus();
     pressOpen(el);
     const opts = (await waitOptions(el, 1200)).map((o) => clean(o.textContent)).filter(Boolean);
@@ -305,7 +401,15 @@
     return (doc.body?.innerText || '').includes(name);
   }
 
+  // other names lists give a country
+  const COUNTRY_NAMES = {
+    US: ['United States of America', 'USA', 'US', 'U.S.', 'U.S.A.', 'America'],
+    CA: ['Canada'], GB: ['United Kingdom', 'UK', 'Great Britain', 'England'], AU: ['Australia'], DE: ['Germany', 'Deutschland'],
+    IN: ['India'], IE: ['Ireland'], NL: ['Netherlands', 'The Netherlands', 'Holland'], FR: ['France'], ES: ['Spain'], MX: ['Mexico'],
+  };
   const textValue = (key, f) => {
+    if (key === 'state') return f.state || '';
+    if (key === 'city') return f.city || '';
     if (YES_NO.has(key)) return f[key] ? (f[key] === 'yes' ? 'Yes' : 'No') : '';
     if (key === 'degree') return f.degreeName || f.degree || ''; // a text box: the degree as the resume writes it
     return f[key] || '';
@@ -313,6 +417,8 @@
   /** What to look for in a list for `key`, best first. */
   function wantsFor(key, f) {
     if (YES_NO.has(key)) return [f[key]];
+    if (key === 'country') return [f.country, ...(COUNTRY_NAMES[f.countryCode] || []), f.countryCode].filter(Boolean);
+    if (key === 'state') return [f.state, f.stateCode].filter(Boolean);
     if (key === 'heardFrom') return [f.heardFrom, ...HEARD_FALLBACK];
     if (key === 'degree') return [f.degree, String(f.degree || '').replace(/'s degree$|\s*\(.*\)$/i, ''), f.degreeName].filter(Boolean);
     return [textValue(key, f)];
@@ -361,7 +467,8 @@
     // text fields and selects
     for (const el of doc.querySelectorAll('input, textarea, select')) {
       const type = (el.getAttribute('type') || '').toLowerCase();
-      if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'file', 'password', 'search', 'image', 'reset'].includes(type) || el.disabled || el.readOnly || !visible(el) || standIn(el)) continue;
+      if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'file', 'password', 'search', 'image', 'reset'].includes(type) || el.disabled || el.readOnly) continue;
+      if ((!visible(el) || standIn(el)) && !enhanced(el)) continue;
       const key = keyOf(el);
       if (key === 'skip') { out.skipped++; continue; }
       const isSelect = el.tagName === 'SELECT';
@@ -372,13 +479,13 @@
       if (a && (isSelect ? chooseOption(el, a.value, false) : (setValue(el, a.value), true))) {
         putByUs.set(el, isSelect ? el.value : a.value);
         out.learned.push(a.label || a.q);
-        mark(el, true);
+        mark(isSelect ? shownBox(el) : el, true);
         continue;
       }
       if (!key) continue;
       if (isSelect) {
         const wants = wantsFor(key, f);
-        if (wants.some((v) => v && chooseOption(el, v, YES_NO.has(key)))) { putByUs.set(el, el.value); out.filled.push(key); mark(el, true); }
+        if (wants.length && chooseOption(el, wants, YES_NO.has(key))) { putByUs.set(el, el.value); out.filled.push(key); mark(shownBox(el), true); }
         continue;
       }
       const v = textValue(key, f);
@@ -399,8 +506,14 @@
       const a = saved(radios[0]);
       const mine = a && radios.find((r) => optionText(r).toLowerCase() === a.value.toLowerCase());
       if (mine) { mine.click(); putByUs.set(mine, a.value); out.learned.push(a.label || a.q); continue; }
-      if (!YES_NO.has(key) || !f[key]) continue;
-      const pick = radios.find((r) => new RegExp(`^\\s*${f[key]}\\b`, 'i').test(optionText(r)));
+      if (!key) continue;
+      let pick = null;
+      if (YES_NO.has(key)) pick = f[key] ? radios.find((r) => new RegExp(`^\\s*${f[key]}\\b`, 'i').test(optionText(r))) : null;
+      else if (['country', 'state', 'heardFrom', 'degree'].includes(key)) {
+        // "What country do you live in?  ○ United States  ○ Other": the option naming the profile's
+        const opts = radios.map((r) => ({ r, textContent: optionText(r), value: r.value }));
+        pick = bestOption(opts, wantsFor(key, f), false)?.r || null;
+      }
       if (pick) { pick.click(); putByUs.set(pick, optionText(pick)); out.filled.push(key); }
     }
 
@@ -471,7 +584,7 @@
         if (got) { putByUs.set(el, got); out.learned.push(a.label || a.q); mark(comboBox(el), true); continue; }
       }
       if (!key) continue;
-      if (key === 'location') {
+      if (key === 'location' || key === 'city') {
         const city = f.city || String(f.location || '').split(',')[0].trim();
         if (city) got = await pickCombo(el, [], { type: city, choose: (opts) => cityOption(opts, f.location || city) });
       } else if (YES_NO.has(key)) {
@@ -480,30 +593,56 @@
       else if (key === 'school') {
         // long lists: type the first words, then pick the closest name
         if (f.school) got = await pickCombo(el, [], { type: f.school.split(/\s+/).slice(0, 3).join(' '), choose: (opts) => schoolOption(opts, f.school) });
-      } else if (key === 'country') {
-        if (f.country) got = await pickCombo(el, [f.country], { type: f.country });
+      } else if (key === 'country' || key === 'state') {
+        const wants = wantsFor(key, f);
+        if (wants.length) got = await pickCombo(el, wants) || await pickTyped(el, wants);
       } else {
         const v = textValue(key, f);
         if (v && v.length <= 80) got = await pickCombo(el, [v]);
       }
       if (got) { putByUs.set(el, got); out.filled.push(key); mark(comboBox(el), true); }
     }
+    // button dropdowns ("Country: Select One"): the saved answer or the profile's, the list read once opened
+    for (const el of doc.querySelectorAll('button[aria-haspopup], [role="combobox"]:not(input):not(select):not(textarea)')) {
+      if (!isButtonCombo(el) || el.disabled || el.getAttribute('aria-disabled') === 'true' || !visible(el) || buttonValue(el)) continue;
+      const key = keyOf(el);
+      if (key === 'skip') { out.skipped++; continue; }
+      const a = saved(el);
+      let got = a ? await pickButton(el, [a.value]) : '';
+      if (got) { putByUs.set(el, got); out.learned.push(a.label || a.q); mark(el, true); continue; }
+      if (!key) continue;
+      if (key === 'location' || key === 'city') got = await pickButton(el, [], (opts) => cityOption(opts, f.location || f.city));
+      else if (key === 'school') got = f.school ? await pickButton(el, [], (opts) => schoolOption(opts, f.school)) : '';
+      else {
+        const wants = YES_NO.has(key) || key === 'heardFrom' || key === 'degree' || key === 'country' || key === 'state' ? wantsFor(key, f) : [textValue(key, f)];
+        if (wants.filter(Boolean).length) got = await pickButton(el, wants.filter(Boolean));
+      }
+      if (got) { putByUs.set(el, got); out.filled.push(key); mark(el, true); }
+    }
     out.todo = requiredLeft(doc);
     return out;
   }
 
-  const isRequired = (el) => el.required || el.getAttribute('aria-required') === 'true' || /\*\s*$/.test(clean(describe(el).split(' | ')[0]));
+  // required: the field says so, its label ends in "*", or the question's label is styled required (Ashby: class
+  // "_required_…", the "*" drawn by CSS)
+  const isRequired = (el) => el.required || el.getAttribute('aria-required') === 'true' || /\*\s*$/.test(clean(describe(el).split(' | ')[0]))
+    || Boolean(el.closest('fieldset, [role="radiogroup"], [role="group"], [class*="field" i], [class*="question" i]')?.querySelector('label[class*="required" i], legend[class*="required" i], [class*="question-title"][class*="required" i]'));
   /** Required fields still empty (orange outline): their names. */
   function requiredLeft(doc) {
     const todo = [];
     for (const el of doc.querySelectorAll('input, textarea, select')) {
       const type = (el.getAttribute('type') || '').toLowerCase();
-      if (['hidden', 'submit', 'button', 'image', 'reset'].includes(type) || !visible(el) || standIn(el) || !isRequired(el)) continue;
+      if (['hidden', 'submit', 'button', 'image', 'reset'].includes(type) || ((!visible(el) || standIn(el)) && !enhanced(el)) || !isRequired(el)) continue;
       const empty = type === 'radio' || type === 'checkbox'
         ? !doc.querySelector(`input[name="${CSS.escape(el.name)}"]:checked`) : type === 'file' ? !el.files?.length
           : isCombo(el) ? !comboValue(el) : !String(el.value || '').trim();
       const id = el.name || el.id || describe(el).slice(0, 40);
-      if (empty && !todo.includes(id)) { todo.push(id); mark(isCombo(el) ? comboBox(el) : el, false); }
+      if (empty && !todo.includes(id)) { todo.push(id); mark(isCombo(el) ? comboBox(el) : shownBox(el), false); }
+    }
+    for (const el of doc.querySelectorAll('button[aria-haspopup], [role="combobox"]:not(input):not(select):not(textarea)')) {
+      if (!isButtonCombo(el) || !visible(el) || buttonValue(el) || !(el.getAttribute('aria-required') === 'true' || /\*|required/i.test(questionText(el)))) continue;
+      const id = el.id || questionText(el).slice(0, 40);
+      if (!todo.includes(id)) { todo.push(id); mark(el, false); }
     }
     return todo;
   }
@@ -527,7 +666,8 @@
       if (out.some((q) => q.label === label && q.kind === kind)) return;
       const id = `q${out.length + 1}`;
       asked.set(id, { els, kind, combo });
-      out.push({ id, label, kind, options, required: els.some(isRequired), max: Number(els[0].maxLength) > 0 ? Number(els[0].maxLength) : 0, ...(combo && { combo: true }) });
+      const hint = ['text', 'textarea'].includes(kind) ? helpText(els[0]) : '';
+      out.push({ id, label, ...(hint && { hint }), kind, options, required: els.some(isRequired), max: Number(els[0].maxLength) > 0 ? Number(els[0].maxLength) : 0, ...(combo && { combo: true }) });
     };
     const groups = new Map();
     for (const el of doc.querySelectorAll('input, textarea, select')) {
@@ -613,6 +753,15 @@
     const out = new Map();
     for (const el of touched) {
       if (!el.isConnected || el.disabled) continue;
+      if (isButtonCombo(el)) {
+        const label = questionText(el);
+        const value = buttonValue(el);
+        const all = `${label} | ${describe(el)}`.toLowerCase();
+        if (label && value && keyFor(all) !== 'skip' && !NEVER_LEARN.test(all) && putByUs.get(el) !== value) {
+          out.set(label.toLowerCase(), { label: label.replace(/\s*(\*|\((required|optional)\))\s*$/i, '').slice(0, 300), kind: 'select', value });
+        }
+        continue;
+      }
       const type = (el.getAttribute('type') || '').toLowerCase();
       if (['hidden', 'submit', 'button', 'checkbox', 'file', 'password', 'search', 'image', 'reset'].includes(type) || isCaptcha(el)) continue;
       const combo = isCombo(el);
@@ -672,7 +821,7 @@
   }
 
   globalThis.JCFill = {
-    RULES, keyFor, describe, contextText, normQuestion, questionText, fillPage, fillCombos, collectAnswers, setValue, setFile, dropFile, attached, asksResume,
+    RULES, keyFor, describe, contextText, normQuestion, questionText, fillPage, fillCombos, collectAnswers, bestOption, wantsFor, setValue, setFile, dropFile, attached, asksResume,
     requiredLeft, openQuestions, loadComboOptions, applyAnswers, NEVER_LEARN, applyFormUrl, POLICY, NOT_POLICY, isCombo, comboValue,
   };
 })();

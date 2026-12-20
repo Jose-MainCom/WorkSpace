@@ -70,6 +70,7 @@ function headerParts(lines) {
   return { dates, pieces: pieces.filter(Boolean) };
 }
 
+const MODE = /\s*[([](remote|hybrid|on-?site)[)\]]\s*/i;
 function toJob(lines, bullets) {
   const { dates, pieces } = headerParts(lines);
   let location = '';
@@ -79,10 +80,23 @@ function toJob(lines, bullets) {
     else rest.push(p);
   }
   const ti = rest.findIndex(titleish);
-  const title = ti >= 0 ? rest[ti] : rest[0] || '';
+  let title = ti >= 0 ? rest[ti] : rest[0] || '';
   const company = rest.filter((_, i) => i !== (ti >= 0 ? ti : 0)).join(', ');
+  // "Senior Engineer (Remote)": the way of working goes with the place ("Austin, TX (Remote)")
+  const mode = title.match(MODE);
+  if (mode && clean(title.replace(MODE, ' '))) {
+    title = clean(title.replace(MODE, ' '));
+    const m = mode[1][0].toUpperCase() + mode[1].slice(1).toLowerCase();
+    if (!new RegExp(m, 'i').test(location)) location = location ? `${location} (${m})` : m;
+  }
   return { title, company, location, dates, bullets };
 }
+
+// a line that is only dates and / or a place ("09/2023 – present", "Scottsdale, AZ")
+const metaOnly = (line) => {
+  const rest = clean(line.replace(RANGE, ' ').replace(/\(\s*\)/g, ' '));
+  return !rest || isLocation(rest);
+};
 
 /** The Experience section -> [{ title, company, location, dates, bullets }] (empty when it can't be read). */
 export function parseExperience(text) {
@@ -102,16 +116,28 @@ export function parseExperience(text) {
     head = [];
     bullets = null;
   };
-  for (const raw of String(text || '').split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line) continue;
+  const lines = String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  // a bullet's text, with its last comma kept (it says the next line goes on with it); tidied at the end
+  const item = (line) => line.replace(BULLET, '').replace(/\s+/g, ' ').trim();
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
     if (BULLET.test(line)) {
       if (!head.length && !jobs.length) head = ['']; // bullets before any header: an untitled job
-      else if (!head.length) { jobs.at(-1).bullets.push(clean(line.replace(BULLET, ''))); continue; }
-      (bullets ||= []).push(clean(line.replace(BULLET, '')));
+      else if (!head.length) { jobs.at(-1).bullets.push(item(line)); continue; }
+      (bullets ||= []).push(item(line));
       continue;
     }
     if (isHeaderLine(line)) {
+      // two-column PDFs: the dates and place come after a job's first bullets, and more bullets follow them. They
+      // belong to the job above when its header has none and the next line that isn't dates / place is a bullet.
+      if (bullets?.length && metaOnly(line) && head.some((l) => !metaOnly(l))) {
+        const hasDates = head.some((l) => RANGE.test(l));
+        const fits = RANGE.test(line) ? !hasDates : !head.some((l) => metaOnly(l) && !RANGE.test(l) && clean(l));
+        let j = i + 1;
+        while (j < lines.length && isHeaderLine(lines[j]) && metaOnly(lines[j])) j++;
+        const next = lines[j];
+        if (fits && (next === undefined || BULLET.test(next) || !isHeaderLine(next))) { head.push(line); continue; }
+      }
       if (bullets?.length) flush();
       head.push(line);
       continue;
@@ -120,11 +146,13 @@ export function parseExperience(text) {
     if (bullets?.length) {
       const last = bullets.length - 1;
       if (/^[a-z(&]/.test(line) || WRAPPED.test(bullets[last])) bullets[last] = `${bullets[last]} ${line}`;
-      else bullets.push(clean(line));
+      else bullets.push(item(line));
     } else if (head.length) {
-      (bullets ||= []).push(clean(line));
+      (bullets ||= []).push(item(line));
     } else if (jobs.length) {
-      jobs.at(-1).bullets.push(clean(line));
+      const b = jobs.at(-1).bullets;
+      if (b.length && (/^[a-z(&]/.test(line) || WRAPPED.test(b.at(-1)))) b[b.length - 1] = `${b.at(-1)} ${line}`;
+      else b.push(item(line));
     } else {
       stray += 1; // a sentence before any job: this layout can't be read job by job
     }
@@ -132,7 +160,7 @@ export function parseExperience(text) {
   flush();
   if (stray) return [];
   const good = jobs.filter((j) => (j.title || j.company) && (j.bullets.length || j.dates));
-  return good.length && good.length >= jobs.length / 2 ? good.map((j) => ({ ...j, bullets: j.bullets.filter(Boolean) })) : [];
+  return good.length && good.length >= jobs.length / 2 ? good.map((j) => ({ ...j, bullets: j.bullets.map(clean).filter(Boolean) })) : [];
 }
 
 /** The Education section -> [{ degree, school, dates, details }]. */
@@ -164,6 +192,76 @@ export function parseEducation(text) {
     }
   }
   return out.filter((e) => e.degree || e.school).slice(0, 6);
+}
+
+/**
+ * The Skills section's own groups, as the resume writes them -> [{ group, items }] (empty when it has none):
+ *   Languages: Python, TypeScript          or     Backend & APIs
+ *   Frontend: React, Next.js                      FastAPI, Flask, REST APIs, API Integration, Redis, AI
+ *                                                 Inference Services            <- wrapped: same list
+ */
+export function parseSkillGroups(text) {
+  // a line's last comma is kept: the list goes on on the next line
+  const lines = String(text || '').split(/\r?\n/).map((l) => l.replace(BULLET, '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const groups = [];
+  let cur = null;
+  let lastItems = false; // the line before was a list of skills
+  const isHeading = (l) => l.length <= 40 && !/,/.test(l) && !/[.;!?]$/.test(l) && l.split(' ').length <= 5;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const colon = line.match(/^([^:,]{2,40}):\s*(.+)$/);
+    if (colon) {
+      cur = { group: clean(colon[1]), raw: colon[2] };
+      groups.push(cur);
+      lastItems = true;
+      continue;
+    }
+    // a heading: short, no commas, and a list of skills comes next
+    if (isHeading(line) && /,/.test(lines[i + 1] || '')) {
+      cur = { group: clean(line), raw: '' };
+      groups.push(cur);
+      lastItems = false;
+      continue;
+    }
+    if (cur && (lastItems || /,/.test(line))) {
+      cur.raw = cur.raw ? `${cur.raw} ${line}` : line; // the list goes on (wrapped)
+      lastItems = true;
+      continue;
+    }
+    if (cur && !cur.raw) { cur.raw = line; lastItems = true; } // a group with one skill
+  }
+  const out = groups.map((g) => ({ group: g.group, items: [...new Set(g.raw.split(/\s*[,;•·|]\s*/).map(clean).filter((x) => x && x.length <= 60))] }))
+    .filter((g) => g.items.length);
+  return out.length >= 2 ? out : [];
+}
+
+const SKILLS_HEAD = /^(?:technical |core |key )?(?:skills|skill set|technologies|tech(?:nical)? stack|core competencies|competencies)(?: (?:&|and) tools)?:?$/i;
+const OTHER_HEAD = /^(?:(?:work |professional )?experience|employment(?: history)?|work history|education|projects?|certifications?|awards?|publications?|summary|profile|about(?: me)?|objective|volunteer(?:ing)?|interests|references|honors)\b.{0,25}$/i;
+/**
+ * The Skills section's lines, with group headings that read like section headings ("Languages", "Tools") kept in it:
+ * up to the next real section (Experience, Education, Projects…).
+ */
+export function skillsBlock(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  const at = lines.findIndex((l) => SKILLS_HEAD.test(l.trim()));
+  if (at < 0) return '';
+  const out = [];
+  for (const raw of lines.slice(at + 1)) {
+    const l = raw.trim();
+    if (l.length <= 40 && OTHER_HEAD.test(l)) break;
+    out.push(raw);
+  }
+  return out.join('\n');
+}
+
+/** The group of `groups` a skill of catalog group `name` ("Languages", "AI / ML", …) belongs in, or null. */
+export function matchingGroup(groups, name) {
+  const stem = (s) => String(s).toLowerCase().split(/[^a-z]+/).filter(Boolean)[0]?.replace(/s$/, '') || '';
+  const want = stem(name);
+  if (!want) return null;
+  const words = (g) => String(g.group).toLowerCase().split(/[^a-z]+/).filter(Boolean).map((w) => w.replace(/s$/, ''));
+  return groups.find((g) => stem(g.group) === want) || groups.find((g) => words(g).includes(want))
+    || (want === 'ai' && groups.find((g) => /machine learning|\bml\b/i.test(g.group))) || null;
 }
 
 // Skill groups of a software engineer's resume, in their usual order.

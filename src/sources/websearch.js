@@ -25,7 +25,7 @@
 import { getJson, sleep } from './http.js';
 import { detectWorkType, parseSalary, relativeDate, decodeEntities } from '../normalize.js';
 import { KEYS, apiKey, isOwnKey, usage } from './keys.js';
-import { excludeWordsQuery } from '../blocked-sites.js';
+import { excludeWordsQuery, blockedSites, sitePatternBlocked } from '../blocked-sites.js';
 
 // Site groups: one query each (per page). WEB_SEARCH_SITES picks which, e.g. "linkedin,indeed".
 export const SITE_GROUPS = {
@@ -119,8 +119,14 @@ export function termPhrases(t) {
 const orList = (phrases) => (phrases.length > 1 ? `(${phrases.join(' OR ')})` : phrases[0]);
 const term = (t) => orList(termPhrases(t));
 
-const siteGroups = () => String(process.env.WEB_SEARCH_SITES || Object.keys(SITE_GROUPS).join(','))
-  .split(',').map((g) => g.trim()).filter((g) => SITE_GROUPS[g]);
+/** A group's sites, without the ones blocked for this search. */
+const sitesOf = (group, opts = {}) => {
+  const list = opts.blockSites?.length ? blockedSites(process.env, opts.blockSites) : [];
+  return SITE_GROUPS[group].filter((site) => !sitePatternBlocked(site, list));
+};
+/** The groups searched (WEB_SEARCH_SITES), minus those whose every site is blocked (Settings → Blocked job sites). */
+const siteGroups = (opts = {}) => String(process.env.WEB_SEARCH_SITES || Object.keys(SITE_GROUPS).join(','))
+  .split(',').map((g) => g.trim()).filter((g) => SITE_GROUPS[g] && sitesOf(g, opts).length);
 const remoteWord = (opts) => (opts.workTypes?.length === 1 && opts.workTypes[0] === 'remote' ? ' remote' : '');
 const siteExpr = (sites) => (sites.length > 1 ? `(${sites.map((x) => `site:${x}`).join(' OR ')})` : `site:${sites[0]}`);
 
@@ -128,7 +134,7 @@ const siteExpr = (sites) => (sites.length > 1 ? `(${sites.map((x) => `site:${x}`
 export function buildQueries(opts) {
   // up to 4 skills, and at most 8 phrases in all (Google reads about 32 words of a query)
   const what = orList([...new Set(opts.stack.slice(0, 4).flatMap(termPhrases))].slice(0, 8));
-  return siteGroups().map((group) => ({ group, q: `${siteExpr(SITE_GROUPS[group])} ${what}${remoteWord(opts)}` }));
+  return siteGroups(opts).map((group) => ({ group, q: `${siteExpr(sitesOf(group, opts))} ${what}${remoteWord(opts)}` }));
 }
 
 // Job sites searched one by one in a deep search, best first; the user's preferred platforms go first.
@@ -142,20 +148,20 @@ const DEEP_SITES = ['ziprecruiter', 'indeed', 'linkedin'];
 export function planQueries(opts, { deep = Boolean(opts.deep), pages = 2, deepPages = 3 } = {}) {
   const base = buildQueries(opts).map((x) => ({ ...x, pages: deep ? deepPages : pages }));
   if (!deep) return base;
-  const groups = siteGroups();
+  const groups = siteGroups(opts);
   const order = [...new Set([...(opts.platforms || []).filter((p) => DEEP_SITES.includes(p)), ...DEEP_SITES])]
     .filter((g) => groups.includes(g));
   const terms = [...new Set(opts.stack.slice(0, 6).map(term))];
   const extra = [];
   // 1) each skill on each preferred job site, each of that site's link types on its own (ZipRecruiter has two)
   for (const t of terms) {
-    for (const g of order) for (const site of SITE_GROUPS[g]) extra.push({ group: g, q: `site:${site} ${t}${remoteWord(opts)}`, pages: 2 });
+    for (const g of order) for (const site of sitesOf(g, opts)) extra.push({ group: g, q: `site:${site} ${t}${remoteWord(opts)}`, pages: 2 });
   }
   // 2) each skill on the company boards and the other job sites (only when there are several skills:
   //    with one skill the wider queries above already asked exactly this)
   if (terms.length > 1) {
     for (const t of terms) {
-      for (const g of groups.filter((x) => !DEEP_SITES.includes(x))) extra.push({ group: g, q: `${siteExpr(SITE_GROUPS[g])} ${t}${remoteWord(opts)}`, pages: 2 });
+      for (const g of groups.filter((x) => !DEEP_SITES.includes(x))) extra.push({ group: g, q: `${siteExpr(sitesOf(g, opts))} ${t}${remoteWord(opts)}`, pages: 2 });
     }
   }
   const seen = new Set(base.map((x) => x.q));
@@ -266,7 +272,7 @@ export const websearch = {
   enabled: (opts) => Boolean(webProvider(opts)),
   keyHint: 'SERPER_API_KEY, BRAVE_API_KEY or SERPAPI_KEY',
   cacheKey: (o) => `${o.deep ? 'deep' : 'wide'}|${o.days || ''}|${o.workTypes?.join(',') || ''}|${(o.platforms || []).join(',')}`
-    + `|${process.env.WEB_SEARCH_SITES || ''}|${process.env.WEB_SEARCH_MAX_QUERIES || ''}`,
+    + `|${process.env.WEB_SEARCH_SITES || ''}|${process.env.WEB_SEARCH_MAX_QUERIES || ''}|${[...(o.blockSites || [])].sort().join(',')}`,
   async fetch(opts) {
     const provider = webProvider(opts);
     const api = PROVIDERS[provider];

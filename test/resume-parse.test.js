@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseExperience, parseEducation, groupSkills, leadWith, tidyDates } from '../src/resume-parse.js';
+import { parseExperience, parseEducation, groupSkills, leadWith, tidyDates, parseSkillGroups, matchingGroup } from '../src/resume-parse.js';
 
 test('experience: the usual header layouts, wrapped bullets, bullets without a mark', () => {
   const jobs = parseExperience(`Acme Corp — Austin, TX                      Jan 2019 - Mar 2021
@@ -64,4 +64,58 @@ test('education, skill groups, bullets first, dates', () => {
   assert.deepEqual(leadWith(['Wrote docs', 'Built a React app', 'Ran the Azure and SQL migration'], ['Azure', 'SQL']),
     ['Ran the Azure and SQL migration', 'Wrote docs', 'Built a React app']);
   assert.equal(tidyDates('jan 2020 to present'), 'Jan 2020 – Present');
+});
+
+// a two-column PDF's text (made up): each job's dates and place come after its first bullets
+const TWO_COLUMN = `Senior Data Engineer (Remote), Juniper Labs
+•Build streaming pipelines with Python and Kafka for 40 product teams, cutting data delay from hours to
+minutes.
+•Own the warehouse models in dbt and Snowflake,
+including tests and documentation.
+03/2022 – present
+Denver, CO
+•Lead on-call for the data platform and mentor two engineers.
+•Moved batch jobs to Airflow, saving 12 hours of manual work a week.
+Data Engineer (Hybrid), Pine Analytics
+•Wrote Spark jobs for billing reports.
+06/2019 – 02/2022
+Boulder, CO
+•Built the first data quality checks.`;
+
+test('experience: dates and place in the middle of a job\'s bullets (two-column PDFs), wrapped lines', () => {
+  const jobs = parseExperience(TWO_COLUMN);
+  assert.deepEqual(jobs.map((j) => [j.title, j.company, j.dates, j.location, j.bullets.length]), [
+    ['Senior Data Engineer', 'Juniper Labs', '03/2022 – Present', 'Denver, CO (Remote)', 4],
+    ['Data Engineer', 'Pine Analytics', '06/2019 – 02/2022', 'Boulder, CO (Hybrid)', 2],
+  ]);
+  assert.equal(jobs[0].bullets[1], 'Own the warehouse models in dbt and Snowflake, including tests and documentation.', 'joined after a trailing comma');
+  assert.match(jobs[0].bullets[0], /hours to minutes\.$/);
+  // a date line before the next job's title still starts that job
+  const usual = parseExperience('Engineer, Acme\n• Built A\n2020 – 2021\nDeveloper, Birch\n• Built B');
+  assert.deepEqual(usual.map((j) => [j.title, j.company]), [['Engineer', 'Acme'], ['Developer', 'Birch']]);
+});
+
+test('skills: the resume\'s own groups, with wrapped lists', () => {
+  const groups = parseSkillGroups(`Language
+Python, TypeScript, SQL
+Backend & APIs
+FastAPI, Flask, REST APIs, AI
+Inference Services
+AI & Machine Learning
+Computer Vision, Large Language Models (LLMs),
+Retrieval-Augmented Generation (RAG), Vector Search
+Cloud & DevOps
+Microsoft Azure, Docker`);
+  assert.deepEqual(groups, [
+    { group: 'Language', items: ['Python', 'TypeScript', 'SQL'] },
+    { group: 'Backend & APIs', items: ['FastAPI', 'Flask', 'REST APIs', 'AI Inference Services'] },
+    { group: 'AI & Machine Learning', items: ['Computer Vision', 'Large Language Models (LLMs)', 'Retrieval-Augmented Generation (RAG)', 'Vector Search'] },
+    { group: 'Cloud & DevOps', items: ['Microsoft Azure', 'Docker'] },
+  ]);
+  assert.deepEqual(parseSkillGroups('Languages: Go, Rust\nTools: Git, Make'), [{ group: 'Languages', items: ['Go', 'Rust'] }, { group: 'Tools', items: ['Git', 'Make'] }]);
+  assert.deepEqual(parseSkillGroups('C#, .NET, Azure'), [], 'one list: no groups');
+  assert.equal(matchingGroup(groups, 'Languages').group, 'Language');
+  assert.equal(matchingGroup(groups, 'AI / ML').group, 'AI & Machine Learning');
+  assert.equal(matchingGroup(groups, 'Backend').group, 'Backend & APIs');
+  assert.equal(matchingGroup(groups, 'Testing'), null);
 });

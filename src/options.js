@@ -1,5 +1,6 @@
 // Turns raw input (CLI flags, config file or URL query) into validated search options.
 import { ALL_SOURCES } from './sources/index.js';
+import { cleanBlockedSites } from './blocked-sites.js';
 
 export const WORK_TYPES = ['remote', 'hybrid', 'onsite'];
 export const DEFAULT_PLATFORMS = 'ziprecruiter,indeed,jobright,linkedin,lensa';
@@ -86,6 +87,10 @@ export function buildOptions(v) {
   if (!(Number.isFinite(minFit) && minFit >= 0 && minFit <= 100)) throw new UserError('Minimum fit must be between 0 and 100.');
   const fit = bool(get('fit')) || known.length > 0 || years != null || minFit > 0;
 
+  // Job sites not to search (on top of the account's blocked sites): block=linkedin,dice.com
+  const blockIn = cleanBlockedSites(list(get('block', 'blockSites')));
+  if (blockIn.bad.length) throw new UserError(`Not a job site: ${blockIn.bad.slice(0, 3).join(', ')} (use a name like LinkedIn or a domain like dice.com).`);
+
   return {
     stack,
     match: get('match') === 'all' ? 'all' : 'any',
@@ -107,5 +112,6 @@ export function buildOptions(v) {
     knownSkills: known,
     years,
     minFit,
+    ...(blockIn.sites.length && { blockSites: blockIn.sites }),
   };
 }

@@ -33,6 +33,7 @@ import { syncDb, persistDb, storageMode } from './store.js';
 import { redisConfigured } from './redis.js';
 import { setupWarnings } from './platform.js';
 import { withUserKeys, ownKeyNames } from './user-keys.js';
+import { withUserBlocks } from './blocked-sites.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -281,7 +282,8 @@ async function handle(req, res) {
     if (rateLimited(who)) return send(res, 429, { error: 'Too many searches — wait a minute.' });
     let opts;
     try {
-      opts = withUserKeys(buildOptions(Object.fromEntries(url.searchParams)), user);
+      // the customer's own keys, and the job sites they blocked (Settings)
+      opts = withUserBlocks(withUserKeys(buildOptions(Object.fromEntries(url.searchParams)), user), user);
     } catch (e) {
       if (e instanceof UserError) return send(res, 400, { error: e.message });
       throw e;

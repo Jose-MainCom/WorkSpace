@@ -848,8 +848,27 @@ test('⚡ Autofill extension: finds the queued job for an application page (API 
   assert.equal((await look('https://jobs.lever.co/acme/0a1b2c3d-1111-4222-8333-444455556666/apply')).json.match.id, lv.id);
   assert.equal((await look('https://boards.greenhouse.io/embed/job_app?for=acme&token=4411223')).json.match.id, gh.id);
 
-  // a different site: the job opened from the queue last (within 30 minutes) is the guess; nothing opened -> 404
-  assert.equal((await look('https://careers.acme.example/apply/xyz')).status, 404);
+  // a different site, nothing opened from the queue: filled from the profile (its resume, saved answers), not a job
+  let pg = await alice.get(`/api/me/autofill?url=${encodeURIComponent('https://jobs.lever.co/tidewater/9f9f/apply')}&title=${encodeURIComponent('Tidewater Payments - Node.js Backend Developer')}`, bearer);
+  assert.equal(pg.status, 200, pg.body);
+  assert.match(pg.json.match.id, /^profile:/);
+  assert.deepEqual([pg.json.match.title, pg.json.match.company, pg.json.match.hasLetter], ['Node.js Backend Developer', 'Tidewater Payments', false]);
+  assert.ok(pg.json.page.profileId && pg.json.fields.email, JSON.stringify(pg.json.fields));
+  // its answers are remembered on that profile, and the questions answered from it
+  const pageId = pg.json.match.id;
+  r = await alice.post('/api/me/autofill/learn', { matchId: pageId, url: 'https://jobs.lever.co/tidewater/9f9f/apply', company: 'Tidewater Payments', answers: [{ label: 'Why Tidewater Payments?', kind: 'text', value: 'Payments at scale.' }] }, bearer);
+  assert.equal(r.status, 200, r.body);
+  assert.ok(r.json.learned.some((a) => a.q === 'why {company}'), JSON.stringify(r.json.learned));
+  r = await alice.post('/api/me/autofill/answer', { matchId: pageId, url: 'https://jobs.lever.co/tidewater/9f9f/apply', questions: [{ id: 'q1', label: 'Tell us about yourself', kind: 'textarea', required: true }] }, bearer);
+  assert.equal(r.status, 200, r.body);
+  assert.equal((await bob.post('/api/me/autofill/learn', { matchId: pageId, answers: [] })).status, 404, "not bob's profile");
+  // with a resume: the profile's own resume as a file
+  const withResume = (await alice.post('/api/profiles', { ...PROFILE, label: 'Page resume', resumeText: RESUME })).json.profile;
+  assert.equal((await alice.get(`/api/profiles/${withResume.id}/resume.pdf`, bearer)).status, 200);
+  pg = await alice.get(`/api/me/autofill?url=${encodeURIComponent('https://careers.acme.example/apply/xyz')}&profile=${withResume.id}`, bearer);
+  assert.deepEqual([pg.json.page.profileId, pg.json.match.hasResume, pg.json.match.company], [withResume.id, true, 'Acme']);
+  // a 🤖 run asks for its own job: no stand-in
+  assert.equal((await alice.get(`/api/me/autofill?url=${encodeURIComponent('https://careers.acme.example/apply/xyz')}&match=nope`, bearer)).status, 404);
   await alice.patch(`/api/matches/${lv.id}`, { opened: true });
   r = await look('https://careers.acme.example/apply/xyz');
   assert.deepEqual([r.json.match.id, r.json.guess], [lv.id, true]);
@@ -866,7 +885,8 @@ test('⚡ Autofill extension: finds the queued job for an application page (API 
 
   // marking applied with the token works; other users' jobs are never found
   assert.equal((await alice.patch(`/api/matches/${gh.id}`, { status: 'applied' }, bearer)).json.match.status, 'applied');
-  assert.equal((await bob.get(`/api/me/autofill?url=${encodeURIComponent('https://boards.greenhouse.io/acme/jobs/4411223')}`)).status, 404);
+  const other = await bob.get(`/api/me/autofill?url=${encodeURIComponent('https://boards.greenhouse.io/acme/jobs/4411223')}`);
+  assert.ok(other.status === 404 || (other.json.page && other.json.match.id !== gh.id), 'bob never gets alice\'s job');
   assert.equal((await alice.get('/api/me/autofill?url=x', { headers: { Authorization: 'Bearer jc_wrongwrongwrongwrongwrong' }, cookies: false })).status, 401);
 });
 
@@ -1007,6 +1027,138 @@ test('Missing skills: 1-3 added to the tailored resume (the person\'s setting), 
   const m = (await alice.post(`/api/profiles/${r0.json.profile.id}/jobs`, { title: 'Senior .NET Developer', company: 'Cobalt Rail', url: 'https://www.indeed.com/viewjob?jk=res9', description: INDEED, tailor: true })).json.match;
   assert.ok(m.resume && !m.resume.added, 'nothing added');
   await alice.put('/api/me/tailor', { addMissingSkills: true });
+  assert.equal((await alice.get('/api/me/tailor')).json.settings.maxAddedSkills, 3, 'the old box on = 3');
+
+  // how many: a number in Settings → Tailor (0-10); more missing than that (and 4+) = a skill gap
+  const { skillGapAt, tailorSettings } = await import('../src/tailor.js');
+  assert.deepEqual([skillGapAt(0), skillGapAt(3), skillGapAt(5), skillGapAt(10)], [4, 4, 6, 11]);
+  assert.equal(tailorSettings({ tailor: { addMissingSkills: false } }).maxAddedSkills, 0, 'saved before the number: off stays off');
+  assert.equal((await alice.put('/api/me/tailor', { maxAddedSkills: 11 })).status, 400);
+  assert.equal((await alice.put('/api/me/tailor', { maxAddedSkills: 1.5 })).status, 400);
+  let r = await alice.put('/api/me/tailor', { maxAddedSkills: 5 });
+  assert.equal(r.status, 200, r.body);
+  assert.deepEqual([r.json.settings.maxAddedSkills, r.json.settings.addMissingSkills], [5, true]);
+  const many = `${INDEED}\nAlso required: Kubernetes, Terraform, Kafka and GraphQL.`;
+  const five = (await alice.post(`/api/profiles/${r0.json.profile.id}/jobs`, { title: 'Senior .NET Developer', company: 'Cobalt Air', url: 'https://www.indeed.com/viewjob?jk=res10', description: many, tailor: true })).json.match;
+  const missing = five.job.missingSkills;
+  assert.ok(missing.length >= 4 && missing.length <= 5, `missing: ${missing}`);
+  assert.deepEqual([five.resume.addLimit, five.resume.added.length], [5, missing.length], 'all added: within the limit');
+  assert.notEqual(applyCheck(profile, { ...five, description: many }).blockers.some((b) => b.kind === 'skillgap'), true, 'no skill gap');
+  // the same job with the default 3: a skill gap, nothing added
+  await alice.put('/api/me/tailor', { maxAddedSkills: 3 });
+  const three = (await alice.post(`/api/profiles/${r0.json.profile.id}/jobs`, { title: 'Senior .NET Developer', company: 'Cobalt Sea', url: 'https://www.indeed.com/viewjob?jk=res11', description: many, tailor: true })).json.match;
+  assert.ok(!three.resume.added, 'nothing added');
+  assert.ok(applyCheck(profile, { ...three, description: many }).blockers.some((b) => b.kind === 'skillgap'));
+  r = await alice.put('/api/me/tailor', { maxAddedSkills: 0 });
+  assert.deepEqual([r.json.settings.maxAddedSkills, r.json.settings.addMissingSkills], [0, false]);
+  await alice.put('/api/me/tailor', { maxAddedSkills: 3 });
+});
+
+test('⚡ Auto apply re-check: prepared jobs follow a new number of added skills (free, no AI)', async () => {
+  const { getDb } = await import('../src/store.js');
+  const pr = (await alice.post('/api/profiles', { ...PROFILE, label: 'Re-check', skills: 'react, node', knownSkills: 'C#, .NET, ASP.NET Core, Azure', resumeText: RESUME })).json.profile;
+  await alice.put('/api/me/keys', { anthropic: { key: '' } });
+  await alice.put('/api/me/tailor', { mode: 'rules', resume: true, maxAddedSkills: 3 });
+  const many = `${INDEED}\nAlso required: Kubernetes, Terraform, Kafka and GraphQL.`;
+  const add = async (company, jk, description) => {
+    const m = (await alice.post(`/api/profiles/${pr.id}/jobs`, { title: 'Senior .NET Developer', company, url: `https://www.indeed.com/viewjob?jk=${jk}`, description, tailor: true })).json.match;
+    const r = await alice.post(`/api/matches/${m.id}/prepare`, {});
+    assert.equal(r.status, 200, r.body);
+    return m.id;
+  };
+  const gapId = await add('Teal Freight', 'rc1', many);
+  const oneId = await add('Teal Rail', 'rc2', INDEED);
+  const get = (id) => getDb().matches.get(id);
+  assert.ok(get(gapId).check.blockers.some((b) => b.kind === 'skillgap'), 'a skill gap with 3');
+  assert.deepEqual(get(oneId).resume.added, ['SQL Server']);
+  const calls = mockCalls.length;
+
+  // more skills allowed: saving the setting re-checks the prepared jobs by itself
+  let r = await alice.put('/api/me/tailor', { maxAddedSkills: 5 });
+  assert.equal(r.status, 200, r.body);
+  assert.ok(r.json.rechecked.jobs >= 2 && r.json.rechecked.changed >= 1, JSON.stringify(r.json.rechecked));
+  const gap = get(gapId);
+  assert.equal(gap.resume.addLimit, 5);
+  assert.equal(gap.resume.added.length, gap.job.missingSkills.length, 'all added now');
+  assert.ok(!gap.check.blockers.some((b) => b.kind === 'skillgap'), 'no skill gap any more');
+  assert.match(gap.resume.text, /Kubernetes/);
+  assert.equal(gap.resume.changes.filter((c) => /^Added /.test(c)).length, 1, 'one "Added" line');
+
+  // turned off: the added skills come out of the resume again
+  r = await alice.put('/api/me/tailor', { maxAddedSkills: 0 });
+  const one = get(oneId);
+  assert.ok(!one.resume.added && !/SQL Server/.test(one.resume.text), 'taken out');
+  assert.ok(!one.resume.changes.some((c) => /^Added /.test(c)));
+  assert.ok(get(gapId).check.blockers.some((b) => b.kind === 'skillgap'), 'a skill gap again');
+  // the same number again: nothing re-checked
+  assert.equal((await alice.put('/api/me/tailor', { maxAddedSkills: 0 })).json.rechecked, undefined);
+
+  // ↻ Re-check in the Auto apply panel: the same, on request
+  // (the number changed without saving through the API, so only the button re-checks)
+  const users = getDb().users;
+  users.update(pr.userId, { tailor: { ...users.get(pr.userId).tailor, maxAddedSkills: 3 } });
+  r = await alice.post(`/api/profiles/${pr.id}/recheck`, {});
+  assert.equal(r.status, 200, r.body);
+  assert.equal(r.json.matches.length, 2);
+  assert.ok(r.json.changed >= 1);
+  assert.deepEqual(get(oneId).resume.added, ['SQL Server'], 'added again');
+  assert.equal(r.json.levels.ready + r.json.levels.review + r.json.levels.blocked, 2);
+  assert.equal((await alice.post(`/api/profiles/${pr.id}/recheck`, {})).json.changed, 0, 'nothing new');
+  assert.equal(mockCalls.length, calls, 'no requests to any service');
+  await alice.put('/api/me/tailor', { maxAddedSkills: 3 });
+});
+
+test('smarter tailored resume: own title and skill groups kept; an AI\'s dropped jobs, bullets, skills and title put back', async () => {
+  const { resumeRules, repairResume } = await import('../src/tailor.js');
+  const text = `Dana Rivers
+Senior Data Engineer
+dana@example.com
+
+Profile
+Senior Data Engineer with 7 years of experience. Builds dashboards in React. Runs streaming pipelines with Python and Kafka on AWS.
+Experience
+Senior Data Engineer (Remote), Juniper Labs
+•Build streaming pipelines with Python and Kafka for 40 product teams.
+03/2022 – present
+Denver, CO
+•Own the warehouse models in dbt and Snowflake.
+•Moved batch jobs to Airflow on AWS, saving 12 hours a week.
+Data Engineer, Pine Analytics
+•Wrote Spark jobs for billing reports.
+06/2019 – 02/2022
+Boulder, CO
+•Built the first data quality checks.
+Skills
+Languages
+Python, SQL, Scala
+Data
+Kafka, Spark, dbt, Snowflake, Airflow
+Cloud
+AWS, Docker`;
+  const profile = { fullName: 'Dana Rivers', headline: 'Senior Data Engineer with 7 years of experience building data platforms.', skills: ['python', 'kafka'], resumeText: text };
+  const doc = resumeRules(profile, { title: 'Staff Engineer', description: 'Python, AWS and Kafka' }, { matchedSkills: ['Python', 'AWS', 'Kafka'] });
+  assert.equal(doc.headline, 'Senior Data Engineer | Python · AWS · Kafka', 'the title line under the name, not the sentence headline');
+  assert.deepEqual(doc.skills.map((g) => g.group), ['Languages', 'Data', 'Cloud'], 'the resume\'s own groups');
+  assert.deepEqual(doc.skills[1].items.slice(0, 1), ['Kafka'], 'the job\'s skills first');
+  assert.match(doc.summary, /^Senior Data Engineer with 7 years of experience\. Runs streaming pipelines/, 'the sentence naming the job\'s skills moved up');
+  assert.deepEqual(doc.experience.map((e) => [e.dates, e.location, e.bullets.length]), [['03/2022 – Present', 'Denver, CO (Remote)', 3], ['06/2019 – 02/2022', 'Boulder, CO', 2]]);
+
+  // an AI's resume that lost things (small free models do)
+  const ai = {
+    headline: 'Staff Engineer | Python · AWS', summary: 'x', contact: [],
+    skills: [{ group: 'Data', items: ['Kafka'] }],
+    experience: [{ title: 'Senior Data Engineer', company: 'Juniper Labs', location: '', dates: '', bullets: ['Built streaming pipelines with Python and Kafka for 40 product teams.'] }],
+    education: [], extra: [], changes: ['Rewrote the bullets'],
+  };
+  const fixed = repairResume(ai, doc, profile);
+  assert.equal(fixed.headline, 'Senior Data Engineer | Python · AWS', 'never the posting\'s title');
+  assert.deepEqual(fixed.experience.map((e) => [e.company, e.dates, e.location, e.bullets.length]), [['Juniper Labs', '03/2022 – Present', 'Denver, CO (Remote)', 3], ['Pine Analytics', '06/2019 – 02/2022', 'Boulder, CO', 2]]);
+  assert.deepEqual(fixed.skills.map((g) => g.group), ['Languages', 'Data', 'Cloud']);
+  assert.equal(fixed.changes[0], 'Rewrote the bullets');
+  assert.ok(fixed.changes.some((c) => /Put back Data Engineer at Pine Analytics/.test(c)) && fixed.changes.some((c) => /kept your own title/.test(c)), JSON.stringify(fixed.changes));
+  // a good AI resume is left alone
+  const good = { ...structuredClone(doc), headline: 'Senior Data Engineer | Kafka · AWS', changes: [] };
+  assert.deepEqual(repairResume(good, doc, profile).changes, []);
 });
 
 test('a resume made by older built-in rules is made again in the current layout', async () => {
@@ -1018,5 +1170,9 @@ test('a resume made by older built-in rules is made again in the current layout'
   assert.deepEqual(fresh.doc.experience.map((e) => e.company), ['Birch Payments']);
   assert.deepEqual(fresh.added, ['SQL Server'], 'the same skills added');
   assert.equal(refreshedRulesResume({ resume: fresh, job: {} }, profile), null, 'current: kept');
-  assert.equal(refreshedRulesResume({ resume: { ...old, engine: 'ai' }, job: {} }, profile), null, 'AI resumes: kept');
+  // an AI's resume made before the checks: what it dropped is put back once, then it is kept
+  const ai = refreshedRulesResume({ resume: { ...old, engine: 'ai', changes: [] }, job: { title: 'Senior .NET Developer' } }, profile);
+  assert.deepEqual([ai.engine, ai.checked, ai.doc.experience.map((e) => e.company)], ['ai', true, ['Birch Payments']]);
+  assert.ok(ai.doc.skills.flat().length && ai.text.includes('SQL Server'), 'skills and the added one back');
+  assert.equal(refreshedRulesResume({ resume: ai, job: {} }, profile), null, 'checked AI resumes: kept');
 });

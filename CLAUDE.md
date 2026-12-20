@@ -23,12 +23,26 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   blocked sites first)
 - `src/blocked-sites.js` — never Jobgether (user request 2026-12-18) + env `BLOCKED_SITES`: `withoutBlocked` (company /
   publisher / "posted by" / links / url), used by filterJobs, `queueJobs` (Gmail), `hiddenMatch` (queued ones hidden
-  from New/Saved in the list + counts), JSearch `exclude_job_publishers`, LinkedIn web queries ` -jobgether`
+  from New/Saved in the list + counts), JSearch `exclude_job_publishers`, LinkedIn web queries ` -jobgether`.
+  Per account (2026-12-20 user request "blacklist"): `user.blockedSites` (Settings → Gmail & account → Blocked job
+  sites, `GET|PUT /api/me/blocked-sites`; `siteDomain` takes KNOWN_SITES names or domains, ≤ MAX_BLOCKED 50) ->
+  `withUserBlocks` -> `opts.blockSites` (+ search param `block` / CLI `--block`): fetchAllDetailed skips SOURCE_SITES
+  sources, websearch `sitesOf`/`siteGroups(opts)` drop blocked sites/groups (in its cacheKey), filterJobs drops
+  their links (a job keeps another link, else `companyUrl`); "posted by"/source matching only for everyone's list
+  (a customer's list: company named exactly like the site). queueJobs + api.js `ownerBlocks(p)` use the owner's list
 - `src/options.js` — validates input for both API and CLI (`UserError` → HTTP 400)
 - `src/normalize.js` — stack aliases/matching, work-type detection, salary parsing
 - `src/sources/index.js` — one adapter per job board: `{ name, byKeyword?, needsKey?, noCache?, cacheKey?, fetch(opts), map(raw) }`
 - `src/sites.js` — the job-site DB: company boards on Greenhouse/Lever/Ashby/Workable/SmartRecruiters/Recruitee.
   `data/sites.seed.json` (committed starter list, ~200 boards) merged under `data/sites.json` (runtime, env `SITES_DB`, gitignored)
+- `src/sources/key-apis.js` — more US job APIs with keys (2026-12-20 user request; official APIs only, NO resold
+  LinkedIn/Indeed/Glassdoor scrapes): `fantastic` (Active Jobs DB, data.fantastic.jobs/v1/active-ats, Bearer; billed
+  per job -> ONE request per search, all skills OR'ed in `title`, FANTASTIC_JOBS_LIMIT 50/deep 100; career-site/ATS
+  links), `usajobs` (key + USAJOBS_EMAIL as User-Agent, `usajobsCreds`), `jooble` (POST jooble.org/api/<key>, US
+  key, 100/day; getJson `hide` keeps the key out of error messages), `findwork` (Token auth, follows `next` on
+  findwork.dev only). In USER_KEY_SERVICES (usajobs has an `email` field), testKey, quotaFromHeaders (fantastic
+  x-api-jobs-* -> unit 'jobs'), SOURCE_SITES. Careerjet left out (docs unreachable 2026-12-20). Formats from docs
+  (Findwork's response fields NOT confirmed); NONE tested live
 - `src/sources/boards.js` — per-ATS adapters, per-board cache + background refresh, discovery (`discoverFromJobs`) and name guessing (`guessCompany`)
 - `src/sources/websearch.js` — Google web results via Serper / Brave / SerpApi(engine=google) (`SERPER_API_KEY`, `BRAVE_API_KEY`,
   `SERPAPI_KEY`): `site:` queries per group (linkedin, indeed, ziprecruiter, boards, more), only single-job pages kept,
@@ -98,6 +112,19 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   RESUME_RULES has a senior-SWE style guide (headline, groups, verb-first bullets, no invented metrics, NO page limit:
   user 2026-12-18, keep 4-7 bullets for recent jobs). `addSkills` puts each added skill in its group. Parser handles
   PDF text without bullet marks ("Title | Company", "Dates | Place", "(continued)" merged, wrapped lines joined).
+  Smarter resume (2026-12-20 user request, "doesn't fit a professional tailored resume"): two-column PDFs put a job's
+  dates + place after its first bullets -> `metaOnly` lines glued to the job above when the next line is a bullet
+  (they used to cut the job: 7 of 11 bullets lost); bullets keep their trailing comma until the end (wrap join);
+  "(Remote)" in a title -> location "City, ST (Remote)". `parseSkillGroups(skillsBlock(text))` = the resume's OWN
+  groups ("Group\nitems" with wrapped lists, or "Group: items"; `skillsBlock` keeps "Languages"/"Tools" headings in
+  the Skills section), kept in order with the job's skills first (`ownSkillGroups`, `ownSkills: true`), else
+  groupSkills. Headline = title line under the name (`ownTitle`) | job skills (profile.headline only if short, not a
+  sentence); summary: later sentences naming the job's skills move up (`leadSentences`). RULES_RESUME_VERSION 3.
+  AI resumes go through `repairResume(ai, rulesDoc, profile)`: missing dates/places, dropped jobs, dropped bullets
+  (word overlap < 0.4, up to the original count), skills (< 70 % of own groups kept / < 40 % catalog -> the rules'
+  groups), a headline title not in the resume (the posting's) -> own title; noted in changes; `checked: true`.
+  Older AI resumes are repaired on download (`refreshedRulesResume`, added skills put back). RESUME_RULES now keeps
+  own skill groups and every bullet. `matchingGroup(groups, catalogGroup)` (stem match) used by addSkills too.
   Files from `src/resume-doc.js` (monochrome, spaced headings + rule, skills column; each job = bold company + place
   right / bold role + italic dates right, hairline between jobs; PDF Helvetica/-Bold/-Oblique WinAnsi, .docx = stored
   zip, text), `GET /api/matches/:id/resume.*`, named like the uploaded resume (profile `resumeFileName`, set on upload,
@@ -115,10 +142,12 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   = the company's own posting, shown as "Company site ↗", matched by the extension lookup); a paid miss ->
   `descLookup` (not repeated for 7 days). Prepare looks first when the description is short (`descWhy` -> check).
   LinkedIn/Indeed/ZipRecruiter/… pages are NEVER read (ToS, browser add-ons included): else the user pastes.
-  Missing skills (`missingSkillsOf` = tailored ∪ job missingSkills): ≥ `SKILL_GAP` (4) -> apply-check blocker
+  Missing skills (`missingSkillsOf` = tailored ∪ job missingSkills): ≥ `skillGapAt(resume.addLimit)` (4 at most 3 added) -> apply-check blocker
   'skillgap' (only catalog technologies count; an AI's domain words only when job.fit < 50; `missingSkillsOf(match,
-  profile)` drops skills the profile shows NOW and reads `tailored.missingSkills` only from AI tailoring); 1–3 and `settings.addMissingSkills` (default on) -> `addSkills` puts up to `MAX_ADDED_SKILLS` (3) in
-  the tailored resume's skills (`resume.added`, a changes line, check warning "Added to your tailored resume").
+  profile)` drops skills the profile shows NOW and reads `tailored.missingSkills` only from AI tailoring); fewer than `skillGapAt(limit)` (= max(4, limit+1)) -> `addSkills` puts up to
+  `settings.maxAddedSkills` (Settings → Tailor select, 0 = off, default 3, ≤ MAX_ADDED_SKILLS 10; 2026-12-20 user
+  request; old `addMissingSkills` box maps to 3/0, still saved as maxAdded > 0; `resume.addLimit` keeps the limit and
+  apply-check's 'skillgap' uses `skillGapAt(resume.addLimit)`) in the tailored resume's skills (`resume.added`, a changes line, check warning "Added to your tailored resume").
     Auto bid = profile `auto.tailor` off|letter|all + `auto.tailorMax`: `queueJobs` marks the best new matches
   `tailorPending` (+ keeps `description`), `tick()` runs `tailorPendingMatches({deadline})`. Never submits anything
 - `src/apply-check.js` — ⚡ Auto apply (Review & apply): `applyCheck(profile, match)` -> `match.check` {level ready|review|
@@ -128,8 +157,11 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   = description + tailor (letter, resume) if needed + check; the page loops over the listed jobs with a progress bar
   (waits on 429). UI (dashboard.js `aaGo`): stepper 1 Prepare (count chips, live tiles) · 2 Review (`preparedJobs()` =
   listed jobs with `check`, so it survives reloads; tiles filter; `aaRow` fit ring + skill chips + KIND_LABEL tags) ·
-  3 Apply (split bar, 🤖 card with extension status via ping, ▶ card; run view `ext.view`). ↻ Refresh re-checks
-  'blocked' jobs and failed ones.
+  3 Apply (split bar, 🤖 card with extension status via ping, ▶ card; run view `ext.view`). ↻ Re-check (2026-12-20 user request: "re-check after settings
+  change") = `POST /api/profiles/:id/recheck` (api.js `recheckProfile`, free: refitJob + tailor.js `withSkillLimit`
+  (old `resume.added` taken out, up to the current maxAddedSkills put in, `addLimit`) + applyCheck; returns matches,
+  changed, levels), then reload + re-prepare 'blocked'/failed jobs. `PUT /api/me/tailor` runs it for all the user's
+  profiles when maxAddedSkills changed (`rechecked` {jobs, changed}). Letter/resume style changes need a re-tailor.
   Check first → Confirm (2026-12-18 user request): a confirmed reason (warning kind) no longer holds a job in "check
   first": `match.confirmed` {kind: when}, apply-check.js `withConfirmed` (warnings marked `confirmed`, level again;
   applyCheck applies it, so re-checks keep it; blockers can't be confirmed). `PATCH /api/matches/:id {confirm,
@@ -184,7 +216,40 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   shared/longer + shared/shorter, 0 when the questions name different skills) -> skill notes / resume (yes-no "worked
   with X", "how many years", "describe your experience" textareas) -> one AI call (`aiJson`, ANSWER_RULES: only facts,
   options copied exactly, '' when unknown, never EEO/consents) -> `applyAnswers` (violet outline, putByUs so not learned
-  unless changed). `profile.skillNotes` [{skill, years, text}] ("Experience by skill", editor + `POST
+  unless changed). Open questions (2026-12-20, "fill the 'introduce yourself' gaps from my tailored resume"): facts
+  include `<tailored_resume>` (match.resume.text) + `<cover_letter>`; ANSWER_RULES answer "most complex project with
+  X" (closest real project, never claim X) and ABOUT_YOU questions (about you / why this role / why us…) always;
+  questions carry `hint` (fill.js `helpText`: aria-describedby / description lines in the box); `letterAnswers`
+  (`letterBody`: the letter without greeting/sign-off, whole paragraphs to max) when no AI or the AI left one empty
+  (source 'letter'); 'none' cache entries carry `v` (ANSWERS_V 2): older ones and ABOUT_YOU are asked again.
+  Extension 1.3.x (2026-12-20, "answer from my tailored resume / remember instantly"): pages NOT in the queue are
+  filled from the profile used last (api.js `fillProfile`/`pageMatch`/`pageData`/`extMatch`: stand-in match id
+  "profile:<id>", never saved; job + company from the page title/URL `pageJob` in apply-lookup.js; `?profile=`;
+  not with `match=` (🤖 runs); resume = `GET /api/profiles/:id/resume.*` (resumeRules, no job); learn/answer take
+  url/title/company); no Mark applied there. content.js: trusted `change` (and a picked combo option) ->
+  `rememberSoon` -> `remember()` = learn + fillPage again (same question elsewhere filled, panel "💾 Remembered");
+  learn limit 60/min; `watchNewFields` (MutationObserver, new inputs -> `fillMore`: fillPage + combos + ✨ + uploads,
+  ≤30 a page). ABOUT_YOU without a letter -> the (tailored) resume summary (source 'resume'). More ATS hosts in the
+  manifest (iCIMS, Taleo, SuccessFactors, Oracle, Gem, Dover, Paylocity, UltiPro, Freshteam, Zoho, Personio,
+  Comeet). Checked on a fake form in headless Chrome (stubbed chrome.runtime).
+  Dropdowns (1.3.1, 2026-12-20 "country / region / state not selecting"): rules `state` (State, Province, Region,
+  County) and `city` before `location`, wider `country`; autofillData `countryCode`, `state`, `stateCode`, `city`
+  (apply-lookup `placeParts`: US states + CA provinces). `bestOption` = passes over all wants (same text, same
+  value, starts-with SHORTEST — never "United States Minor Outlying Islands" —, contains, named inside; flags and
+  "(+1)" stripped); `wantsFor` country = name + COUNTRY_NAMES aliases (USA, US, United States of America…) + code,
+  state = name + code. `chooseOption` uses it; hidden styled selects (Select2/Chosen/Selectize/Choices:
+  `enhanced`, outline on `shownBox`) are set. Custom menus: `comboOptions` falls back to the open listbox near the
+  field / the last opened (portals), `pressOption` (pointer + mouse events), `pickTyped` types each alias in turn;
+  button dropdowns (`isButtonCombo`: button[aria-haspopup], div role=combobox — Workday, MUI) via `pickButton`,
+  counted in requiredLeft and learned (content.js `lastOpener`). Checked in headless Chrome on a fake form with
+  each kind. 1.3.2 (user: "still not working", Ashby Help Scout form): radio groups for country/state/heardFrom/
+  degree via bestOption ("What country do you live in? ○ United States ○ Other"); rule `location` for "city and
+  state/province/country you live in" before `state`; country "what country do you live in"; `comboValue` falls
+  back to the input's own text (Ashby shows the picked place there); the portal fallback only takes lists that
+  appeared after opening (`noteLists`/`openedLists`: it grabbed Greenhouse's phone-country list and broke yes/no);
+  isRequired sees CSS-marked required labels (class *required*); content.js `NO_AI`: a page asking applicants not
+  to use AI -> no ✨ answers there. Verified LIVE (headless, filled with made-up data, never submitted) on that
+  Ashby form and the Pure Storage Greenhouse form. `profile.skillNotes` [{skill, years, text}] ("Experience by skill", editor + `POST
   /api/profiles/:id/skill-notes`: AI or `skillNotesRules` from parseExperience bullets). Files: `contextText` (labels
   above hidden inputs), `dropZones` (upload boxes without an input -> `dropFile` DragEvent), `checkUploads` drops on the
   box when the input didn't take it, `attached()` = input holds it or the page shows its name; `asksResume` for the

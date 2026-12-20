@@ -14,6 +14,7 @@ import { boards } from './boards.js';
 import { blockedPublishers } from '../blocked-sites.js';
 import { websearch } from './websearch.js';
 import { adzunaCreds, apiKey, usage } from './keys.js';
+import { KEY_APIS } from './key-apis.js';
 
 const iso = (d) => {
   if (d == null || d === '') return null;
@@ -461,7 +462,7 @@ export const ziprecruiter = {
   },
 };
 
-export const ALL_SOURCES = { boards, jsearch, serpapi, websearch, ziprecruiter, remotive, remoteok, arbeitnow, himalayas, jobicy, themuse, adzuna };
+export const ALL_SOURCES = { boards, jsearch, serpapi, websearch, ziprecruiter, ...KEY_APIS, remotive, remoteok, arbeitnow, himalayas, jobicy, themuse, adzuna };
 
 // Sources that only list remote jobs — skipped automatically when you ask for onsite/hybrid only.
 export const REMOTE_ONLY = new Set(['remotive', 'remoteok', 'himalayas', 'jobicy']);
