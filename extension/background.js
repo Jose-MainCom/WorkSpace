@@ -10,7 +10,7 @@
 
 importScripts('fill.js'); // JCFill.applyFormUrl
 
-const DEFAULTS = { server: '', token: '', autoFill: true, markApplied: true, learn: true, smart: true, dailyLimit: 25, countdown: 10 };
+const DEFAULTS = { server: '', token: '', autoFill: true, markApplied: true, learn: true, smart: true, dailyLimit: 25, countdown: 10, view: 'sidebar' };
 const cfg = () => chrome.storage.sync.get(DEFAULTS);
 const PAUSE_MS = 6000; // between two applications
 const WATCHDOG = 'jc-run-watchdog';
@@ -271,10 +271,106 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   if (run?.active && run.current && run.tabId === tabId) await finishJob(run.current, 'needs', 'Its tab was closed before it finished.');
 });
 
+// ---------------------------------------------------------------- the sidebar (side panel) and the smart icon
+// Clicking the toolbar icon opens Job Collector as a sidebar next to the page. content.js sends what it did on a page
+// ('panel': its report + a short status); it is kept per tab (session storage: the worker may sleep), shown in the
+// sidebar when that tab is the one in front, and summed up on the icon: a gray bulb on pages it doesn't fill, the
+// lit bulb on application forms, with a badge (fields left for you, ✓ all filled / applied, ! needs you).
+// Options → "Show the report": 'sidebar' (the toolbar icon opens the side panel; nothing on the page) or 'floating' (the
+// box on the page; the side panel is turned off, and the toolbar icon shows the box / fills the page). Only one of them.
+const viewOf = (c) => (c.view === 'floating' ? 'floating' : 'sidebar');
+async function applyView() {
+  const side = viewOf(await cfg()) === 'sidebar';
+  await chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: side }).catch(() => {});
+  await chrome.sidePanel?.setOptions?.({ enabled: side }).catch(() => {}); // turning it off also closes an open one
+}
+applyView();
+chrome.storage.onChanged.addListener((ch, area) => { if (area === 'sync' && ch.view) applyView(); });
+// floating: the toolbar icon (no side panel then) shows the page's box, or fills a page it isn't on yet
+chrome.action.onClicked.addListener(async (tab) => {
+  if (viewOf(await cfg()) !== 'floating' || !tab?.id) return;
+  const shown = await chrome.tabs.sendMessage(tab.id, { type: 'jc-show' }).catch(() => null);
+  if (shown?.ok) return;
+  try {
+    await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ['fill.js', 'content.js'] });
+    await chrome.tabs.sendMessage(tab.id, { type: 'jc-fill' }).catch(() => {});
+  } catch { await paintTab(tab.id, { kind: 'error', text: 'can\'t fill this page (a browser or store page?)' }); }
+});
+const sidebars = new Map(); // windowId -> port of the sidebar open in that window
+const tabKey = (tabId) => `tab:${tabId}`;
+const tabState = async (tabId) => (await chrome.storage.session.get(tabKey(tabId)))[tabKey(tabId)] || null;
+const ICON = (on) => Object.fromEntries([16, 32, 48, 128].map((n) => [n, `icons/${on ? 'on' : 'off'}-${n}.png`]));
+const BADGE = { todo: '#d97706', done: '#16a34a', needs: '#dc2626', busy: '#4f46e5' };
+/** The icon, badge and tooltip of one tab, from what content.js last said about it. */
+async function paintTab(tabId, st) {
+  const k = st?.kind || '';
+  const lit = Boolean(k) && k !== 'blocked';
+  const [text, color, title] = (() => {
+    if (k === 'filled') {
+      return st.todo > 0 ? [String(Math.min(st.todo, 99)), BADGE.todo, `Job Collector: ${st.filled} filled · ${st.todo} required left for you`]
+        : ['✓', BADGE.done, `Job Collector: ${st.filled} filled · nothing required left. Check it, then Submit`];
+    }
+    if (k === 'applied') return ['✓', BADGE.done, 'Job Collector: applied ✓'];
+    if (k === 'working') return ['…', BADGE.busy, 'Job Collector: filling this form…'];
+    if (k === 'needs' || k === 'error') return ['!', BADGE.needs, `Job Collector: ${st.text || 'needs you'}`];
+    if (k === 'blocked') return ['', BADGE.todo, 'Job Collector: this site forbids automated tools, so it isn\'t filled'];
+    if (k === 'ready' || k === 'noform') return ['', BADGE.busy, `Job Collector: ${st.text || 'application site'}`];
+    return ['', BADGE.busy, 'Job Collector Autofill'];
+  })();
+  await chrome.action.setIcon({ tabId, path: ICON(lit) }).catch(() => {});
+  await chrome.action.setBadgeText({ tabId, text }).catch(() => {});
+  if (text) await chrome.action.setBadgeBackgroundColor({ tabId, color }).catch(() => {});
+  await chrome.action.setTitle({ tabId, title }).catch(() => {});
+}
+async function toSidebar(windowId, msg) {
+  const port = sidebars.get(windowId);
+  if (port) try { port.postMessage(msg); } catch { sidebars.delete(windowId); }
+}
+/** content.js's report for its tab: kept, painted on the icon, shown in the sidebar. Returns whether a sidebar is open. */
+async function tabPanel(msg, sender) {
+  const tab = sender.tab;
+  if (!tab?.id) return { sidebar: false };
+  // a frame with no form (only lighting the icon) never replaces the report of the frame that has the form
+  const old = await tabState(tab.id);
+  if (!msg.html && old?.html && old.frameId !== (sender.frameId || 0) && old.url === tab.url) return { sidebar: sidebars.has(tab.windowId), view: viewOf(await cfg()) };
+  const st = {
+    html: String(msg.html || '').slice(0, 60000), status: msg.status || {}, frameId: sender.frameId || 0,
+    url: tab.url || '', at: Date.now(),
+  };
+  await chrome.storage.session.set({ [tabKey(tab.id)]: st });
+  await paintTab(tab.id, st.status);
+  await toSidebar(tab.windowId, { type: 'state', tabId: tab.id, state: st });
+  const view = viewOf(await cfg());
+  return { sidebar: view === 'sidebar' && sidebars.has(tab.windowId), view };
+}
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== 'jc-sidebar') return;
+  let windowId = null;
+  const tell = async (open) => { // content.js keeps its in-page box only while no sidebar shows its report
+    const tabs = await chrome.tabs.query({ windowId }).catch(() => []);
+    for (const t of tabs) chrome.tabs.sendMessage(t.id, { type: 'jc-sidebar', open }).catch(() => {});
+  };
+  port.onMessage.addListener((m) => {
+    if (m?.type === 'hello' && Number.isInteger(m.windowId)) { windowId = m.windowId; sidebars.set(windowId, port); tell(true); }
+  });
+  port.onDisconnect.addListener(() => { if (windowId != null && sidebars.get(windowId) === port) { sidebars.delete(windowId); tell(false); } });
+});
+// a new page in a tab: its old report is gone
+chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
+  if (!info.url) return;
+  const st = await tabState(tabId);
+  if (st && st.url !== info.url) {
+    await chrome.storage.session.remove(tabKey(tabId));
+    await paintTab(tabId, null);
+    await toSidebar(tab.windowId, { type: 'state', tabId, state: null });
+  }
+});
+chrome.tabs.onRemoved.addListener((tabId) => { chrome.storage.session.remove(tabKey(tabId)).catch(() => {}); });
+
 // the page a request is about, for pages that aren't in the queue (the server reads the job and company from them)
 const pageOf = (msg) => ({ url: String(msg.url || '').slice(0, 2000), title: String(msg.title || '').slice(0, 200), company: String(msg.company || '').slice(0, 100) });
 
-// ---------------------------------------------------------------- messages from content.js, the popup and Options
+// ---------------------------------------------------------------- messages from content.js, the sidebar and Options
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   (async () => {
     switch (msg?.type) {
@@ -282,7 +378,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         const c = await cfg();
         const run = await getRun();
         const auto = run?.active && run.current && sender.tab?.id === run.tabId ? { matchId: run.current, countdown: run.countdown } : null;
-        return { server: c.server || '', ready: Boolean(c.server && c.token), autoFill: c.autoFill, markApplied: c.markApplied, learn: c.learn, smart: c.smart, auto };
+        return { server: c.server || '', ready: Boolean(c.server && c.token), autoFill: c.autoFill, markApplied: c.markApplied, learn: c.learn, smart: c.smart, view: viewOf(c), auto };
       }
       case 'test': return call('/api/me');
       case 'bridge': await registerBridge(); return { ok: true };
@@ -301,6 +397,13 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       }
       case 'auto-wait': await waitFor(msg.id, msg.reason, sender.tab?.id); return { ok: true };
       case 'auto-resume': await resumed(msg.id); return { ok: true };
+      case 'panel': return tabPanel(msg, sender);
+      case 'tab-state': return tabState(Number(msg.tabId));
+      // a button in the sidebar: done by content.js in the frame that holds the form
+      case 'tab-act': {
+        const st = await tabState(Number(msg.tabId));
+        return chrome.tabs.sendMessage(Number(msg.tabId), { type: 'jc-act', act: String(msg.act || '') }, { frameId: st?.frameId || 0 });
+      }
       case 'auto-result': await finishJob(msg.id, ['applied', 'needs', 'error'].includes(msg.status) ? msg.status : 'error', msg.reason, sender.tab?.id); return { ok: true };
       default: throw new Error('Unknown request.');
     }

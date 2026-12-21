@@ -4,12 +4,29 @@ Fills company job application forms from your Job Collector queue and attaches t
 form and click Submit, or click **🤖 Start applying** in Job Collector and let it send the forms one after another
 (see "Applying automatically" below).
 
+## Sidebar or floating box, and the icon (1.4)
+
+Options → **Show the report** picks ONE place for what Job Collector filled, what is left for you, the tailored files
+and its buttons (**Fill again**, **💾 Remember my answers**, **✓ Mark applied**). Saved as soon as you pick it; open
+pages follow at once.
+
+- **Sidebar** (default; Chrome 116 or newer): click the light bulb in the toolbar (pin it from the 🧩 menu) and Job
+  Collector opens next to the page (Chrome's side panel). It shows the site with its own icon and follows the tab you
+  are on; on a page it hasn't filled: **Fill this page**. Nothing is added to the page itself.
+- **Floating box**: the report sits at the bottom right of the form; ▁ makes it a small bar ("✓ 8 filled · check it,
+  then Submit"), ▴ opens it again, ✕ closes it. The sidebar is turned off; the light bulb shows the box again, or fills
+  a page it isn't on yet.
+- A 🤖 run's tab always shows the box on the page (its countdown and Stop button), whichever you pick.
+- **The icon tells you the page's state:** a gray bulb on pages it doesn't fill (and on LinkedIn, Indeed…), the lit
+  bulb on application sites and forms. Badge: orange number = required fields left for you, green ✓ = everything
+  required is filled (or applied), red ! = it needs you (set-up, an error), … = filling. Hover it for the details.
+
 ## What it does
 
 - Works on company application forms: Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Recruitee, BambooHR,
   Breezy, JazzHR (applytojob), Teamtailor, Pinpoint, Workday, Rippling, Jobvite, iCIMS, Taleo, SuccessFactors,
   Oracle Recruiting, Gem, Dover, Paylocity, UKG (UltiPro), Freshteam, Zoho Recruit, Personio and Comeet.
-  On any other site, click the extension's icon → **Fill this page**.
+  On any other site, click the extension's icon (the light bulb) → **Fill this page** in the sidebar.
 - Finds the job in your queue from the page address. If the address doesn't match, it uses the job you opened from
   Job Collector in the last 30 minutes. **Not in your queue at all?** It still fills the form from the profile you
   used last: its details, its resume (as a PDF in the same layout as the tailored ones), your standard and saved
@@ -79,10 +96,10 @@ form and click Submit, or click **🤖 Start applying** in Job Collector and let
     checkboxes or file uploads. Custom dropdowns count: the option you click is saved.
   - See, edit or delete them in Job Collector: Profiles → edit the profile → Standard answers → "Answers remembered
     by the autofill extension", then Save. Turn learning off in the extension's Options.
-- Outlines filled fields in green and required fields still empty in orange. A panel lists what was filled and the
+- Outlines filled fields in green and required fields still empty in orange. The sidebar lists what was filled and the
   job's restrictions, such as "no visa sponsorship".
 - When the site shows its "application received" page, it marks the job **applied** in Job Collector. You can also
-  click **✓ Mark applied** in the panel. An open Job Collector page (⚡ Auto apply) takes the job off its lists at once
+  click **✓ Mark applied** in the sidebar. An open Job Collector page (⚡ Auto apply) takes the job off its lists at once
   (bridge.js), and checks again whenever you come back to its tab.
 - Does nothing on LinkedIn, Indeed, ZipRecruiter, Glassdoor or Dice. Their terms forbid automated tools.
 

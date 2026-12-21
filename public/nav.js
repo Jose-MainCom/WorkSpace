@@ -34,7 +34,15 @@
         <div class="who">${esc(user.name)}${user.role === 'admin' ? '<span class="role-tag">admin</span>' : ''}</div>
         <div class="mail">${esc(user.email)}</div>
         <button type="button" id="logout" class="linkish">Log out</button>
+        <div class="theme-switch" role="group" aria-label="Theme">
+          <button type="button" data-theme-pick="system">System</button><button type="button" data-theme-pick="light">Light</button><button type="button" data-theme-pick="dark">Dark</button>
+        </div>
       </div>`;
+    themeButtons();
+    nav.querySelector('.theme-switch').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-theme-pick]');
+      if (b) setTheme(b.dataset.themePick);
+    });
     document.getElementById('logout').onclick = async () => {
       await fetch('/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
       location.href = '/login.html';
@@ -48,6 +56,38 @@
     markActive();
     window.addEventListener('hashchange', markActive);
   }
+
+  // Theme: System (the computer's light/dark setting), Light or Dark; theme.js applies it before the page paints
+  function setTheme(t) {
+    try { if (t === 'system') localStorage.removeItem('jc.theme'); else localStorage.setItem('jc.theme', t); } catch { /* not saved */ }
+    if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme;
+    themeButtons();
+  }
+  function themeButtons() {
+    const now = document.documentElement.dataset.theme || 'system';
+    document.querySelectorAll('[data-theme-pick]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.themePick === now)));
+  }
+
+  // Long explanations: the first two lines, and "More" for the rest (the words stay in the page for search and screen readers)
+  function clampHints(root = document) {
+    for (const p of root.querySelectorAll('p.hint:not([data-clamped])')) {
+      if (p.offsetParent === null) continue; // not shown yet (another view or tab): measured when it is
+      p.dataset.clamped = '1';
+      p.classList.add('clamp');
+      if (p.scrollHeight <= p.clientHeight + 2) { p.classList.remove('clamp'); continue; } // fits in two lines
+      const more = Object.assign(document.createElement('button'), { type: 'button', className: 'hint-more', textContent: 'More ▾' });
+      more.setAttribute('aria-expanded', 'false');
+      more.onclick = () => {
+        const open = p.classList.toggle('clamp');
+        more.textContent = open ? 'More ▾' : 'Less ▴';
+        more.setAttribute('aria-expanded', String(!open));
+      };
+      p.after(more);
+    }
+  }
+  window.JCUI = { clampHints, setTheme };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => clampHints());
+  else clampHints();
 
   function markActive() {
     const key = navKey();

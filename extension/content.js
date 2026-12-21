@@ -17,7 +17,7 @@
 // it only reads whether the person has solved one. Anything else it can't finish is left open with the reason.
 //
 // Runs by itself on company application forms (manifest content_scripts), or on any other page when the person
-// clicks "Fill this page" in the extension's popup. Never on LinkedIn, Indeed, ZipRecruiter or Glassdoor.
+// clicks "Fill this page" in the extension's sidebar. Its report shows in the sidebar (or a small bar on the page). Never on LinkedIn, Indeed, ZipRecruiter or Glassdoor.
 
 (() => {
   if (globalThis.__jcLoaded) return;
@@ -59,27 +59,82 @@
     rememberTimer = setTimeout(() => { if (state.data && state.cfg.learn) remember(); }, ms);
   }
 
-  // ------------------------------------------------------------ the panel (shadow DOM: the page's styles don't leak in)
+  // ------------------------------------------------------------ the report: in the sidebar, or a box on the page
+  // Everything this script says (what it filled, what is left, its buttons) goes to background.js, which keeps it per
+  // tab, paints the toolbar icon and shows it in the extension's sidebar (side panel). Options → "Show the report" picks
+  // ONE place: 'sidebar' (nothing on the page) or 'floating' (a box on the page, shadow DOM so the page's styles don't
+  // leak in; it folds into a small bar). A 🤖 run's tab always shows the box too (its countdown and Stop button).
   let host;
-  function panel(html) {
+  let view = 'sidebar'; // Options → Show the report (background.js says which with each report)
+  let folded = false;
+  let lastHtml = '';
+  let lastStatus = {};
+  const BULB = '<svg viewBox="0 0 64 64" width="18" height="18" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#4f46e5"/><path d="M32 8c-9.9 0-18 7.8-18 17.5 0 6.2 3.3 10.8 6.6 14.1 2 2 2.9 3.8 2.9 5.9V47h17v-1.5c0-2.1.9-3.9 2.9-5.9 3.3-3.3 6.6-7.9 6.6-14.1C50 15.8 41.9 8 32 8z" fill="#fde047"/><rect x="23.5" y="49" width="17" height="4.2" rx="2.1" fill="#fff"/><rect x="26.5" y="55.2" width="11" height="3.8" rx="1.9" fill="#fff"/></svg>';
+  /** What the toolbar icon shows: kind (filled, applied, working, needs, error, blocked, noform, ready) + counts. */
+  function statusOf(kind, text = '') {
+    if (kind) return { kind, text };
+    const r = state.report;
+    if (!state.data || !r) return { kind: 'ready', text };
+    if (state.data.match.status === 'applied' && !state.data.page) return { kind: 'applied' };
+    return { kind: 'filled', filled: new Set(r.filled).size + r.learned.length + state.smart.length, todo: r.todo.length };
+  }
+  function panel(html, kind = '', text = '') {
     if (window.top !== window && !document.querySelector(FORM_READY)) return; // frames: only the one with the form
+    lastHtml = html;
+    lastStatus = statusOf(kind, text);
+    send({ type: 'panel', html, status: lastStatus }).then((r) => {
+      if (r.ok) view = r.data?.view === 'floating' ? 'floating' : 'sidebar';
+      drawBox();
+    });
+  }
+  /** Only lights the toolbar icon (nothing shown on the page). */
+  const signal = (kind, text = '') => { if (window.top === window || document.querySelector(FORM_READY)) send({ type: 'panel', html: '', status: { kind, text } }); };
+  function barText() {
+    const st = lastStatus;
+    if (st.kind === 'filled') return st.todo ? `${st.filled} filled · <b>${st.todo} left for you</b>` : `✓ ${st.filled} filled · check it, then Submit`;
+    if (st.kind === 'applied') return '✓ Applied';
+    const t = document.createElement('div');
+    t.innerHTML = lastHtml;
+    const words = (t.textContent || '').replace(/\s+/g, ' ').trim();
+    return esc(words.length > 90 ? `${words.slice(0, 88)}…` : words);
+  }
+  function drawBox() {
+    const auto = Boolean(state.cfg?.auto);
+    // sidebar only: nothing on the page (a 🤖 run's tab keeps its box: the countdown and Stop must be at hand)
+    if (!lastHtml || (view === 'sidebar' && !auto)) { host?.remove(); host = null; return; }
     if (!host || !host.isConnected) { // the page may have rendered itself again and dropped it
       host = document.createElement('div');
       host.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483647;';
       host.attachShadow({ mode: 'open' });
       document.documentElement.appendChild(host);
     }
+    const small = folded && !auto;
     host.shadowRoot.innerHTML = `<style>
       .p{width:340px;max-height:70vh;overflow:auto;font:13px/1.45 system-ui,sans-serif;color:#0f172a;background:#fff;border:1px solid #c7d2fe;border-top:4px solid #4f46e5;border-radius:10px;box-shadow:0 10px 30px rgba(15,23,42,.25);padding:12px 14px}
-      h3{margin:0 0 6px;font-size:14px;display:flex;justify-content:space-between;align-items:center}
-      .x{border:0;background:none;font-size:16px;cursor:pointer;color:#64748b}
+      .bar{display:flex;align-items:center;gap:8px;max-width:420px;font:13px/1.3 system-ui,sans-serif;color:#0f172a;background:#fff;border:1px solid #c7d2fe;border-radius:999px;box-shadow:0 6px 20px rgba(15,23,42,.2);padding:6px 6px 6px 10px}
+      .bar .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      h3{margin:0 0 6px;font-size:14px;display:flex;gap:6px;align-items:center} h3 .sp{flex:1}
+      .x{border:0;background:none;font-size:15px;cursor:pointer;color:#64748b;padding:2px 4px;border-radius:6px} .x:hover{background:#f1f5f9;color:#0f172a}
       ul{margin:6px 0;padding-left:18px} li{margin:2px 0} .ok{color:#15803d} .warn{color:#a16207} .bad{color:#b91c1c} .m{color:#64748b;font-size:12px}
       .b{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px} button.a{border:1px solid #c7d2fe;background:#eef2ff;color:#3730a3;border-radius:6px;padding:5px 10px;cursor:pointer;font:inherit}
       button.a.pri{background:#4f46e5;color:#fff;border-color:#4f46e5} a{color:#4338ca}
-    </style><div class="p" role="status"><h3>⚡ Job Collector <button class="x" data-x="close" aria-label="Close">✕</button></h3>${html}</div>`;
-    host.shadowRoot.querySelector('[data-x="close"]').onclick = () => { host.remove(); host = null; };
-    host.shadowRoot.querySelectorAll('[data-act]').forEach((b) => { b.onclick = () => act(b.dataset.act, b); });
+    </style>${small
+      ? `<div class="bar" role="status">${BULB}<span class="t">${barText()}</span>
+          <button class="x" data-x="unfold" title="Show the whole report">▴</button><button class="x" data-x="close" aria-label="Close">✕</button></div>`
+      : `<div class="p" role="status"><h3>${BULB}<span class="sp">Job Collector</span>
+          ${auto ? '' : '<button class="x" data-x="fold" title="Make small">▁</button>'}<button class="x" data-x="close" aria-label="Close">✕</button></h3>${lastHtml}</div>`}`;
+    const root = host.shadowRoot;
+    root.querySelector('[data-x="close"]').onclick = () => { host.remove(); host = null; };
+    const fold = root.querySelector('[data-x="fold"]');
+    if (fold) fold.onclick = () => { folded = true; drawBox(); };
+    const unfold = root.querySelector('[data-x="unfold"]');
+    if (unfold) unfold.onclick = () => { folded = false; drawBox(); };
+    root.querySelectorAll('[data-act]').forEach((b) => { b.onclick = () => act(b.dataset.act, b); });
   }
+  // Options changed while the page is open: the report moves at once
+  chrome.storage.onChanged.addListener((ch, area) => {
+    if (area === 'sync' && ch.view) { view = ch.view.newValue === 'floating' ? 'floating' : 'sidebar'; drawBox(); }
+  });
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const LABEL = {
     firstName: 'first name', lastName: 'last name', fullName: 'name', email: 'email', phone: 'phone', location: 'location', linkedin: 'LinkedIn',
@@ -148,14 +203,13 @@
     if (what === 'learn') {
       btn.disabled = true;
       const r = await learn();
-      if (r.error) { panel(`<p class="bad">${esc(r.error)}</p>`); return; }
-      if (!r.saved) { btn.textContent = 'Nothing new to remember'; return; }
-      showReport();
+      if (r.error) { panel(`<p class="bad">${esc(r.error)}</p>`, 'error', r.error); return; }
+      showReport(r.saved ? '' : '<div class="m">💾 Nothing new to remember yet: answer a question first.</div>');
     }
     if (what === 'applied') {
       btn.disabled = true;
       const r = await send({ type: 'applied', id: state.data.match.id });
-      if (r.ok) { state.data.match.status = 'applied'; showReport(); } else panel(`<p class="bad">${esc(r.error)}</p>`);
+      if (r.ok) { state.data.match.status = 'applied'; showReport(); } else panel(`<p class="bad">${esc(r.error)}</p>`, 'error', r.error);
     }
   }
 
@@ -194,31 +248,39 @@
     return false;
   };
 
-  // one run at a time (the popup's "Fill this page" can arrive while the automatic run is still going)
+  // one run at a time (the sidebar's "Fill this page" can arrive while the automatic run is still going)
   let chain = Promise.resolve();
   const run = (manual = false) => { chain = chain.then(() => fill(manual)).catch(() => {}); return chain; };
 
   async function fill(manual) {
     if (BLOCKED.test(location.hostname)) {
-      if (manual) panel('<p class="bad">This site forbids automated tools in its terms, so Job Collector doesn\'t fill it. Use the site\'s own saved profile (Easy Apply / Indeed Apply), or open the company\'s own application form.</p>');
+      if (manual) panel('<p class="bad">This site forbids automated tools in its terms, so Job Collector doesn\'t fill it. Use the site\'s own saved profile (Easy Apply / Indeed Apply), or open the company\'s own application form.</p>', 'blocked');
+      else signal('blocked');
       return;
     }
     const cfg = await send({ type: 'config' });
-    if (!cfg.ok || !cfg.data.ready) { if (manual) panel(`<p class="bad">${esc(cfg.error || 'Set up the extension first: open its Options (server address and API token).')}</p>`); return; }
+    if (!cfg.ok || !cfg.data.ready) {
+      if (manual) panel(`<p class="bad">${esc(cfg.error || 'Set up the extension first: open its Options (server address and API token).')}</p>`, 'needs', 'set it up first (Options)');
+      else signal('needs', 'set it up first (Options)');
+      return;
+    }
     state.cfg = cfg.data;
     const auto = !manual && window.top === window ? cfg.data.auto : null; // this tab is a 🤖 run's current job
     if (auto && sessionStorage.getItem(AUTO_FLAG)) return; // the page after Submit: afterSubmit() is watching it
-    if (!manual && !cfg.data.autoFill && !auto) return;
+    if (!manual && !cfg.data.autoFill && !auto) { signal('ready', 'application site: click the light bulb to fill it'); return; }
     if (!(await waitForForm(manual ? 3000 : 15000)) && !(auto && await openForm())) {
-      if (manual) panel('<p>No application form on this page yet. Click the site\'s Apply button, then "Fill this page" again.</p>');
+      if (manual) panel('<p>No application form on this page yet. Click the site\'s Apply button, then "Fill this page" again.</p>', 'noform', 'no application form here yet');
+      else signal('noform', 'application site: no form on this page yet');
       if (auto) stopFor(auto, 'No application form on this page (the job may be closed).');
       return;
     }
+    signal('working');
     await settled(); // let the page finish rendering itself first: what's filled before is lost
     try {
       const look = await send({ type: 'lookup', url: location.href, match: auto?.matchId, title: document.title });
       if (!look.ok) {
-        if (manual || look.status !== 404) panel(`<p class="${look.status === 404 ? 'warn' : 'bad'}">${esc(look.error)}</p>`);
+        if (manual || look.status !== 404) panel(`<p class="${look.status === 404 ? 'warn' : 'bad'}">${esc(look.error)}</p>`, look.status === 404 ? 'noform' : 'error', look.error);
+        else signal('ready', look.error);
         if (auto) report(auto, 'error', look.error);
         return;
       }
@@ -257,7 +319,7 @@
       watchNewFields(); // later steps and follow-up questions: filled as they appear
       if (auto) await autoSubmit(auto, files);
     } catch (e) {
-      panel(`<p class="bad">${esc(e.message)}</p>`);
+      panel(`<p class="bad">${esc(e.message)}</p>`, 'error', e.message);
       if (auto) report(auto, 'error', e.message);
     }
   }
@@ -349,7 +411,7 @@
     : `The CAPTCHA wasn't solved within ${WAIT_MINUTES} minutes.`));
   function applied(auto) {
     sessionStorage.removeItem(AUTO_FLAG);
-    panel('<p class="ok">🤖 ✓ Application sent. Marked applied in Job Collector; going on with the next job.</p>');
+    panel('<p class="ok">🤖 ✓ Application sent. Marked applied in Job Collector; going on with the next job.</p>', 'applied');
     return report(auto, 'applied');
   }
 
@@ -550,11 +612,15 @@
     if (!id || !DONE_TEXT.test(document.body?.innerText || '')) return;
     sessionStorage.removeItem(`jc-submitted:${id}`);
     const r = await send({ type: 'applied', id });
-    panel(r.ok ? '<p class="ok">✓ Application sent. Marked applied in your Job Collector queue.</p>' : `<p class="bad">${esc(r.error)}</p>`);
+    panel(r.ok ? '<p class="ok">✓ Application sent. Marked applied in your Job Collector queue.</p>' : `<p class="bad">${esc(r.error)}</p>`, r.ok ? 'applied' : 'error', r.error);
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     if (msg?.type === 'jc-fill') { run(true); reply({ ok: true }); }
+    // a button in the sidebar (sent to the frame that holds the form)
+    if (msg?.type === 'jc-act' && lastHtml) { act(msg.act, {}); reply({ ok: true }); }
+    // floating: the toolbar icon was clicked (only the frame that has the report answers)
+    if (msg?.type === 'jc-show' && lastHtml) { folded = false; drawBox(); reply({ ok: true }); }
   });
   // a confirmation page after Submit (same tab, same site): mark the job applied
   if (Object.keys(sessionStorage).some((k) => k.startsWith('jc-submitted:'))) confirmIfDone();

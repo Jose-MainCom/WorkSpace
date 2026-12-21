@@ -127,6 +127,9 @@ What "Testing" means:
   Mon, Wed, Fri at 09:00 in your time zone; up to 4 times a day). Up to N new matching jobs go
   into the profile's **apply queue**. Each job comes with its cover letter filled in and the form
   answers ready to copy. Jobs already in the queue are never added twice. **Search now** runs it on demand.
+- **Look:** light or dark (sidebar → Theme: System, Light or Dark). The Overview shows jobs found and applications
+  sent per week and where the jobs came from; busy settings pages are split into tabs; long explanations show two lines
+  with **More**.
 - **JobLink Shared** (Settings): jobs that members' paid job APIs found (JSearch, SerpApi, Google, Adzuna…) are
   shared for 14 days (`SHARED_LINK_DAYS`, at most `SHARED_LINK_MAX` 2000), so nobody pays twice for the same job.
   Only the public listing is shared (title, company, link, place, pay), never who found it or anything from their
@@ -223,7 +226,11 @@ What "Testing" means:
     **Experience by skill** notes and resume, then by your AI service (Settings → Tailor), as you would answer them
     and only from your facts (violet outline). Upload boxes without a visible file field get the resume dropped on
     them. **Experience by skill** (profile editor → Standard answers): a few sentences per skill, written from the
-    resume with ✨ Write from my resume (your AI service, or the resume's own bullets) and editable. It does nothing on LinkedIn, Indeed, ZipRecruiter, Glassdoor or Dice. Install and setup:
+    resume with ✨ Write from my resume (your AI service, or the resume's own bullets) and editable. Its report shows in a
+    **sidebar** next to the page (click the light bulb in the toolbar) or, if you pick it in the extension's Options, in a
+    **floating box** on the page (only one of them). The bulb itself shows the page's state:
+    gray where it doesn't fill, lit on application forms, with a badge (fields left for you, ✓ filled or applied).
+    It does nothing on LinkedIn, Indeed, ZipRecruiter, Glassdoor or Dice. Install and setup:
     [extension/README.md](extension/README.md).
   - **Tailored resume:** ✨ Tailor can also rewrite the profile's resume (the text saved with **Fill from
     resume**) for that job. It puts the skills the job asks for first, leads with the most relevant bullets and

@@ -241,7 +241,23 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   "▶ Apply one by one" (dashboard.js `am`, overlay #applyMode): guided screen per job: open (new -> saved), resume
   downloads, editable letter (saved on move), packet answers with Copy, paste-a-description -> prepare
   `{description}`; "I applied — next" / Skip / Not now; keys O C A S ← → Esc. Never submits
-- `extension/` — Chrome MV3 autofill (see extension/README.md): `fill.js` (`JCFill`: label rules -> field keys, 'skip'
+- `extension/` — Chrome MV3 autofill (see extension/README.md). Sidebar + smart icon (1.4.0, 2026-12-20 user request
+  "extension as sidebar of the current webpage" / "icon more smart with the web icon"; Chrome ≥ 116, permissions
+  sidePanel + favicon): the popup is gone. Options "Show the report" `view` sidebar|floating (1.4.1, user: "set that
+  floating or sidebar option to show only one"; radio, saved at once): background `applyView` (setPanelBehavior +
+  sidePanel.setOptions enabled: floating turns the panel off, which closes it; `action.onClicked` in floating ->
+  content 'jc-show' else inject + 'jc-fill'); content.js `view` (from the 'panel' reply + storage.onChanged):
+  sidebar = nothing on the page, floating = shadow-DOM box (▁ folds to a bar); a 🤖 run's tab always shows the box.
+  content.js `panel(html, kind)` sends its report + `statusOf` {kind filled|applied|working|needs|error|blocked|noform|
+  ready, filled, todo} to background 'panel' (`tabPanel`: chrome.storage.session `tab:<id>` {html, status, frameId,
+  url}; a form-less frame never replaces another frame's report) -> `paintTab` (per-tab icon: icons/off-* gray bulb,
+  on-* lit = the site's favicon.svg; badge todo/✓/!/…; title) and the sidebar port 'jc-sidebar' (hello {windowId}).
+  `signal(kind)` only lights the icon. Sidebar (`sidepanel.html|js|css`): site + `_favicon` icon, chip, report HTML
+  (re-cleaned: tag/attr allowlist, http(s) links), buttons -> 'tab-act' -> content 'jc-act' in the form's frame; idle
+  "Fill this page" (executeScript, asks the origin's permission when activeTab doesn't cover it). Icons:
+  `node dev/make-icons.mjs` (headless Chrome renders icons/bulb*.svg). Checked with the real extension in headless
+  Chrome on a fake Greenhouse form (both views, switching while open, side panel from a real click, badge states).
+  `fill.js` (`JCFill`: label rules -> field keys, 'skip'
   for EEO/consent, never overwrites, React-safe setValue, files via DataTransfer), `content.js` (ATS hosts in the
   manifest; refuses LinkedIn/Indeed/ZipRecruiter/Glassdoor/Dice; panel; marks applied on a confirmation page),
   `background.js` (Bearer API token, server origin as an optional host permission). Server: `src/apply-lookup.js`
@@ -367,7 +383,20 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   `#queue[/<id>]` `#pipeline` (drag-and-drop board) `#account` `#admin`; `index.html`+`app.js` = Find jobs; `login.html` split layout;
   `favicon.svg` (light bulb) linked from all three pages. No CSV/"+ Add job" buttons in Review & apply (endpoints remain);
   queue cards have no Copy cover letter / Application details / status dropdown (2026-12-20 user request): status via
-  ✓ Mark applied / Skip and the Track board
+  ✓ Mark applied / Skip and the Track board.
+  Design pass (2026-12-20, user: "change the design as you recommended"): dark mode = style.css tokens (fixed tints now
+  tokens: --panel-3, --ok/warn/err-tint|-line, --input, --primary (solid fills; --accent is text/links), --chart, --col)
+  overridden under prefers-color-scheme (`:root:where(:not([data-theme="light"]))`) and `:root[data-theme="dark"]`;
+  `public/theme.js` (in every page's <head>) applies localStorage `jc.theme`; sidebar Theme switch System/Light/Dark
+  (nav.js `setTheme`). nav.js `JCUI.clampHints` (visible p.hint longer than 2 lines -> clamp + "More ▾"; dashboard
+  calls it after each route / tab). dashboard `tabify` ([data-tabs] containers, children by data-tab, sessionStorage
+  `jc.tab.<name>`, ← →; `revealTab(el)`; `#account/gmail` opens the Gmail tab): JobLink Shared (Shared jobs · Share &
+  sync · Export / import), Gmail & account (Job search · Gmail · Sign-in & security). Overview "Activity":
+  `GET /api/me/activity` (`src/activity.js` pure: weeks [{start Monday UTC, found, applied}] 8 (4-26), sources top 5 +
+  Other by platform/source, totals) -> `weekColumns` (inline SVG, one series --chart, 4px rounded tops, latest value
+  labelled, tooltip, "Numbers" table) + `sourceBars`. Job cards: `avatar(company)` (initials, hue from the name),
+  `fitRing`, platform chip (`platformName`), skeleton cards while a stage loads, empty states with icons
+  (`data-icon`). `flash` = toast (bottom right, ✕; errors stay). body.loading = bar under the top bar during route().
 - `dev/mock-fetch.js` — canned API responses used by tests and the demo
 
 ## Status / next steps

@@ -1,4 +1,4 @@
-const DEFAULTS = { server: '', token: '', autoFill: true, markApplied: true, learn: true, smart: true, dailyLimit: 25, countdown: 10 };
+const DEFAULTS = { server: '', token: '', autoFill: true, markApplied: true, learn: true, smart: true, dailyLimit: 25, countdown: 10, view: 'sidebar' };
 const $ = (id) => document.getElementById(id);
 const msg = (text, ok) => { $('msg').textContent = text; $('msg').className = ok ? 'ok' : 'bad'; };
 
@@ -11,7 +11,14 @@ chrome.storage.sync.get(DEFAULTS).then((c) => {
   $('smart').checked = c.smart;
   $('dailyLimit').value = c.dailyLimit;
   $('countdown').value = c.countdown;
+  const v = document.querySelector(`input[name="view"][value="${c.view === 'floating' ? 'floating' : 'sidebar'}"]`);
+  v.checked = true;
 });
+// "Show the report": saved at once (no server address needed for it)
+document.querySelectorAll('input[name="view"]').forEach((r) => r.addEventListener('change', async () => {
+  await chrome.storage.sync.set({ view: r.value });
+  $('viewMsg').textContent = r.value === 'floating' ? 'Saved: the box shows on the page; the sidebar is off.' : 'Saved: the report shows in the sidebar (click the light bulb); nothing on the page.';
+}));
 
 async function save() {
   let server = $('server').value.trim().replace(/\/+$/, '');

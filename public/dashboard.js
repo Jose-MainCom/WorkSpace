@@ -5,6 +5,19 @@
   const k = (n) => (n == null ? '' : `$${Math.round(n / 1000)}k`);
   const day = (iso) => (iso ? new Date(iso).toLocaleDateString() : '');
   const when = (iso) => (iso ? new Date(iso).toLocaleString() : 'never');
+  // a company's badge: its initials on a color picked from its name (the same company always gets the same one)
+  function avatar(name) {
+    const n = String(name || '').replace(/\b(inc|llc|ltd|corp|corporation|co|gmbh|the)\b\.?/gi, '').trim();
+    const words = n.split(/[\s&.,/-]+/).filter(Boolean);
+    const ini = (words.length > 1 ? words[0][0] + words[1][0] : (words[0] || '?').slice(0, 2)).toUpperCase();
+    let h = 0;
+    for (const c of n.toLowerCase()) h = (h * 31 + c.charCodeAt(0)) % 360;
+    return `<span class="avatar" style="--h:${h}" aria-hidden="true">${esc(ini)}</span>`;
+  }
+  const platformName = (p) => PLATFORM[p] || { themuse: 'The Muse', remoteok: 'Remote OK', usajobs: 'USAJOBS', jsearch: 'Google for Jobs', serpapi: 'Google for Jobs' }[p] || String(p || '').replace(/^\w/, (c) => c.toUpperCase());
+  const skeletonCards = (n) => Array.from({ length: n }, () => `<div class="job skeleton" aria-hidden="true"><div class="job-main"><span class="avatar skel"></span>
+    <div style="flex:1"><div class="skel line" style="width:55%"></div><div class="skel line" style="width:35%"></div></div></div>
+    <div class="right"><div class="skel" style="width:48px;height:48px;border-radius:50%"></div></div></div>`).join('');
   const PLATFORM = { indeed: 'Indeed', ziprecruiter: 'ZipRecruiter', jobright: 'Jobright', linkedin: 'LinkedIn', lensa: 'Lensa', glassdoor: 'Glassdoor', dice: 'Dice', builtin: 'Built In', wellfound: 'Wellfound', greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby', workable: 'Workable', smartrecruiters: 'SmartRecruiters', recruitee: 'Recruitee' };
   const STATUS_LABEL = { new: 'New', saved: 'Saved', applied: 'Applied', interview: 'Interview', offer: 'Offer', rejected: 'Rejected', skipped: 'Skipped' };
 
@@ -42,6 +55,12 @@
       b.onclick = () => { b.disabled = true; flash(''); action.run(); };
       el.append(' ', b);
     }
+    if (text) { // a toast: errors stay until closed
+      const x = Object.assign(document.createElement('button'), { type: 'button', className: 'flash-x', textContent: '✕', title: 'Close' });
+      x.setAttribute('aria-label', 'Close');
+      x.onclick = () => flash('');
+      el.append(x);
+    }
     const shown = el.textContent;
     if (text && !err && keepMs) setTimeout(() => { if (el.textContent === shown) flash(''); }, keepMs);
   }
@@ -63,6 +82,106 @@
   }
   const counts = () => window.refreshNavCounts?.(me);
 
+  // ---------------------------------------------------------------- tabs on busy settings pages
+  // A container with data-tabs="<name>" shows one group of its children at a time: those whose data-tab is the picked
+  // label. The pick is kept for the session. revealTab(el) switches to the tab that holds el.
+  function tabify(box) {
+    const kids = [...box.children].filter((c) => c.dataset.tab);
+    const labels = [...new Set(kids.map((c) => c.dataset.tab))];
+    if (labels.length < 2) return;
+    const bar = document.createElement('div');
+    bar.className = 'view-tabs';
+    bar.setAttribute('role', 'tablist');
+    bar.innerHTML = labels.map((l) => `<button type="button" role="tab" data-label="${esc(l)}">${esc(l)}</button>`).join('');
+    box.before(bar);
+    const key = `jc.tab.${box.dataset.tabs}`;
+    const pick = (label) => {
+      for (const c of kids) c.classList.toggle('tab-off', c.dataset.tab !== label);
+      for (const b of bar.children) b.setAttribute('aria-selected', String(b.dataset.label === label));
+      try { sessionStorage.setItem(key, label); } catch { /* fine */ }
+      window.JCUI?.clampHints(box);
+    };
+    bar.addEventListener('click', (e) => { const b = e.target.closest('[data-label]'); if (b) pick(b.dataset.label); });
+    bar.addEventListener('keydown', (e) => { // ← → between tabs
+      if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+      const i = labels.indexOf(bar.querySelector('[aria-selected="true"]')?.dataset.label);
+      const next = labels[(i + (e.key === 'ArrowRight' ? 1 : labels.length - 1)) % labels.length];
+      pick(next);
+      bar.querySelector(`[data-label="${CSS.escape(next)}"]`).focus();
+    });
+    box.jcPick = pick;
+    let saved = '';
+    try { saved = sessionStorage.getItem(key) || ''; } catch { /* fine */ }
+    pick(labels.includes(saved) ? saved : labels[0]);
+  }
+  document.querySelectorAll('[data-tabs]').forEach(tabify);
+  function revealTab(el) {
+    const kid = el?.closest('[data-tab]');
+    const box = kid?.parentElement;
+    if (box?.jcPick) box.jcPick(kid.dataset.tab);
+  }
+
+  // ---------------------------------------------------------------- Overview charts
+  const MON = (iso) => new Date(`${iso}T12:00:00Z`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  /** Columns per week (one series): 4px rounded tops on one baseline, the latest week labelled, a tooltip on hover. */
+  function weekColumns(box, title, rows, field, unit) {
+    const W = 300; const H = 118; const top = 14; const base = 96;
+    const max = Math.max(1, ...rows.map((r) => r[field]));
+    const band = W / rows.length;
+    const bw = Math.min(22, band - 8);
+    const total = rows.reduce((n, r) => n + r[field], 0);
+    const last = rows.at(-1)[field];
+    const bars = rows.map((r, i) => {
+      const v = r[field];
+      const h = v ? Math.max(3, ((base - top) * v) / max) : 0;
+      const x = i * band + (band - bw) / 2;
+      const y = base - h;
+      const rad = Math.min(4, h, bw / 2);
+      const path = h ? `M${x},${base} V${y + rad} Q${x},${y} ${x + rad},${y} H${x + bw - rad} Q${x + bw},${y} ${x + bw},${y + rad} V${base} Z` : '';
+      return `<g data-i="${i}"><path class="bar-m" d="${path}"></path><rect class="bar-hit" x="${i * band}" y="${top - 10}" width="${band}" height="${base - top + 10}"></rect>
+        ${i === rows.length - 1 && v ? `<text class="val" x="${x + bw / 2}" y="${y - 4}" text-anchor="middle">${v}</text>` : ''}
+        ${i % 2 === rows.length % 2 ? '' : `<text class="axis" x="${x + bw / 2}" y="${base + 14}" text-anchor="middle">${esc(MON(r.start))}</text>`}</g>`;
+    }).join('');
+    box.innerHTML = `<h3>${esc(title)}</h3><div class="big">${total}<small>${esc(unit)} in 8 weeks · ${last} this week</small></div>
+      <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)}: ${rows.map((r) => `week of ${MON(r.start)} ${r[field]}`).join(', ')}">
+        <line class="gl" x1="0" x2="${W}" y1="${base}" y2="${base}"></line>${bars}</svg>
+      <details><summary>Numbers</summary><table><thead><tr><th>Week of</th><th class="n">${esc(unit)}</th></tr></thead><tbody>
+        ${rows.map((r) => `<tr><td>${esc(MON(r.start))}</td><td class="n">${r[field]}</td></tr>`).join('')}</tbody></table></details>`;
+    const svg = box.querySelector('svg');
+    const tip = document.createElement('div');
+    tip.className = 'chart-tip';
+    tip.hidden = true;
+    box.append(tip);
+    svg.addEventListener('mousemove', (e) => {
+      const g = e.target.closest('g[data-i]');
+      box.querySelectorAll('.bar-m.hot').forEach((b) => b.classList.remove('hot'));
+      if (!g) { tip.hidden = true; return; }
+      const r = rows[Number(g.dataset.i)];
+      g.querySelector('.bar-m').classList.add('hot');
+      const rect = g.querySelector('.bar-hit').getBoundingClientRect();
+      const host = box.getBoundingClientRect();
+      tip.textContent = `Week of ${MON(r.start)}: ${r[field]} ${unit}`;
+      tip.style.left = `${rect.left - host.left + rect.width / 2}px`;
+      tip.style.top = `${svg.getBoundingClientRect().top - host.top + 4}px`;
+      tip.hidden = false;
+    });
+    svg.addEventListener('mouseleave', () => { tip.hidden = true; box.querySelectorAll('.bar-m.hot').forEach((b) => b.classList.remove('hot')); });
+  }
+  function sourceBars(box, sources, total) {
+    const max = Math.max(1, ...sources.map((x) => x.count));
+    box.innerHTML = `<h3>Where the jobs came from</h3><div class="big">${sources.length ? esc(sources[0].name) : '–'}<small>${sources.length ? `${Math.round((sources[0].count / Math.max(total, 1)) * 100)}% of ${total} jobs` : 'no jobs yet'}</small></div>
+      ${sources.length ? `<ul class="src-list">${sources.map((x) => `<li title="${esc(x.name)}: ${x.count} jobs"><span class="nm">${esc(x.name)}</span>
+        <span class="tr"><i style="width:${(x.count / max) * 100}%"></i></span><span class="n">${x.count}</span></li>`).join('')}</ul>` : '<div class="chart-empty">Run a search to see where jobs come from.</div>'}`;
+  }
+  async function showActivity() {
+    try {
+      const a = await api('/api/me/activity');
+      weekColumns($('chFound'), 'Jobs found per week', a.weeks, 'found', 'jobs');
+      weekColumns($('chApplied'), 'Applications sent per week', a.weeks, 'applied', 'applied');
+      sourceBars($('chSources'), a.sources, a.totals.found);
+    } catch { $('activity').hidden = true; }
+  }
+
   // ---------------------------------------------------------------- routing
   // #overview, #profiles, #edit/<id>, #queue[/<id>], #pipeline, #tailor, #account, #admin
   let lastView = '';
@@ -71,6 +190,7 @@
     document.querySelectorAll('.view').forEach((v) => { v.hidden = true; });
     if (view !== lastView) flash('');
     lastView = view;
+    document.body.classList.add('loading');
     try {
       if (view === 'edit') { await showEditor(id); $('view-edit').hidden = false; }
       else if (view === 'queue') { $('view-queue').hidden = false; await showQueue(id); }
@@ -79,10 +199,10 @@
       else if (view === 'tailor') { $('view-tailor').hidden = false; header('Tailor (AI)', 'How job descriptions are read and cover letters are written: mode, AI service and key, model and letter style', [['Settings']]); await showTailorSettings(); }
       else if (view === 'share') { $('view-share').hidden = false; await showShareView(id); }
       else if (view === 'shared') { $('view-shared').hidden = false; header('JobLink Shared', 'Job links other members\' paid searches found (free to use), and export / import of your own links', [['Settings']]); await showShared(); }
-      else if (view === 'account') { $('view-account').hidden = false; header('Gmail & account', 'Job-search API keys, blocked job sites, Gmail job alerts, sign-in, API token and password', [['Settings']]); await showAccount(); }
+      else if (view === 'account') { $('view-account').hidden = false; header('Gmail & account', 'Job-search API keys, blocked job sites, Gmail job alerts, sign-in, API token and password', [['Settings']]); await showAccount(); if (id === 'gmail') revealTab($('gmailPanel')); }
       else if (view === 'admin' && me.role === 'admin') { $('view-admin').hidden = false; await showAdmin(); }
       else { $('view-overview').hidden = false; await showOverview(); }
-    } catch (e) { flash(e.message, true); }
+    } catch (e) { flash(e.message, true); } finally { document.body.classList.remove('loading'); window.JCUI?.clampHints(); }
     window.scrollTo(0, 0);
   }
   window.addEventListener('hashchange', route);
@@ -117,6 +237,7 @@
       '<a class="btn" href="/">Find jobs</a><a class="primary" href="#edit/new">+ New profile</a>');
     const [{ profiles }, replies] = await Promise.all([api('/api/profiles'), api('/api/gmail/replies').catch(() => null)]);
     showSharedAlert();
+    showActivity();
     const sum = (s) => profiles.reduce((n, p) => n + (p.counts?.[s] || 0), 0);
     const auto = profiles.filter((p) => p.auto?.enabled).length;
     const rate = replies?.trackReplies && replies.stats.responseRate != null ? `${replies.stats.responseRate}% got an answer` : 'waiting for an answer';
@@ -140,7 +261,7 @@
       { done: searched, title: 'Find jobs', text: 'Search now, or let autopilot search on a schedule. Job boards, Google, LinkedIn, Indeed and Gmail alerts.',
         state: searched ? `${auto} on autopilot` : 'No search yet',
         cta: profiles.length ? `<a class="btn" href="#queue/${esc(profiles[0].id)}">Search now</a>` : '<a class="btn" href="/">Try a search</a>' },
-      { done: applied, title: 'Review & apply', text: 'Open each match, copy the cover letter and answers, apply on the job site, then mark it applied.',
+      { done: applied, title: 'Review & apply', text: 'Tailor each match, apply (the extension fills company forms), then mark it applied.',
         state: `${sum('new')} waiting for review`, cta: '<a class="btn" href="#queue">Open queue</a>' },
       { done: sum('interview') + sum('offer') > 0, title: 'Track applications', text: 'Move applications through interview and offer on the board.',
         state: `${sum('applied')} applied · ${plural(sum('interview'), 'interview')}`, cta: '<a class="btn" href="#pipeline">Open board</a>' },
@@ -522,7 +643,7 @@
         $('autoApplyBtn').hidden = true;
         $('queueFilters').hidden = true;
         $('queuePager').hidden = true;
-        $('queueList').innerHTML = '<div class="empty"><strong>No profiles yet</strong>The apply queue fills up once a profile has searched.<br><a class="primary" href="#edit/new">+ New profile</a></div>';
+        $('queueList').innerHTML = '<div class="empty" data-icon="👤"><strong>No profiles yet</strong>The apply queue fills up once a profile has searched.<br><a class="primary" href="#edit/new">+ New profile</a></div>';
         return;
       }
       const last = localStorage.getItem('jc.queueProfile');
@@ -686,6 +807,7 @@
     if (key !== pg.key) { pg.key = key; pg.page = 1; }
     ps.set('page', String(pg.page));
     ps.set('perPage', String(pg.perPage));
+    if (!$('queueList').querySelector('.job:not(.skeleton)')) $('queueList').innerHTML = skeletonCards(3);
     const data = await api(`/api/profiles/${encodeURIComponent(queueProfile.id)}/matches?${ps}`);
     if (seq !== loadSeq) return; // a newer search started meanwhile
     const { matches, facets: f, matched, total } = data;
@@ -704,20 +826,26 @@
           saved: '<strong>No saved jobs</strong>Jobs you open from "New" move here until you mark them applied.',
           applied: '<strong>No applications yet</strong>After applying on the job site, click "Mark applied".',
         }[queueStatus] || '<strong>Nothing here</strong>';
-      $('queueList').innerHTML = `<div class="empty">${msg}</div>`;
+      $('queueList').innerHTML = `<div class="empty" data-icon="${total && filtersOn() ? '🔍' : { new: '✨', saved: '📌', applied: '📨' }[queueStatus] || '🗂'}">${msg}</div>`;
       return;
     }
     $('queueList').innerHTML = matches.map((m) => {
       const j = m.job;
       const sal = j.salaryMin || j.salaryMax ? `${k(j.salaryMin)}${j.salaryMax && j.salaryMax !== j.salaryMin ? `–${k(j.salaryMax)}` : ''}` : '';
       return `<article class="job" data-id="${esc(m.id)}">
-        <div>
-          <h3>${j.fit != null ? `<span class="fit ${j.fit >= 70 ? 'hi' : j.fit >= 40 ? 'mid' : 'lo'}" title="Share of the skills this job asks for that the profile has">${j.fit}% fit</span>` : ''}<a href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer" data-act="open">${hl(j.title)}</a></h3>
-          <div class="meta">${hl(j.company || '')}${j.location ? ` · ${hl(j.location)}` : ''} · ${esc(PLATFORM[j.platform] || j.platform || j.source)} · found ${esc(day(m.createdAt))}</div>
+        <div class="job-main">
+          ${avatar(j.company)}
+          <div>
+            <h3><a href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer" data-act="open">${hl(j.title)}</a></h3>
+            <div class="meta">${hl(j.company || '')}${j.location ? ` · ${hl(j.location)}` : ''} · <span class="pill platform">${esc(platformName(j.platform || j.source))}</span> · found ${esc(day(m.createdAt))}</div>
+          </div>
         </div>
         <div class="right">
-          <div class="salary-tag ${sal ? '' : 'none'}">${sal || 'Salary not listed'}</div>
-          <div class="meta"><span class="pill status-${esc(m.status)}">${esc(STATUS_LABEL[m.status] || m.status)}</span>${m.appliedAt ? ` · applied ${esc(day(m.appliedAt))}` : ''}</div>
+          ${j.fit != null ? fitRing(j.fit) : ''}
+          <div class="rt">
+            <div class="salary-tag ${sal ? '' : 'none'}">${sal || 'Salary not listed'}</div>
+            <div class="meta"><span class="pill status-${esc(m.status)}">${esc(STATUS_LABEL[m.status] || m.status)}</span>${m.appliedAt ? ` · applied ${esc(day(m.appliedAt))}` : ''}</div>
+          </div>
         </div>
         <div class="tags">
           <span class="pill ${esc(j.workType)}">${esc(j.workType)}</span>
@@ -2024,8 +2152,8 @@
     ].map(([label, value, foot]) => `<div class="kpi"><div class="k-label">${label}</div><div class="k-value">${value}</div><div class="k-foot">${esc(foot)}</div></div>`).join('') : '';
     if (!r?.connected || !r.trackReplies) {
       box.innerHTML = `<h3>📩 Replies</h3><p class="hint" style="margin-bottom:0">${r?.connected
-        ? 'Reply tracking is off. Turn it on in <a href="#account">Settings → Gmail &amp; account</a>'
-        : '<a href="#account">Connect Gmail</a> (Settings → Gmail &amp; account)'} and replies to your applications —
+        ? 'Reply tracking is off. Turn it on in <a href="#account/gmail">Settings → Gmail &amp; account</a>'
+        : '<a href="#account/gmail">Connect Gmail</a> (Settings → Gmail &amp; account)'} and replies to your applications —
         "application received", interview invitations, assessments, offers, rejections — move these cards by themselves.</p>`;
       return;
     }
@@ -2044,7 +2172,7 @@
     const unmatched = r.unmatched || [];
     const recent = r.recent.filter((x) => x.kind !== 'other' || x.verified).slice(0, 8);
     box.innerHTML = `<h3><span>📩 Replies</span><span class="meta">${r.lastSyncAt ? `Gmail checked ${esc(when(r.lastSyncAt))}` : 'Gmail not checked yet'}
-        · <a href="#account">settings</a></span></h3>
+        · <a href="#account/gmail">settings</a></span></h3>
       ${unmatched.length ? `<h4>Not matched to a job (${unmatched.length})</h4><ul class="r-list">${unmatched.slice(0, 10).map((x) => row(x,
         `<select data-reply-job aria-label="Job">${options(x)}</select><button type="button" class="btn" data-reply-link>Link</button><button type="button" class="btn" data-reply-dismiss title="Not about a job of mine">Dismiss</button>`)).join('')}</ul>` : ''}
       <h4>Latest</h4>

@@ -102,6 +102,7 @@ import { parseJob, tailorMatch, saveTailored, tailorView, saveTailorSettings, te
 import { resumePdf, resumeDocx, resumePlainText, letterPdf, letterDocx, letterPlainText } from './resume-doc.js';
 import { platformOf, normalizeUrl } from './normalize.js';
 import { hiddenMatch, blockedSites, cleanBlockedSites, KNOWN_SITES, MAX_BLOCKED } from './blocked-sites.js';
+import { activity } from './activity.js';
 
 /** The sites hidden in a profile's queue: everyone's, plus its owner's own blocked sites. */
 const ownerBlocks = (p) => blockedSites(process.env, getDb().users.get(p.userId)?.blockedSites);
@@ -225,6 +226,12 @@ export async function handleApi(req, res, url, ctx) {
     if (pathname === '/api/shared/seen' && m === 'POST') {
       getDb().users.update(user.id, { shared: { ...(user.shared || {}), seenAt: new Date().toISOString() } });
       return json(res, 200, { ok: true }), true;
+    }
+    // Overview charts: found / applied per week and where the jobs came from (the profiles the member sees)
+    if (pathname === '/api/me/activity' && m === 'GET') {
+      const ids = new Set(profilesFor(user).map((p) => p.id));
+      const weeks = Math.min(Math.max(Number(url.searchParams.get('weeks')) || 8, 4), 26);
+      return json(res, 200, activity(getDb().matches.filter((x) => ids.has(x.profileId)), { weeks })), true;
     }
     if (pathname === '/api/shared/summary' && m === 'GET') {
       return json(res, 200, sharedSummary(user)), true;

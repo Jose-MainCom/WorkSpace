@@ -244,4 +244,8 @@ test('export by job state', async () => {
   const both = JSON.parse((await bob.get(`/api/me/links.json?profile=${p.id}&status=new,interview`)).body);
   assert.equal(both.links.length, 2);
   assert.equal(JSON.parse((await bob.get(`/api/me/links.json?profile=${p.id}`)).body).links.length, 2, 'no states = every job');
+  const act = (await bob.get('/api/me/activity')).json;
+  assert.equal(act.weeks.length, 8);
+  assert.ok(act.totals.found >= 2, 'Overview charts count the imported jobs');
+  assert.ok(act.sources.some((x) => x.count > 0));
 });

@@ -6,6 +6,7 @@
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <title>Job Collector</title>
 <link rel="stylesheet" href="/style.css">
+<script src="/theme.js"></script>
 </head>
 <body>
 <div class="shell">
@@ -29,6 +30,12 @@
     <div class="setup-notes" data-setup></div>
     <div id="sharedAlert" hidden></div>
     <div class="kpis" id="kpis"></div>
+    <div class="section-title"><h2>Activity</h2><span class="meta">The last 8 weeks, every profile</span></div>
+    <div class="activity" id="activity">
+      <div class="chart-card" id="chFound"><h3>Jobs found per week</h3></div>
+      <div class="chart-card" id="chApplied"><h3>Applications sent per week</h3></div>
+      <div class="chart-card" id="chSources"><h3>Where the jobs came from</h3></div>
+    </div>
     <div class="section-title"><h2>Your workflow</h2><span class="meta">Each step feeds the next: set it up once, then work the queue.</span></div>
     <div class="flow" id="flow"></div>
     <div class="section-title"><h2>Pipeline by profile</h2>
@@ -562,8 +569,8 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
 
   <!-- ============================================================ account -->
   <section id="view-shared" class="view" hidden>
-    <div class="settings-grid">
-      <div class="panel feature wide" id="shPanel">
+    <div class="settings-grid" data-tabs="shared">
+      <div class="panel feature wide" id="shPanel" data-tab="Shared jobs">
         <h3>🔗 Shared job links</h3>
         <p class="hint">Jobs that members' paid job-search APIs found (JSearch, SerpApi, Google, Adzuna…) are shared here for
           <span data-shdays>14</span> days, so nobody pays twice for the same job. Only the public listing is shared: title, company,
@@ -592,7 +599,7 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
         </table></div>
         <div class="pager" id="shPager"></div>
       </div>
-      <div class="panel feature wide" id="sharePanel">
+      <div class="panel feature wide" id="sharePanel" data-tab="Share &amp; sync">
         <h3>🌐 Share your job links</h3>
         <p class="hint">Get a link and send it to other members of this service. They open it in their browser, or paste it under
           <b>Sync a link</b>: your jobs go into their queue (never one they already have), and the jobs you find later reach
@@ -613,7 +620,7 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
           <tbody id="slList"></tbody>
         </table></div>
       </div>
-      <div class="panel feature wide" id="syncPanel">
+      <div class="panel feature wide" id="syncPanel" data-tab="Share &amp; sync">
         <h3>🔄 Sync a link</h3>
         <p class="hint">Paste a share link another member sent you. Its jobs go into the profile you pick, as new, and it keeps
           syncing: whenever they find more, your profile's autopilot brings them in (or press <b>Sync now</b>). Jobs you
@@ -633,7 +640,7 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
           <tbody id="syList"></tbody>
         </table></div>
       </div>
-      <div class="panel feature wide" id="xferPanel">
+      <div class="panel feature wide" id="xferPanel" data-tab="Export / import">
         <h3>Export and import job links</h3>
         <p class="hint">Download your found jobs as JSON or CSV (title, company, links, place, pay, status), or import a file
           from Job Collector or any CSV with <b>title</b> and <b>url</b> columns. A job you already have in any of your profiles
@@ -681,15 +688,15 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
   </section>
 
   <section id="view-account" class="view" hidden>
-    <div class="settings-grid">
-      <div class="panel feature wide" id="keysPanel">
+    <div class="settings-grid" data-tabs="account">
+      <div class="panel feature wide" id="keysPanel" data-tab="Job search">
         <h3>Job-search API keys</h3>
         <p class="hint">Your own keys for the job-search services. Your searches and your profiles' autopilot use them first
           (your free credits, not the service's). Keys are stored encrypted, used only for your account, and never shown
           again in full. <b>Serper</b> is the best start for LinkedIn, Indeed and ZipRecruiter links.</p>
         <div class="key-list" id="keyList" role="table" aria-label="Job-search API keys"></div>
       </div>
-      <form class="panel feature wide" id="blockPanel" autocomplete="off">
+      <form class="panel feature wide" id="blockPanel" autocomplete="off" data-tab="Job search">
         <h3>Blocked job sites</h3>
         <p class="hint">Job sites you never want to see. They aren't searched (their source, and Google web searches on them,
           are skipped), their links are dropped from every search, auto run and Gmail alert, and jobs from them already in a
@@ -700,7 +707,7 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
         <div class="actions"><button class="primary" type="submit" id="blockSave">Save blocked sites</button>
           <span class="meta" id="blockInfo" aria-live="polite"></span></div>
       </form>
-      <div class="panel feature" id="gmailPanel">
+      <div class="panel feature wide" id="gmailPanel" data-tab="Gmail">
         <h3>Gmail: job alerts &amp; replies</h3>
         <p class="hint">Bring the job alerts that LinkedIn, Indeed, ZipRecruiter, Glassdoor and Dice email you into a
           profile's apply queue, and <b>track the replies</b> to your applications: "application received", interview
@@ -735,7 +742,7 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
           <div class="meta spaced" id="gmailLast"></div>
         </div>
       </div>
-      <div class="stack-col">
+      <div class="stack-col" data-tab="Sign-in &amp; security">
         <div class="panel" id="googlePanel" hidden>
           <h3>Sign in with Google</h3>
           <div id="googleInfo" class="meta"></div>
@@ -753,7 +760,7 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
           <div class="actions"><button class="btn" type="submit">Save password</button></div>
         </form>
       </div>
-      <div class="panel">
+      <div class="panel" data-tab="Sign-in &amp; security">
         <h3>API token</h3>
         <p class="hint">For your own tools: send <code>Authorization: Bearer &lt;token&gt;</code> to
           <code>/api/search</code>, <code>/api/profiles</code>, <code>/api/profiles/&lt;id&gt;/matches?status=new</code> and
@@ -764,7 +771,7 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
         <div class="actions"><button type="button" class="btn" id="newToken">Create new token</button><button type="button" class="btn danger" id="revokeToken">Revoke token</button></div>
         <pre id="tokenOut" class="token spaced" hidden></pre>
       </div>
-      <div class="panel">
+      <div class="panel" data-tab="Sign-in &amp; security">
         <h3>Sessions</h3>
         <p class="hint">Signs you out on every browser and device, including this one.</p>
         <button type="button" class="btn danger" id="logoutAll">Log out on all devices</button>

@@ -13,6 +13,10 @@
   button { margin-top: 16px; padding: 8px 16px; border-radius: 6px; border: 1px solid #4f46e5; background: #4f46e5; color: #fff; font: inherit; cursor: pointer; }
   button.sec { background: #fff; color: #4f46e5; }
   #msg { margin-top: 12px; } .ok { color: #15803d; } .bad { color: #b91c1c; }
+  .views { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 8px 0 4px; }
+  .view { font-weight: 400; display: flex; gap: 8px; align-items: flex-start; margin: 0; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; cursor: pointer; }
+  .view:has(input:checked) { border-color: #4f46e5; background: #eef2ff; }
+  .view input { margin-top: 4px; } .view .hint { display: block; }
 </style>
 </head>
 <body>
@@ -20,6 +24,16 @@
   <p class="hint">Fills job application forms (Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Recruitee, Workday…) from your
     Job Collector profile and attaches the resume tailored for that job. Opened by yourself, you check the form and click Submit; in a 🤖 run started from Job Collector, it submits for you.
     It never runs on LinkedIn, Indeed, ZipRecruiter, Glassdoor or Dice (their terms forbid automated tools).</p>
+  <h2 style="font-size:16px;margin-top:22px">Show the report</h2>
+  <p class="hint">Where Job Collector shows what it filled, what is left for you and its buttons. Only one of them; saved
+    as soon as you pick it, and open pages follow at once.</p>
+  <div class="views" role="radiogroup" aria-label="Show the report">
+    <label class="view"><input type="radio" name="view" value="sidebar"> <span><b>Sidebar</b> next to the page
+      <span class="hint">Click the light bulb in the toolbar to open it. Nothing is added to the page.</span></span></label>
+    <label class="view"><input type="radio" name="view" value="floating"> <span><b>Floating box</b> on the page
+      <span class="hint">Bottom right of the form; ▁ makes it a small bar. The light bulb shows it again (or fills a page it isn't on yet).</span></span></label>
+  </div>
+  <p id="viewMsg" class="hint" role="status"></p>
   <form id="f">
     <label for="server">Job Collector address</label>
     <input type="text" id="server" placeholder="http://localhost:3000 or https://your-app.vercel.app" spellcheck="false">
@@ -27,7 +41,7 @@
     <input type="password" id="token" placeholder="jc_…" spellcheck="false" autocomplete="off">
     <p class="hint">In Job Collector: Settings → Gmail &amp; account → API token → Create new token. Stored only in this browser.</p>
     <label class="check"><input type="checkbox" id="autoFill"> <span>Fill application forms by themselves when they open
-      <span class="hint">(otherwise click the extension's icon → Fill this page)</span></span></label>
+      <span class="hint">(otherwise click the extension's light bulb in the toolbar)</span></span></label>
     <label class="check"><input type="checkbox" id="markApplied"> <span>Mark the job applied in Job Collector when the site
       confirms the application was sent</span></label>
     <label class="check"><input type="checkbox" id="learn"> <span>Remember the answers I type myself and fill them in next time

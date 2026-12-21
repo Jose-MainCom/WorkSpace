@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Job Collector</title>
+<link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <header class="top">
+    <img src="icons/on-32.png" width="22" height="22" alt="">
+    <b>Job Collector</b>
+    <span class="chip" id="chip" hidden></span>
+  </header>
+
+  <section class="site" id="site">
+    <img id="favicon" width="20" height="20" alt="" hidden>
+    <div class="who"><div id="host" class="host">This tab</div><div id="kind" class="kind"></div></div>
+  </section>
+
+  <main id="report" class="card report" aria-live="polite" hidden></main>
+
+  <main id="idle" class="card" hidden>
+    <p id="idleText" class="m"></p>
+    <button type="button" class="a pri wide" id="fill">Fill this page</button>
+  </main>
+
+  <footer class="foot">
+    <a href="#" id="openApp" hidden>Open Job Collector ↗</a>
+    <a href="#" id="opts">Options</a>
+  </footer>
+  <script src="sidepanel.js"></script>
+</body>
+</html>
