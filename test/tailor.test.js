@@ -1283,3 +1283,65 @@ test('resume tailoring mode: built-in style, my prompt only, my prompt + missing
   const strict = repairResume(structuredClone(ai), base, {});
   assert.deepEqual([strict.experience.length, strict.experience[0].bullets.length], [2, 2], 'the built-in style puts them back');
 });
+
+test('custom AI service (administrator\'s OpenAI-compatible endpoint): the default for everyone, Responses or chat format', async () => {
+  const { customAi } = await import('../src/ai-providers.js');
+  // only a plain https base URL (http only on localhost), plain extra headers, never Authorization
+  assert.match(customAi({}).error, /CUSTOM_AI_BASE_URL is not set/);
+  assert.match(customAi({ CUSTOM_AI_BASE_URL: 'http://ai.example.test/v1' }).error, /https/);
+  assert.equal(customAi({ CUSTOM_AI_BASE_URL: 'http://localhost:8080/v1/' }).base, 'http://localhost:8080/v1');
+  assert.match(customAi({ CUSTOM_AI_BASE_URL: 'https://u:p@ai.example.test/v1' }).error, /plain base URL/);
+  assert.match(customAi({ CUSTOM_AI_BASE_URL: 'https://ai.example.test/v1', CUSTOM_AI_HEADERS: '{"Authorization":"x"}' }).error, /can't be sent/);
+  assert.match(customAi({ CUSTOM_AI_BASE_URL: 'https://ai.example.test/v1', CUSTOM_AI_HEADERS: '[1]' }).error, /JSON object/);
+  assert.match(customAi({ CUSTOM_AI_BASE_URL: 'https://ai.example.test/v1', CUSTOM_AI_WIRE: 'grpc' }).error, /chat or responses/);
+
+  const ENV = {
+    TAILOR_PROVIDER: 'custom', CUSTOM_AI_BASE_URL: 'https://ai.example.test/v1', CUSTOM_AI_API_KEY: 'team-key-0123456789',
+    CUSTOM_AI_MODEL: 'gpt-mock-sol', CUSTOM_AI_WIRE: 'responses', CUSTOM_AI_EFFORT: 'high', CUSTOM_AI_HEADERS: '{"x-team":"jobs"}', CUSTOM_AI_LABEL: 'Team AI',
+  };
+  Object.assign(process.env, ENV);
+  const before = (await bob.get('/api/me/tailor')).json.settings;
+  try {
+    assert.equal((await bob.put('/api/me/tailor', { mode: 'auto', provider: '', model: '', serverKey: true })).status, 200);
+    let r = await bob.get('/api/me/tailor');
+    assert.deepEqual([r.json.provider, r.json.engine, r.json.who, r.json.model, r.json.serverOnly], ['custom', 'ai', 'Team AI', 'gpt-mock-sol', true]);
+    assert.ok(r.json.providers.find((p) => p.id === 'custom' && p.serverOnly && p.server));
+    assert.ok(!('custom' in (await bob.get('/api/me/keys')).json.keys), 'no customer key for it');
+    r = await bob.post('/api/me/tailor/test', {});
+    assert.equal(r.status, 200, r.body);
+    assert.match(r.json.note, /Team AI works: the service's key is accepted and gpt-mock-sol is available/);
+
+    // a job tailored through /responses: the extra header, the key, reasoning effort, a JSON schema
+    const p = (await bob.post('/api/profiles', { ...PROFILE, label: 'Custom AI', resumeText: RESUME })).json.profile;
+    let n = mockCalls.length;
+    r = await bob.post(`/api/profiles/${p.id}/jobs`, { title: 'Senior .NET Developer', company: 'Cobalt Freight', url: 'https://www.indeed.com/viewjob?jk=cust1', description: INDEED, tailor: true });
+    assert.equal(r.status, 201, r.body);
+    assert.deepEqual([r.json.match.tailored.engine, r.json.match.tailored.provider, r.json.match.tailored.who], ['ai', 'custom', 'Team AI']);
+    assert.match(r.json.match.packet.coverLetter, /tailored by the mock/);
+    const calls = mockCalls.slice(n).filter((c) => c.host === 'ai.example.test');
+    assert.ok(calls.length >= 1 && calls.every((c) => c.url === 'https://ai.example.test/v1/responses'), calls.map((c) => c.url).join());
+    const body = JSON.parse(calls[0].body);
+    assert.deepEqual([body.model, body.reasoning.effort, body.text.format.type], ['gpt-mock-sol', 'high', 'json_schema']);
+    assert.deepEqual([calls[0].headers['x-team'], calls[0].headers.authorization], ['jobs', 'Bearer team-key-0123456789']);
+
+    // the chat format
+    process.env.CUSTOM_AI_WIRE = 'chat';
+    n = mockCalls.length;
+    r = await bob.post(`/api/matches/${r.json.match.id}/tailor`, {});
+    assert.equal(r.status, 200, r.body);
+    const chat = mockCalls.slice(n).find((c) => c.host === 'ai.example.test');
+    assert.equal(chat.url, 'https://ai.example.test/v1/chat/completions');
+    assert.equal(JSON.parse(chat.body).reasoning_effort, 'high');
+
+    // a broken setting: Tailor says why and falls back to the built-in rules (mode auto)
+    process.env.CUSTOM_AI_BASE_URL = 'http://ai.example.test/v1';
+    r = await bob.get('/api/me/tailor');
+    assert.equal(r.json.engine, 'rules');
+    assert.match(r.json.why, /Team AI: CUSTOM_AI_BASE_URL must start with https/);
+  } finally {
+    for (const k of Object.keys(ENV)) delete process.env[k];
+    await bob.put('/api/me/tailor', { mode: before.mode, provider: before.provider, model: before.model, serverKey: before.serverKey });
+  }
+  // not set up: not offered
+  assert.ok(!(await bob.get('/api/me/tailor')).json.providers.some((p) => p.id === 'custom'));
+});

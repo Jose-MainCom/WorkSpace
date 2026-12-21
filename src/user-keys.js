@@ -88,7 +88,7 @@ export const USER_KEY_SERVICES = {
     free: 'free plan: $5 of credit every month, no card (about 1,200 jobs; each search uses up to 50)',
   },
   // Tailor (AI): one key per AI service, listed on the Tailor page (ai-providers.js)
-  ...Object.fromEntries(Object.entries(AI_PROVIDERS).map(([id, p]) => [id, {
+  ...Object.fromEntries(Object.entries(AI_PROVIDERS).filter(([, p]) => !p.serverOnly).map(([id, p]) => [id, {
     label: p.label, fields: { key: p.env }, quota: id === 'groq' ? 'headers' : 'none', url: p.url, group: 'tailor',
     adds: 'Tailor: reads job descriptions, fills in the job fields, writes a cover letter and tailors the resume for each job',
     free: p.free,

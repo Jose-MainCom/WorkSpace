@@ -151,7 +151,13 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   `aiJson` -> `claudeJson` (Messages API, structured outputs; fallbacks "default" only for presets that support it)
   or `openaiJson` (chat completions at a FIXED base URL per provider: json_schema strict or json_object + schema in the
   prompt; a 400 retries once with the schema in the prompt only; `looseJson` strips <think>/``` ). Groq is `serial`
-  (resume after the letter: tight TPM). Results carry `engine: 'ai'`, `provider`, `who`, `model`. Auto mode falls back
+  (resume after the letter: tight TPM). Custom AI (2026-12-21 user request: their Codex-style proxy as the default):
+  provider `custom` (`serverOnly`: no customer key, listed only when CUSTOM_AI_BASE_URL is set) = ai-providers.js
+  `customAi()` from env (CUSTOM_AI_BASE_URL https only / http localhost, _API_KEY, _MODEL, _WIRE chat|responses,
+  _EFFORT -> reasoning_effort / reasoning.effort, _HEADERS JSON (no Authorization/Host…), _FORMAT, _LABEL) via
+  `providerInfo(pid)`; `responsesJson` = POST {base}/responses (instructions + input, text.format json_schema, output
+  message output_text). TAILOR_PROVIDER=custom = everyone's default. Mock host ai.example.test (needs x-team: jobs).
+  NOT tested against a live endpoint. Results carry `engine: 'ai'`, `provider`, `who`, `model`. Auto mode falls back
   to `parseJobRules` on any `AiError`. Free tiers researched 2026-12-17 (Gemini, Groq, OpenRouter :free; Grok/OpenAI
   none). Mocked in dev/mock-fetch.js; NONE tested against the live APIs.
   Tailored resume (`settings.resume`, `{resume}` on the tailor call): a second Claude call in parallel (RESUME_SCHEMA;

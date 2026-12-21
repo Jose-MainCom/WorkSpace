@@ -286,6 +286,30 @@ function chatFixture(u, init) {
     usage: { prompt_tokens: 900, completion_tokens: 300 },
   };
 }
+// An administrator's OpenAI-compatible endpoint (ai-providers.js `custom`): /models, /chat/completions and /responses.
+// It wants the extra header {"x-team":"jobs"} (CUSTOM_AI_HEADERS); a key with "bad" in it gets a 401.
+function customAiFixture(u, init) {
+  const h = init.headers || {};
+  if (/bad/.test(h.authorization || h.Authorization || '')) return { __status: 401 };
+  if (h['x-team'] !== 'jobs') return { __status: 403 };
+  if (u.pathname === '/v1/models') return { object: 'list', data: [{ id: 'gpt-mock-sol', object: 'model' }, { id: 'text-embedding-mock', object: 'model' }] };
+  if (u.pathname === '/v1/chat/completions') return chatFixture(u, init);
+  if (u.pathname !== '/v1/responses') return { __status: 404 };
+  const body = JSON.parse(init.body || '{}');
+  const sys = body.instructions || '';
+  const props = body.text?.format?.schema?.properties
+    || { experience: /"experience"/.test(sys) || undefined, coverLetter: /"coverLetter"/.test(sys) || undefined };
+  const user = body.input?.find((x) => x.role === 'user')?.content || '';
+  const text = JSON.stringify(props.answers ? formAnswers(user) : props.notes ? SKILL_NOTES : tailorAnswer(props));
+  return {
+    id: 'resp_mock', object: 'response', status: 'completed', model: body.model,
+    output: [
+      { type: 'reasoning', id: 'rs_mock', summary: [] },
+      { type: 'message', id: 'msg_mock', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text, annotations: [] }] },
+    ],
+    usage: { input_tokens: 900, output_tokens: 300 },
+  };
+}
 const CHAT_HOSTS = ['generativelanguage.googleapis.com', 'api.groq.com', 'openrouter.ai', 'api.openai.com', 'api.x.ai', 'api.mistral.ai', 'api.deepseek.com'];
 
 // Key APIs (src/sources/key-apis.js), shaped like their docs
@@ -325,7 +349,7 @@ const KEY_API_FIXTURES = {
   ] }),
 };
 
-const FIXTURES_ALL = { ...FIXTURES, ...FIXTURES_MORE, ...KEY_API_FIXTURES, 'api.anthropic.com': claudeFixture, ...Object.fromEntries(CHAT_HOSTS.map((h) => [h, chatFixture])) };
+const FIXTURES_ALL = { ...FIXTURES, ...FIXTURES_MORE, ...KEY_API_FIXTURES, 'api.anthropic.com': claudeFixture, ...Object.fromEntries(CHAT_HOSTS.map((h) => [h, chatFixture])), 'ai.example.test': customAiFixture };
 
 /** Every request the mock answered: { host, method, url, body } — lets tests count API calls. */
 export const mockCalls = [];

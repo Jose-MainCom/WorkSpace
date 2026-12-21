@@ -169,6 +169,11 @@ What "Testing" means:
   - A customer's own key goes first. Otherwise the server's key for that service (`ANTHROPIC_API_KEY`,
     `GEMINI_API_KEY`, …; default service `TAILOR_PROVIDER`) is used, and you pay for every customer's tailoring.
   - Without a key, free built-in rules do it and the cover letter comes from the profile's template.
+  - **Custom AI** (administrator only): any OpenAI-compatible service, set in `.env` with `CUSTOM_AI_BASE_URL`,
+    `CUSTOM_AI_API_KEY`, `CUSTOM_AI_MODEL`, `CUSTOM_AI_WIRE` (`chat` or `responses`), optional `CUSTOM_AI_EFFORT`,
+    `CUSTOM_AI_HEADERS` (JSON) and `CUSTOM_AI_LABEL`. `TAILOR_PROVIDER=custom` makes it every customer's default.
+    Customers can't add a key for it or change its URL. Everything Tailor sends (resumes, profiles, job
+    descriptions) goes to that service.
   - **Full job description:** loaded by itself when the Tailor box opens and by ⚡ Auto apply. In order:
     1. the text the listing gave (company boards, JSearch, SerpApi, Remotive…);
     2. the company board's public API, for Greenhouse / Lever / Ashby / Workable / SmartRecruiters / Recruitee links;

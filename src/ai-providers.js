@@ -8,6 +8,19 @@
 //   maxTokens  answer limit (default 8192); OpenAI's reasoning models count their thinking in it too
 //   serial     tailor the resume after the letter, not at the same time (tight tokens-per-minute free limits)
 //   free       what is free, as of December 2026 (check the provider: these change often)
+//   serverOnly the administrator sets it up in .env; customers can't add their own key for it
+//
+// `custom` is any OpenAI-compatible endpoint the ADMINISTRATOR names in .env (a company gateway, a proxy, a local
+// model server). Only the server's environment can set its URL, so customers still can't point the server at other
+// hosts. Read at call time by `customAi()`:
+//   CUSTOM_AI_BASE_URL  https://…/v1 (https only; http only for localhost)
+//   CUSTOM_AI_API_KEY   sent as "Authorization: Bearer …"
+//   CUSTOM_AI_MODEL     the model ID
+//   CUSTOM_AI_WIRE      chat (POST /chat/completions, default) or responses (POST /responses)
+//   CUSTOM_AI_EFFORT    optional reasoning effort: low, medium or high
+//   CUSTOM_AI_HEADERS   optional JSON object of extra headers, e.g. {"x-team":"jobs"}
+//   CUSTOM_AI_FORMAT    schema (JSON schema, default) or object (JSON mode + the schema in the prompt)
+//   CUSTOM_AI_LABEL     the name Settings shows (default "Custom AI")
 
 export const AI_PROVIDERS = {
   anthropic: {
@@ -45,6 +58,11 @@ export const AI_PROVIDERS = {
     base: 'https://api.mistral.ai/v1', url: 'https://console.mistral.ai/api-keys', suggest: /small|medium/i,
     free: 'Check the console for a free "Experiment" plan (prompts may be used for training there); otherwise prepaid.',
   },
+  custom: {
+    label: 'Custom AI (OpenAI-compatible)', short: 'Custom AI', env: 'CUSTOM_AI_API_KEY', modelEnv: 'CUSTOM_AI_MODEL', kind: 'openai',
+    format: 'schema', maxTokens: 16000, serverOnly: true, url: '',
+    free: 'Set up by the administrator: an OpenAI-compatible service named in the server settings.',
+  },
   deepseek: {
     label: 'DeepSeek', short: 'DeepSeek', env: 'DEEPSEEK_API_KEY', modelEnv: 'DEEPSEEK_MODEL', kind: 'openai', format: 'object',
     base: 'https://api.deepseek.com', url: 'https://platform.deepseek.com/api_keys', suggest: /chat/i,
@@ -53,3 +71,43 @@ export const AI_PROVIDERS = {
 };
 
 export const PROVIDER_IDS = Object.keys(AI_PROVIDERS);
+
+const RESERVED_HEADERS = /^(authorization|content-type|content-length|host|cookie|connection|transfer-encoding)$/i;
+/** The administrator's custom endpoint from the environment, or { error } when it isn't usable. */
+export function customAi(env = process.env) {
+  const raw = String(env.CUSTOM_AI_BASE_URL || '').trim().replace(/\/+$/, '');
+  if (!raw) return { error: 'CUSTOM_AI_BASE_URL is not set in the server settings.' };
+  let u;
+  try { u = new URL(raw); } catch { return { error: 'CUSTOM_AI_BASE_URL is not a URL.' }; }
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
+  if (u.protocol !== 'https:' && !(local && u.protocol === 'http:')) return { error: 'CUSTOM_AI_BASE_URL must start with https://.' };
+  if (u.username || u.password || u.search || u.hash) return { error: 'CUSTOM_AI_BASE_URL must be a plain base URL (no login, ? or #).' };
+  const wire = String(env.CUSTOM_AI_WIRE || 'chat').trim().toLowerCase();
+  if (!['chat', 'responses'].includes(wire)) return { error: 'CUSTOM_AI_WIRE must be chat or responses.' };
+  const effort = String(env.CUSTOM_AI_EFFORT || '').trim().toLowerCase();
+  if (effort && !['minimal', 'low', 'medium', 'high', 'xhigh'].includes(effort)) return { error: 'CUSTOM_AI_EFFORT must be low, medium or high.' };
+  const format = String(env.CUSTOM_AI_FORMAT || 'schema').trim().toLowerCase();
+  if (!['schema', 'object'].includes(format)) return { error: 'CUSTOM_AI_FORMAT must be schema or object.' };
+  let headers = {};
+  if (String(env.CUSTOM_AI_HEADERS || '').trim()) {
+    try { headers = JSON.parse(env.CUSTOM_AI_HEADERS); } catch { return { error: 'CUSTOM_AI_HEADERS must be a JSON object.' }; }
+    if (!headers || typeof headers !== 'object' || Array.isArray(headers)) return { error: 'CUSTOM_AI_HEADERS must be a JSON object.' };
+    for (const [k, v] of Object.entries(headers)) {
+      if (!/^[A-Za-z0-9-]{1,64}$/.test(k) || RESERVED_HEADERS.test(k) || typeof v !== 'string' || /[\r\n]/.test(v)) {
+        return { error: `CUSTOM_AI_HEADERS: "${k.slice(0, 40)}" can't be sent (plain names and text values only; not Authorization, Host…).` };
+      }
+    }
+  }
+  const label = String(env.CUSTOM_AI_LABEL || '').trim().slice(0, 40);
+  return { base: raw, wire, effort, format, headers, ...(label && { label, short: label }) };
+}
+
+/** A service's settings, with the administrator's custom endpoint filled in for `custom`. */
+export function providerInfo(pid) {
+  const p = AI_PROVIDERS[pid];
+  if (!p || pid !== 'custom') return p;
+  const c = customAi();
+  const label = String(process.env.CUSTOM_AI_LABEL || '').trim().slice(0, 40);
+  const named = label ? { label, short: label } : {};
+  return c.error ? { ...p, ...named, error: c.error } : { ...p, ...c, ...named };
+}

@@ -2610,7 +2610,7 @@
     for (const [id, group, credits] of [['keyList', 'search', 'Free credits left'], ['tailorKeyList', 'tailor', 'Usage']]) {
       // the Tailor page shows only the AI service picked there
       const list = Object.entries(keys).filter(([s, k]) => (k.group || 'search') === group && (group !== 'tailor' || s === tsProvider()));
-      if ($(id)) $(id).innerHTML = keyRows(list, credits);
+      if ($(id)) $(id).innerHTML = group === 'tailor' && providerOf(tsProvider()).serverOnly ? '' : keyRows(list, credits);
     }
     if (keyEditing) document.querySelector('.key-edit input')?.focus();
   }
@@ -2722,6 +2722,7 @@
   function renderProviders(t, picked) {
     $('tsProviders').innerHTML = t.providers.map((p) => {
       const tags = [
+        p.id === t.serverProvider && '<span class="pill ok" title="The service\'s default AI service">default</span>',
         FREE_PROVIDERS.includes(p.id) && '<span class="pill free">free plan</span>',
         p.own && '<span class="pill ok">your key</span>',
         !p.own && p.server && '<span class="pill">service key</span>',
@@ -2735,6 +2736,13 @@
   function renderTsKey() {
     const p = providerOf(tsProvider());
     $('tsKeyTitle').textContent = `${p.short} API key`;
+    if (p.serverOnly) {
+      $('tsKeyHint').textContent = `${p.label} is set up by the administrator in the server settings: no key of your own needed.`;
+      $('tsServerKeyWho').textContent = p.short;
+      $('tsServerKeyRow').hidden = !p.server;
+      if ($('tailorKeyList')) $('tailorKeyList').innerHTML = '';
+      return;
+    }
     $('tsKeyHint').innerHTML = (p.id === 'anthropic'
       ? 'Your own key from the Claude Console (platform.claude.com → Settings → API keys; the API is prepaid, separate from a claude.ai subscription).'
       : `Your own key from ${esc(p.label)}${p.url ? ` (<a href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener noreferrer">get a key</a>)` : ''}.`)

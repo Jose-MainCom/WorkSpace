@@ -33,7 +33,7 @@ import { renderCoverLetter } from './profiles.js';
 import { UserError } from './options.js';
 import { userKeys, recordUse, keysView, withUserKeys } from './user-keys.js';
 import { getDb } from './store.js';
-import { AI_PROVIDERS, PROVIDER_IDS } from './ai-providers.js';
+import { AI_PROVIDERS, PROVIDER_IDS, providerInfo } from './ai-providers.js';
 import { boardDescription } from './sources/boards.js';
 import { parseBoardUrl } from './sites.js';
 import { companyBoardPosting, googleJobsPosting, googleJobsKey, AUTO_FORM } from './find-description.js';
@@ -185,7 +185,7 @@ function keyFor(user, pid, settings = tailorSettings(user)) {
 export function tailorPlan(user) {
   const settings = tailorSettings(user);
   const provider = settings.provider || serverProvider();
-  const p = AI_PROVIDERS[provider];
+  const p = providerInfo(provider);
   const model = settings.model || serverModelFor(provider);
   const base = {
     settings, provider, providerLabel: p.label, who: p.short, model,
@@ -194,7 +194,8 @@ export function tailorPlan(user) {
   if (settings.mode === 'rules') return { ...base, engine: 'rules', why: 'Tailor mode is "Built-in rules only".' };
   const { key, own } = keyFor(user, provider, settings);
   let why = '';
-  if (!key) {
+  if (p.error) why = `${p.short}: ${p.error}`;
+  else if (!key) {
     why = process.env[p.env]
       ? `You turned off the service's ${p.short} key and have no key of your own.`
       : `No ${p.short} API key yet: add yours in Settings → Tailor.`;
@@ -227,13 +228,14 @@ export function tailorView(user) {
     modelLabel: plan.preset?.label || plan.model,
     why: plan.why,
     serverKey: Boolean(process.env[AI_PROVIDERS[plan.provider].env]),
+    serverOnly: Boolean(AI_PROVIDERS[plan.provider].serverOnly),
     serverModel: serverModelFor(plan.provider),
     serverProvider: serverProvider(),
     models: TAILOR_MODELS.map(({ id, label, note }) => ({ id, label, note })),
-    providers: PROVIDER_IDS.map((id) => {
-      const p = AI_PROVIDERS[id];
-      return { id, label: p.label, short: p.short, free: p.free, url: p.url, freeList: Boolean(p.freeList),
-        server: Boolean(process.env[p.env]), serverModel: serverModelFor(id), own: Boolean(keys[id]?.set) };
+    providers: PROVIDER_IDS.filter((id) => id !== 'custom' || process.env.CUSTOM_AI_BASE_URL || plan.provider === 'custom').map((id) => {
+      const p = providerInfo(id);
+      return { id, label: p.label, short: p.short, free: p.error ? `${p.free} ${p.error}` : p.free, url: p.url, freeList: Boolean(p.freeList),
+        server: Boolean(process.env[p.env]), serverModel: serverModelFor(id), own: Boolean(keys[id]?.set), serverOnly: Boolean(p.serverOnly) };
     }),
     key: keys[plan.provider],
   };
@@ -264,8 +266,9 @@ async function fetchJson(url, headers, who) {
  */
 export async function listModels(user, provider) {
   const pid = provider || tailorPlan(user).provider;
-  const p = AI_PROVIDERS[pid];
+  const p = providerInfo(pid);
   if (!p) throw new UserError('Unknown AI service.');
+  if (p.error) throw new UserError(`${p.short}: ${p.error}`);
   if (pid === 'anthropic') return { provider: pid, models: TAILOR_MODELS.map(({ id, label, note }) => ({ id, label, note, suggested: true })) };
   const { key } = keyFor(user, pid);
   if (!key && pid !== 'openrouter') throw new UserError(`Add a ${p.short} API key first to see its models (or type a model ID).`);
@@ -283,7 +286,7 @@ export async function listModels(user, provider) {
         return { id: m.id, label: m.name || m.id, free, suggested: free, context: m.context_length || null };
       });
   } else {
-    const d = await fetchJson(`${p.base}/models`, { Authorization: `Bearer ${key}` }, p.short);
+    const d = await fetchJson(`${p.base}/models`, { ...(p.headers || {}), Authorization: `Bearer ${key}` }, p.short);
     models = (d?.data || d?.models || [])
       .map((m) => String(m.id || m.name || '').replace(/^models\//, ''))
       .filter((id) => id && !NOT_CHAT.test(id))
@@ -303,7 +306,13 @@ export async function testTailor(user) {
   const whose = plan.own ? 'your' : 'the service\'s';
   if (plan.provider !== 'anthropic') {
     if (!plan.model) throw new UserError(plan.why);
-    const { models } = await listModels(user, plan.provider);
+    let models;
+    try {
+      ({ models } = await listModels(user, plan.provider));
+    } catch (e) {
+      if (plan.provider !== 'custom') throw e;
+      throw new UserError(`${plan.who} didn't list its models (${e.message}) The settings are saved: ✨ Tailor one job to check the key and model.`);
+    }
     if (plan.provider === 'openrouter') {
       await fetchJson('https://openrouter.ai/api/v1/key', { Authorization: `Bearer ${plan.key}` }, plan.who);
     }
@@ -518,7 +527,9 @@ export function looseJson(text) {
  * that refuses that response_format (HTTP 400) is asked once more with the schema in the prompt only.
  */
 async function openaiJson(plan, userId, { system, prompt, schema, timeoutMs = 50_000 }) {
-  const p = AI_PROVIDERS[plan.provider];
+  const p = providerInfo(plan.provider);
+  if (p.error) throw new AiError(`${p.short}: ${p.error}`);
+  if (p.wire === 'responses') return responsesJson(plan, userId, p, { system, prompt, schema, timeoutMs });
   const who = p.short;
   const deadline = Date.now() + timeoutMs;
   const shape = `\n\nAnswer with one JSON object only (no markdown, no other text). It must match this JSON schema:\n${JSON.stringify(schema)}`;
@@ -527,6 +538,7 @@ async function openaiJson(plan, userId, { system, prompt, schema, timeoutMs = 50
       model: plan.model,
       messages: [{ role: 'system', content: system + (format === 'schema' ? '' : shape) }, { role: 'user', content: prompt }],
       [p.tokens || 'max_tokens']: p.maxTokens || 8192,
+      ...(p.effort && { reasoning_effort: p.effort }),
       ...(format === 'schema' && { response_format: { type: 'json_schema', json_schema: { name: 'answer', strict: true, schema } } }),
       ...(format === 'object' && { response_format: { type: 'json_object' } }),
     };
@@ -537,6 +549,7 @@ async function openaiJson(plan, userId, { system, prompt, schema, timeoutMs = 50
         signal: AbortSignal.timeout(Math.max(5000, deadline - Date.now())),
         headers: {
           'content-type': 'application/json',
+          ...(p.headers || {}),
           authorization: `Bearer ${plan.key}`,
           ...(plan.provider === 'openrouter' && { 'X-Title': 'Job Collector' }),
         },
@@ -570,6 +583,61 @@ async function openaiJson(plan, userId, { system, prompt, schema, timeoutMs = 50
   if (choice.finish_reason === 'content_filter' || choice.message?.refusal) throw new AiError(`${who} declined to read this description.`);
   const content = choice.message?.content;
   const text = Array.isArray(content) ? content.map((c) => c?.text || '').join('') : content;
+  const out = looseJson(text);
+  if (!out || typeof out !== 'object') throw new AiError(`${who}'s answer was not valid JSON: try another model.`);
+  return { out, model: data.model || plan.model };
+}
+
+/** Same as openaiJson's chat call, in the OpenAI Responses format (POST /responses): the custom endpoint's `wire`. */
+async function responsesJson(plan, userId, p, { system, prompt, schema, timeoutMs }) {
+  const who = p.short;
+  const deadline = Date.now() + timeoutMs;
+  const shape = `\n\nAnswer with one JSON object only (no markdown, no other text). It must match this JSON schema:\n${JSON.stringify(schema)}`;
+  const call = async (format) => {
+    const body = {
+      model: plan.model,
+      instructions: system + (format === 'schema' ? '' : shape),
+      input: [{ role: 'user', content: prompt }],
+      max_output_tokens: p.maxTokens || 16000,
+      ...(p.effort && { reasoning: { effort: p.effort } }),
+      ...(format === 'schema' && { text: { format: { type: 'json_schema', name: 'answer', strict: true, schema } } }),
+      ...(format === 'object' && { text: { format: { type: 'json_object' } } }),
+    };
+    let res;
+    try {
+      res = await fetch(`${p.base}/responses`, {
+        method: 'POST',
+        signal: AbortSignal.timeout(Math.max(5000, deadline - Date.now())),
+        headers: { ...(p.headers || {}), 'content-type': 'application/json', authorization: `Bearer ${plan.key}` },
+        body: JSON.stringify(body),
+      });
+    } catch (e) {
+      throw new AiError(e.name === 'TimeoutError' || e.name === 'AbortError' ? `${who} took too long to answer.` : `${who} could not be reached (${e.cause?.code || e.message}).`);
+    }
+    let data = null;
+    try { data = await res.json(); } catch { /* not JSON */ }
+    return { res, data };
+  };
+  let { res, data } = await call(p.format);
+  if (res.status === 400 && p.format) ({ res, data } = await call('text'));
+  const msg = errorText(data) || `HTTP ${res.status}`;
+  if (!res.ok) {
+    if (res.status === 401 || res.status === 403) throw new AiError(`${who} refused the API key (${msg}).`);
+    if (res.status === 404) throw new AiError(`${who} doesn't know the model "${plan.model}" or has no /responses (${msg}).`);
+    if (res.status === 429) throw new AiError(`${who} limit reached (${msg}): try again later.`);
+    if (res.status === 402 || /credit|balance|billing|insufficient/i.test(msg)) throw new AiError(`The ${who} account has no credit left (${msg}).`);
+    throw new AiError(`${who} error: ${msg}`);
+  }
+  if (data?.status === 'incomplete') {
+    const why = data.incomplete_details?.reason;
+    throw new AiError(why === 'content_filter' ? `${who} declined to read this description.` : `${who}'s answer was cut off (${why || 'incomplete'}).`);
+  }
+  const parts = (Array.isArray(data?.output) ? data.output : []).filter((o) => o?.type === 'message').flatMap((o) => (Array.isArray(o.content) ? o.content : []));
+  if (parts.some((c) => c?.type === 'refusal')) throw new AiError(`${who} declined to read this description.`);
+  const text = typeof data?.output_text === 'string' && data.output_text
+    ? data.output_text
+    : parts.filter((c) => c?.type === 'output_text').map((c) => c.text || '').join('');
+  if (!text) throw new AiError(`${who} sent no answer${data?.error ? ` (${msg})` : ''}.`);
   const out = looseJson(text);
   if (!out || typeof out !== 'object') throw new AiError(`${who}'s answer was not valid JSON: try another model.`);
   return { out, model: data.model || plan.model };
