@@ -1176,3 +1176,49 @@ test('a resume made by older built-in rules is made again in the current layout'
   assert.ok(ai.doc.skills.flat().length && ai.text.includes('SQL Server'), 'skills and the added one back');
   assert.equal(refreshedRulesResume({ resume: ai, job: {} }, profile), null, 'checked AI resumes: kept');
 });
+
+test('profile basic answers and self-identification are validated and reach the extension', async () => {
+  const { validateProfile, cleanEeo } = await import('../src/profiles.js');
+  const { autofillData } = await import('../src/apply-lookup.js');
+  assert.deepEqual(cleanEeo({ gender: 'Female', race: 'martian', veteran: 'not', disability: '', extra: 'x' }), { gender: 'female', veteran: 'not' });
+  const p = validateProfile({
+    label: 'EEO', fullName: 'Dana Rivers', email: 'dana@example.com', skills: 'react',
+    answers: { preferredName: 'Dee', pronouns: 'she/her', address: '1 Main St', postalCode: '80202', over18: 'Yes' },
+    eeo: { gender: 'female', hispanic: 'no', disability: 'decline' },
+  });
+  assert.equal(p.answers.over18, 'Yes');
+  assert.deepEqual(p.eeo, { gender: 'female', hispanic: 'no', disability: 'decline' });
+  assert.equal(validateProfile({ label: 'x', fullName: 'x', email: 'x@example.com', skills: 'react', answers: { over18: 'maybe' } }).answers.over18, '');
+  const d = autofillData({ ...p, location: 'Denver, CO' }, { job: { title: 'Dev', company: 'Acme' } });
+  assert.equal(d.fields.preferredName, 'Dee');
+  assert.equal(d.fields.postalCode, '80202');
+  assert.equal(d.fields.over18, 'yes');
+  assert.deepEqual(d.fields.eeo, { gender: 'female', hispanic: 'no', disability: 'decline' });
+});
+
+test('company forms through Google for Jobs (paid, asked for): the company\'s own form among the apply links', async () => {
+  const r0 = await bob.post('/api/profiles', { ...PROFILE, label: 'Forms via Google', skills: 'react, node' });
+  const pid = r0.json.profile.id;
+  // bob's own JSearch key is saved by the test above
+  const add = async (title, url, company) => (await bob.post(`/api/profiles/${pid}/jobs`, { title, url, company, workType: 'remote', description: 'Platform work. '.repeat(40) })).json.match;
+  const job = await add('Platform Engineer', 'https://www.ziprecruiter.com/c/Orbit-Freight/Job/PE?jid=7', 'Orbit Freight');
+  const calls = () => mockCalls.filter((c) => c.host === 'jsearch.p.rapidapi.com').length;
+  const n0 = calls();
+  let r = (await bob.post(`/api/matches/${job.id}/form`, {})).json;
+  assert.equal(r.found, false, 'not on a company board we know');
+  assert.equal(calls(), n0, 'the free lookup never spends credits');
+  r = (await bob.post(`/api/matches/${job.id}/form`, { paid: true })).json;
+  assert.equal(r.found, true);
+  assert.equal(r.via, 'JSearch');
+  assert.equal(r.match.job.companyUrl, 'https://boards.greenhouse.io/orbitfreight/jobs/6600123');
+  assert.equal(calls(), n0 + 1, 'one request');
+  // a job Google for Jobs doesn't list under the same company and title: remembered, not asked again
+  const gone = await add('Quantum Gardener II', 'https://www.ziprecruiter.com/c/Orbit-Freight/Job/QG2?jid=8', 'Orbit Freight');
+  r = (await bob.post(`/api/matches/${gone.id}/form`, { paid: true })).json;
+  assert.equal(r.found, false);
+  assert.ok(r.match.formLookup.paidAt);
+  const n1 = calls();
+  r = (await bob.post(`/api/matches/${gone.id}/form`, { paid: true })).json;
+  assert.equal(r.cached, true);
+  assert.equal(calls(), n1, 'no second paid lookup in a week');
+});

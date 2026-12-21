@@ -41,6 +41,26 @@ export function cleanSkillNotes(list) {
  * The tailored resume's file name: the name of the resume the person uploaded to the profile ("Jane Doe Resume" ->
  * "Jane Doe Resume.pdf"), else "Jane-Doe-Resume-Acme". `kind` = pdf | docx | txt.
  */
+export const EEO_CHOICES = {
+  gender: ['male', 'female', 'nonbinary', 'decline'],
+  transgender: ['no', 'yes', 'decline'],
+  orientation: ['heterosexual', 'gay', 'lesbian', 'bisexual', 'queer', 'asexual', 'decline'],
+  hispanic: ['no', 'yes', 'decline'],
+  race: ['american-indian', 'asian', 'black', 'pacific', 'white', 'two-or-more', 'mena', 'decline'],
+  veteran: ['not', 'protected', 'veteran', 'decline'],
+  disability: ['no', 'yes', 'decline'],
+};
+/** Only known answers are kept; anything else is '' (not answered). */
+export function cleanEeo(v = {}) {
+  const out = {};
+  for (const [k, list] of Object.entries(EEO_CHOICES)) {
+    const x = String(v?.[k] || '').toLowerCase().trim();
+    if (list.includes(x)) out[k] = x;
+  }
+  return out;
+}
+const oneOf = (v, list) => (list.includes(String(v ?? '').trim()) ? String(v ?? '').trim() : '');
+
 export function resumeFileName(profile, match, kind = 'pdf') {
   const base = fileBase(profile?.resumeFileName) || [slug(profile?.fullName), 'Resume', slug(match?.job?.company)].filter(Boolean).join('-');
   return `${base}.${kind}`;
@@ -138,7 +158,16 @@ export function validateProfile(input = {}, old = {}) {
       heardFrom: str(v.answers?.heardFrom, 100), // "How did you hear about us?" ('' = the site the job was found on)
       acknowledgePolicies: str(v.answers?.acknowledgePolicies, 10), // "Yes" = tick required privacy-notice boxes
       extra: str(v.answers?.extra, 3000),
+      // basics application forms ask
+      preferredName: str(v.answers?.preferredName, 80),
+      pronouns: str(v.answers?.pronouns, 40),
+      address: str(v.answers?.address, 200), // street address (city / state / country come from the location)
+      postalCode: str(v.answers?.postalCode, 20),
+      over18: oneOf(v.answers?.over18, ['', 'Yes', 'No']),
     },
+    // voluntary self-identification (US EEO), the person's own answers: filled in only on those questions, never
+    // sent to an AI, never learned from forms ('' = left for the person on every form)
+    eeo: cleanEeo(v.eeo),
     coverLetter: str(v.coverLetter, 5000) || DEFAULT_COVER_LETTER,
     // auto.depth: how deep scheduled runs search (wide/deep also search Google and use search-API credits;
     // "Search now" is always deep). auto.wide is kept for API clients: wide = depth isn't standard.

@@ -582,9 +582,12 @@ export async function handleApi(req, res, url, ctx) {
     // 🤖 a form the extension can submit: the same job on the company's own Greenhouse / Lever / Ashby / Workable board
     if (seg[1] === 'matches' && seg[2] && seg[3] === 'form' && m === 'POST') {
       const item = matches.get(seg[2]);
-      if (!item || !canAccess(user, profiles.get(item.profileId))) return json(res, 404, { error: 'No such match.' }), true;
+      const p = item && profiles.get(item.profileId);
+      if (!item || !canAccess(user, p)) return json(res, 404, { error: 'No such match.' }), true;
       if (ctx.rateLimited(`form:${user.id}`, 120)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
-      const r = await findCompanyForm(item);
+      const body = await readJson(req).catch(() => ({}));
+      // paid: also Google for Jobs (one JSearch / SerpApi request), when the free board lookup found nothing
+      const r = await findCompanyForm(item, { paid: body?.paid === true, user, profile: p });
       return json(res, 200, { ...r, match: matches.get(item.id) }), true;
     }
 

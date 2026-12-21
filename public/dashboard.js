@@ -320,6 +320,9 @@
     set('aAuth', p.answers?.workAuthorization); set('aSponsor', p.answers?.needsSponsorship); set('aRelocate', p.answers?.willingToRelocate);
     set('aNotice', p.answers?.noticePeriod); set('aSalary', p.answers?.salaryExpectation); set('aExtra', p.answers?.extra);
     set('aHeard', p.answers?.heardFrom); set('aPolicies', p.answers?.acknowledgePolicies);
+    set('aPreferred', p.answers?.preferredName); set('aPronouns', p.answers?.pronouns); set('aOver18', p.answers?.over18);
+    set('aAddress', p.answers?.address); set('aPostal', p.answers?.postalCode);
+    for (const [id, k] of EEO_FIELDS) set(id, p.eeo?.[k]);
     set('pCover', p.coverLetter || '');
     $('autoOn').checked = Boolean(p.auto?.enabled);
     $('autoDepth').value = autoDepth(p.auto);
@@ -327,6 +330,10 @@
     set('autoTailor', p.auto?.tailor || 'off'); set('autoTailorMax', p.auto?.tailorMax || 5);
     document.querySelectorAll('#pWork .toggle').forEach((b) => b.classList.toggle('on', (p.workTypes || []).includes(b.dataset.v)));
   }
+
+  // profile editor id -> profile.eeo key (Voluntary self-identification)
+  const EEO_FIELDS = [['eGender', 'gender'], ['eHispanic', 'hispanic'], ['eRace', 'race'], ['eVeteran', 'veteran'],
+    ['eDisability', 'disability'], ['eTransgender', 'transgender'], ['eOrientation', 'orientation']];
 
   function readEditor() {
     const v = (id) => $(id).value.trim();
@@ -342,7 +349,10 @@
         workAuthorization: v('aAuth'), needsSponsorship: v('aSponsor'), willingToRelocate: v('aRelocate'),
         noticePeriod: v('aNotice'), salaryExpectation: v('aSalary'), extra: v('aExtra'),
         heardFrom: v('aHeard'), acknowledgePolicies: v('aPolicies'),
+        preferredName: v('aPreferred'), pronouns: v('aPronouns'), over18: v('aOver18'),
+        address: v('aAddress'), postalCode: v('aPostal'),
       },
+      eeo: Object.fromEntries(EEO_FIELDS.map(([id, k]) => [k, v(id)]).filter(([, x]) => x)),
       coverLetter: $('pCover').value,
       auto: { enabled: $('autoOn').checked, everyHours: Number(v('autoEvery')), maxPerRun: Number(v('autoMax')), depth: $('autoDepth').value, tailor: v('autoTailor'), tailorMax: Number(v('autoTailorMax')) },
       // only when edited here: the extension may have learned new answers since the editor opened
@@ -1317,7 +1327,8 @@
     $('aaSplit').innerHTML = j.prepared.length
       ? `<p class="aa-lead">Your ${plural(j.prepared.length, 'prepared job')}:</p>
         <div class="aa-split-bar">${seg(j.eligible.length, 'auto', 'Sent for you')}${seg(j.yours.length, 'you', 'You apply')}${seg(j.blocked.length, 'stop', 'Need you first')}</div>
-        <div class="aa-legend"><span><i class="auto"></i>🤖 ${j.eligible.length} can be sent for you</span><span><i class="you"></i>✋ ${j.yours.length} you apply to yourself${formTodo(j).length ? ` <button type="button" class="aa-link" data-findforms title="Looks for the same jobs on the companies' own Greenhouse, Lever, Ashby and Workable boards (free)">🔎 find their company forms</button>` : ''}</span>
+        <div class="aa-legend"><span><i class="auto"></i>🤖 ${j.eligible.length} can be sent for you</span><span><i class="you"></i>✋ ${j.yours.length} you apply to yourself${formTodo(j).length ? ` <button type="button" class="aa-link" data-findforms title="Looks for the same jobs on the companies' own Greenhouse, Lever, Ashby and Workable boards (free)">🔎 find their company forms</button>`
+          : paidTodo(j).length ? ` <button type="button" class="aa-link" data-findforms="paid" title="Asks Google for Jobs for each job's apply links and keeps the company's own Greenhouse, Lever, Ashby or Workable form (same company and title only). One JSearch or SerpApi request a job: your key, else the server's">🔎 ask Google for Jobs too (${paidTodo(j).length} credits)</button>` : ''}</span>
           <span><i class="stop"></i>⛔ ${j.blocked.length} need you first${j.blocked.length ? ' <button type="button" class="aa-link" data-go="2">see why</button>' : ''}</span></div>`
       : '<p class="aa-lead">No prepared jobs yet. <button type="button" class="btn" data-go="1">← 1 · Prepare</button></p>';
     $('aaAutoN').textContent = String(j.eligible.length);
@@ -1329,26 +1340,40 @@
     if (!ext.run?.active) checkExt();
   }
   // ✋ jobs with no form the extension can fill, not looked up yet (or a week ago): the same job on the company's board
-  const formTodo = (j) => j.yours.filter((m) => !autoUrl(m) && !(m.formLookup && Date.now() - Date.parse(m.formLookup.at) < 7 * 86400_000));
+  const formTodo = (j) => j.yours.filter((m) => !autoUrl(m) && !(m.formLookup?.v >= 2 && Date.now() - Date.parse(m.formLookup.at) < 7 * 86400_000));
+  const recentDays = (at, days = 7) => Boolean(at) && Date.now() - Date.parse(at) < days * 86400_000;
+  // …and those Google for Jobs wasn't asked about yet (for the form or the description): one credit each
+  const paidTodo = (j) => j.yours.filter((m) => !autoUrl(m) && !recentDays(m.formLookup?.paidAt) && !/Google for Jobs/.test(m.descFrom || '')
+    && !(m.descLookup && !m.descLookup.found && recentDays(m.descLookup.at)));
   let formsBusy = false;
   $('aaSplit').addEventListener('click', async (e) => {
-    if (!e.target.closest('[data-findforms]') || formsBusy) return;
-    const list = formTodo(autoJobs());
+    const btn = e.target.closest('[data-findforms]');
+    if (!btn || formsBusy) return;
+    const paid = btn.dataset.findforms === 'paid';
+    const list = paid ? paidTodo(autoJobs()) : formTodo(autoJobs());
+    if (!list.length) return;
+    if (paid && !confirm(`Ask Google for Jobs about ${plural(list.length, 'job')}?\n\nUses up to ${list.length} JSearch or SerpApi requests (your key from Settings → Gmail & account, else the server's). Only the company's own Greenhouse, Lever, Ashby or Workable form is kept, for the same company and title.`)) return;
     formsBusy = true;
     let found = 0;
+    let asked = 0;
     try {
       for (const [i, m] of list.entries()) {
-        flash(`🔎 Looking for company forms: ${i + 1} of ${list.length} (${found} found)…`, false, 0);
+        flash(`🔎 Looking for company forms${paid ? ' on Google for Jobs' : ''}: ${i + 1} of ${list.length} (${found} found)…`, false, 0);
         try {
-          const r = await api(`/api/matches/${encodeURIComponent(m.id)}/form`, { method: 'POST', body: {} });
+          const r = await api(`/api/matches/${encodeURIComponent(m.id)}/form`, { method: 'POST', body: paid ? { paid: true } : {} });
+          if (r.noKey) throw new Error('No JSearch or SerpApi key: add one in Settings → Gmail & account → Job-search API keys (both have free plans), then try again.');
+          if (r.error && !r.paid) throw new Error(`${r.error}. Stopped after ${plural(asked, 'job')}.`);
           matchesById[m.id] = r.match;
+          if (r.paid) asked++;
           if (r.found) found++;
         } catch (err) {
           if (err.status === 404 && /unknown endpoint/i.test(err.message)) throw new Error('The server is running older code than this page: restart it (stop it, then run "npm start" again) and reload the page.');
           if (err.status === 429) { await sleep(20_000); continue; }
+          if (!err.status) throw err;
         }
       }
-      flash(`🔎 ${plural(found, 'company form')} found: ${found ? 'those jobs can now be sent for you.' : 'these companies use other application systems.'} ${list.length - found} stay "you apply".`, false, 12000);
+      const left = list.length - found;
+      flash(`🔎 ${plural(found, 'company form')} found${paid ? ` (${plural(asked, 'Google for Jobs request')})` : ''}: ${found ? 'those jobs can now be sent for you.' : 'these companies use other application systems.'} ${left} stay "you apply"${!paid && left ? ': "ask Google for Jobs too" can look further (1 credit a job).' : '.'}`, false, 12000);
     } catch (err) { flash(err.message, true, 0); } finally { formsBusy = false; }
     renderApply();
   });

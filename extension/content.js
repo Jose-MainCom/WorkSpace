@@ -87,6 +87,10 @@
     coverLetter: 'cover letter', whyThisJob: '"why this job"', salary: 'salary', notice: 'start date', yearsExperience: 'years of experience',
     currentCompany: 'current company', currentTitle: 'current title', country: 'country', heardFrom: '"how did you hear"',
     formerEmployee: '"worked here before"', usPerson: 'U.S. person', exportAffected: 'export rule', policy: 'privacy notice',
+    state: 'state', city: 'city', school: 'school', degree: 'degree', discipline: 'field of study', gradYear: 'graduation year',
+    preferredName: 'preferred name', pronouns: 'pronouns', address: 'street address', postalCode: 'ZIP code', over18: '18 or older',
+    gender: 'gender', hispanic: 'Hispanic/Latino', race: 'race', veteran: 'veteran status', disability: 'disability',
+    transgender: 'transgender', orientation: 'sexual orientation',
   };
 
   function showReport(extra = '') {
@@ -104,7 +108,7 @@
         ${r.files.length ? `<li class="ok">✓ Attached ${esc([...new Set(r.files)].join(', '))}</li>` : `<li class="warn">${j.hasResume ? 'Attach the resume yourself (this form didn\'t take it): download it below' : 'No tailored resume for this job: attach yours'}</li>`}
         ${fileLinks(j)}
         ${r.todo.length ? `<li class="bad">⚠ ${r.todo.length} required field${r.todo.length === 1 ? '' : 's'} left for you (orange outline)</li>` : ''}
-        ${r.skipped ? `<li class="m">Personal questions (gender, veteran status…) are left for you to answer or decline.</li>` : ''}
+        ${r.skipped ? `<li class="m">Personal questions you left empty (gender, veteran status…) are left for you. Set them once in your profile → Standard answers → Voluntary self-identification.</li>` : ''}
         ${warn}
       </ul>
       ${state.cfg.learn ? `<div class="m">${state.remembered ? `<span class="ok">💾 ${state.remembered} answer${state.remembered === 1 ? '' : 's'} remembered.</span> ` : ''}Answer the rest yourself: each answer is remembered as soon as you leave the field, and filled in by itself here and on every later form.</div>` : ''}

@@ -9,7 +9,7 @@
 // without stopping the others.
 
 import { getJson, sleep } from './http.js';
-import { detectWorkType, parseSalary, relativeDate, toNum, countriesIn, countryCode } from '../normalize.js';
+import { detectWorkType, parseSalary, relativeDate, toNum, countriesIn, countryCode, decodeEntities } from '../normalize.js';
 import { boards } from './boards.js';
 import { blockedPublishers } from '../blocked-sites.js';
 import { websearch } from './websearch.js';
@@ -189,8 +189,8 @@ export const jobicy = {
     return {
       source: 'jobicy',
       id: `jobicy:${j.id}`,
-      title: j.jobTitle,
-      company: j.companyName,
+      title: decodeEntities(j.jobTitle || ''),
+      company: decodeEntities(j.companyName || ''), // "Mom&#8217;s Meals"
       url: j.url,
       location: j.jobGeo || 'Remote',
       workType: 'remote',

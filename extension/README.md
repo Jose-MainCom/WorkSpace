@@ -49,7 +49,11 @@ form and click Submit, or click **🤖 Start applying** in Job Collector and let
   links both files ("Tailored files: ⤓ Resume · ⤓ Cover letter") for attaching by hand. Upload boxes ("Choose a file or drop it here", "Drag and drop or browse") get the file too: through their
   hidden file input, or dropped on the box when it has none. The label above the box says whether it wants the resume
   or the cover letter; photo / transcript / work-sample boxes are left alone.
-- Leaves gender, race, veteran status, disability and consent questions for you to answer or decline.
+- **Self-identification questions** (gender, Hispanic/Latino, race, veteran status, disability, transgender, sexual
+  orientation, pronouns): answered only with what you chose in the profile (Standard answers → Voluntary
+  self-identification, including "Decline to self-identify"); a question you left on "Leave for me" stays for you.
+  These answers are never sent to an AI and never learned from forms. Consent questions are always left for you.
+- Preferred name, street address, ZIP / postal code and "Are you 18 or older?" come from Standard answers too.
 - **✨ Answers the questions it doesn't know** (Options: "Answer questions it doesn't know…", on by default). After
   filling, it sends the questions still empty to Job Collector, which answers them, in this order:
   1. your saved answers, also when the form words the question differently ("Would you be open to relocating?" gets

@@ -196,8 +196,9 @@ What "Testing" means:
     C copy letter, A applied, S skip, → next, ← back, Esc exit.
   - **Autofill extension** (`extension/`, Chrome): on company application forms (Greenhouse, Lever, Ashby,
     Workable, SmartRecruiters, Workday and more) it fills your details, the cover letter and the usual questions,
-    and attaches the tailored resume PDF. Personal questions (gender, veteran status…) and custom questions are
-    left for you, with required ones outlined in orange. You click Submit (or let 🤖 Start applying do it). The job
+    and attaches the tailored resume PDF. Self-identification questions (gender, race, veteran status, disability…)
+    are answered only from your own choices in the profile (Standard answers → Voluntary self-identification); empty
+    ones and custom questions are left for you, with required ones outlined in orange. You click Submit (or let 🤖 Start applying do it). The job
     is marked applied when the site confirms. Pages that aren't a job in your queue are filled too, from the profile
     you used last (its resume and answers), and questions that appear later (the next step, "If yes, explain…") are
     filled as they show. What you type into questions it doesn't know is remembered on the profile as soon as you

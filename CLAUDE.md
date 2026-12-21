@@ -182,6 +182,19 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   (`companyBoardPosting(job, {description:false})`, public APIs, guessCompany) -> `job.companyUrl` = `formUrl`
   (find-description.js `boardFormUrl`: Greenhouse on a company domain -> job-boards.greenhouse.io/<token>/jobs/<id>);
   miss -> `formLookup` {at, found} kept 7 days. Trial on the local queue: 9 of 79 found (the rest use other ATSs).
+  v2 (2026-12-20, "make the 57 apply automatically"; 0 of 59 had been found): the finder read the search cache, which
+  keeps only TECH_TITLE jobs -> boards.js `boardAllJobs` (whole board, 30 small-cache entries, 30 min); slugCandidates
+  decodes entities, drops apostrophes, adds the name without a GENERIC_TAIL word (Veeva Systems -> veeva); jobicy
+  titles/companies decoded; `sameText` guard (distinctive-word overlap < 0.35 with the job's known description = another
+  company's same-titled job; null when either text is short); `formLookup.v` (FORM_LOOKUP_V 2: older misses retried).
+  collect.js `companyFormOf`: a Greenhouse/Lever/Ashby/Workable link among the apply links -> `companyUrl`, and a
+  deduped copy's form goes to the kept copy. Dry run on the local queue: 11 of 59 found; the rest have no such board
+  (DataAnnotation/Turing own platforms, staffing agencies, LinkedIn/ZipRecruiter-only, Workday).
+  Paid step (user "ys" 2026-12-20): `POST /api/matches/:id/form {paid: true}` -> findCompanyForm `{paid, user, profile}`
+  after the free miss asks Google for Jobs (`googleJobsPosting` -> `form` = `formLink` of the apply links that AUTO_FORM
+  matches; same company + title only; one JSearch/SerpApi request, customer's key else the server's); `formLookup.paidAt`
+  (7 days); skipped when Google was already asked for the description (`descFrom` / `descLookup`); a long description
+  found is saved too. Dashboard `paidTodo` -> "🔎 ask Google for Jobs too (N credits)" after the free lookup, confirm().
   The server never submits; the extension may (🤖 below). Manual path:
   "▶ Apply one by one" (dashboard.js `am`, overlay #applyMode): guided screen per job: open (new -> saved), resume
   downloads, editable letter (saved on move), packet answers with Copy, paste-a-description -> prepare
@@ -249,7 +262,18 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   appeared after opening (`noteLists`/`openedLists`: it grabbed Greenhouse's phone-country list and broke yes/no);
   isRequired sees CSS-marked required labels (class *required*); content.js `NO_AI`: a page asking applicants not
   to use AI -> no ✨ answers there. Verified LIVE (headless, filled with made-up data, never submitted) on that
-  Ashby form and the Pure Storage Greenhouse form. `profile.skillNotes` [{skill, years, text}] ("Experience by skill", editor + `POST
+  Ashby form and the Pure Storage Greenhouse form.
+  Basic fields + self-identification (1.3.3, 2026-12-20 user request "Gender, Disability, Race and extra"): profile
+  `answers` preferredName / pronouns / address / postalCode / over18, `profile.eeo` (profiles.js `EEO_CHOICES`,
+  `cleanEeo`: gender, transgender, orientation, hispanic, race, veteran, disability; 'decline' allowed; '' = leave
+  for the person) -> autofillData fields (+ `eeo`). Editor: Standard answers + "Voluntary self-identification" box
+  (dashboard `EEO_FIELDS`). fill.js: keyFor still says 'skip' for them; `keyOf(el, f)` / radios use `eeoKeyFor`
+  (only when the profile holds that answer) -> `eeoWants` (EEO_NAMES synonyms, DECLINE list; race lists put
+  "Hispanic or Latino" first when hispanic = yes) -> bestOption (NEG guard: "Hispanic" never "Not Hispanic",
+  "protected veteran" never "I am not a protected veteran"); selects, radios, checkbox groups, combos. openQuestions
+  uses keyFor, so they never reach the AI; never learned. form-preflight counts them as 'fill' when an option fits.
+  Rules over18 (first), preferredName, postalCode, address2, address (not city/state/zip) before firstName. Checked
+  in headless Chrome on a fake EEO form. `profile.skillNotes` [{skill, years, text}] ("Experience by skill", editor + `POST
   /api/profiles/:id/skill-notes`: AI or `skillNotesRules` from parseExperience bullets). Files: `contextText` (labels
   above hidden inputs), `dropZones` (upload boxes without an input -> `dropFile` DragEvent), `checkUploads` drops on the
   box when the input didn't take it, `attached()` = input holds it or the page shows its name; `asksResume` for the

@@ -142,3 +142,43 @@ test('country, state and city lists (2026-12-20: "dropdowns not selecting countr
   assert.equal(pick([opt('Alabama', 'al'), opt('Colorado', 'co')], 'state'), 'Colorado');
   assert.equal(pick([opt('Canada')], 'country'), undefined, 'nothing that fits: left for the person');
 });
+
+test('basic fields and voluntary self-identification (2026-12-20: "Gender, Disability, Race and extra")', () => {
+  const { bestOption, eeoKeyFor, eeoWants } = globalThis.JCFill;
+  for (const [label, key] of Object.entries({
+    'Preferred name': 'preferredName', 'Preferred First Name': 'preferredName', 'Zip code *': 'postalCode', 'Postal Code': 'postalCode',
+    'Street address': 'address', 'Address line 1': 'address', 'Address line 2': 'address2', 'Email address': 'email',
+    'Are you at least 18 years of age?': 'over18', 'Are you 18 years or older?': 'over18', 'address[city]': 'city',
+  })) assert.equal(keyFor(label), key, label);
+
+  // EEO questions stay 'skip' for keyFor; the profile's own answer turns them into a fill, an empty one leaves them alone
+  const f = { pronouns: 'she/her', eeo: { gender: 'female', hispanic: 'no', race: 'asian', veteran: 'not', disability: 'decline' } };
+  assert.equal(eeoKeyFor('Gender', f), 'gender');
+  assert.equal(eeoKeyFor('Are you Hispanic/Latino?', f), 'hispanic');
+  assert.equal(eeoKeyFor('Race / Ethnicity', f), 'race');
+  assert.equal(eeoKeyFor('Veteran Status', f), 'veteran');
+  assert.equal(eeoKeyFor('Disability Status', f), 'disability');
+  assert.equal(eeoKeyFor('Pronouns', f), 'pronouns');
+  assert.equal(eeoKeyFor('Sexual orientation', f), null, 'not answered in the profile');
+  assert.equal(eeoKeyFor('Gender', {}), null);
+
+  const opt = (textContent, value = textContent) => ({ textContent, value });
+  const pick = (opts, key, p = f) => bestOption(opts.map((o) => opt(o)), eeoWants(key, p), false)?.textContent;
+  const decline = 'Decline To Self Identify';
+  assert.equal(pick(['Male', 'Female', decline], 'gender'), 'Female');
+  assert.equal(pick(['Female', 'Male', decline], 'gender', { eeo: { gender: 'male' } }), 'Male', 'never "Female" for male');
+  assert.equal(pick(['Yes', 'No', decline], 'hispanic'), 'No');
+  assert.equal(pick(['Hispanic or Latino', 'Not Hispanic or Latino', decline], 'hispanic', { eeo: { hispanic: 'yes' } }), 'Hispanic or Latino');
+  assert.equal(pick(['Hispanic or Latino', 'Not Hispanic or Latino', decline], 'hispanic'), 'Not Hispanic or Latino');
+  const races = ['American Indian or Alaskan Native', 'Asian', 'Black or African American', 'Hispanic or Latino', 'White',
+    'Native Hawaiian or Other Pacific Islander', 'Two or More Races', decline];
+  assert.equal(pick(races, 'race'), 'Asian');
+  assert.equal(pick(races, 'race', { eeo: { race: 'white', hispanic: 'yes' } }), 'Hispanic or Latino');
+  const vets = ['I am not a protected veteran', 'I identify as one or more of the classifications of a protected veteran', "I don't wish to answer"];
+  assert.equal(pick(vets, 'veteran'), 'I am not a protected veteran');
+  assert.equal(pick(vets, 'veteran', { eeo: { veteran: 'protected' } }), vets[1], 'never the "not" one');
+  const dis = ['Yes, I have a disability, or have had one in the past', 'No, I do not have a disability and have not had one in the past', 'I do not want to answer'];
+  assert.equal(pick(dis, 'disability'), 'I do not want to answer');
+  assert.equal(pick(dis, 'disability', { eeo: { disability: 'no' } }), dis[1]);
+  assert.equal(pick(dis, 'disability', { eeo: { disability: 'yes' } }), dis[0]);
+});

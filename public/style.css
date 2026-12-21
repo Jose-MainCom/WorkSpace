@@ -809,3 +809,5 @@ button.aa-tile:hover { border-color: var(--line-2); }
 .ts-skills label { font-weight: 600; font-size: 13px; }
 .ts-skills select { max-width: 260px; }
 .ts-skills .meta { margin: 0; }
+.eeo-box { margin-top: 20px; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.eeo-box h4 { margin: 0 0 4px; font-size: 14px; }

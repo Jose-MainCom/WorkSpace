@@ -7,7 +7,7 @@
 
 import { getJson, sleep } from './http.js';
 import {
-  detectWorkType, plainText, payRange, countriesIn, countryCode, toNum, normalizeUrl,
+  detectWorkType, plainText, payRange, countriesIn, countryCode, toNum, normalizeUrl, decodeEntities,
 } from '../normalize.js';
 import { getStore, parseSiteRef, parseBoardUrl, boardsInText, siteId, ATS_NAMES } from '../sites.js';
 
@@ -197,7 +197,7 @@ export const ATS = {
 };
 
 /** Fetch one board now. Returns { company, total, jobs } (tech jobs only). Throws on failure. */
-export async function checkBoard(site) {
+export async function checkBoard(site, { all = false } = {}) {
   const adapter = ATS[site.ats];
   const { items, company } = await adapter.fetch(site.token);
   const s = { ...site, company: site.company || company || '' };
@@ -205,10 +205,23 @@ export async function checkBoard(site) {
   for (const raw of items) {
     try {
       const j = adapter.map(raw, s);
-      if (j.title && j.url && TECH_TITLE.test(j.title)) jobs.push(j);
+      if (j.title && j.url && (all || TECH_TITLE.test(j.title))) jobs.push(j);
     } catch { /* skip malformed item */ }
   }
   return { company: s.company, total: items.length, jobs };
+}
+
+// Every job on a board, not only the tech ones searches use: for finding one posting on its company's own board
+// (a "Manager, HRBP" job found elsewhere). A few boards kept for 30 minutes.
+const allCache = new Map(); // site id -> { jobs, at }
+export async function boardAllJobs(site) {
+  const e = allCache.get(site.id);
+  if (e && Date.now() - e.at < 30 * 60_000) return e.jobs;
+  const { jobs } = await limit(() => checkBoard(site, { all: true }));
+  allCache.delete(site.id);
+  allCache.set(site.id, { jobs, at: Date.now() });
+  while (allCache.size > 30) allCache.delete(allCache.keys().next().value);
+  return jobs;
 }
 
 // ---------------------------------------------------------------- shared limiter + per-board cache
@@ -372,14 +385,19 @@ export function discoverFromJobs(jobs) {
 }
 
 /** Likely board names for a company: "Lumen Retail, Inc." -> ["lumenretail", "lumen-retail"]. */
+// trailing words companies often leave out of their board names ("Veeva Systems" -> veeva, "Neuroscale AI" -> neuroscale)
+const GENERIC_TAIL = /\s+(systems|solutions|software|group|global|holdings|enterprises|company|international|ai|io|app|apps|inc)$/;
 export function slugCandidates(company) {
-  const base = String(company || '').toLowerCase()
+  const base = decodeEntities(String(company || '')).toLowerCase()
     .normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/['\u2019\u2018`]/g, '') // Mom's Meals -> moms meals
     .replace(/&/g, ' and ')
     .replace(/\b(inc|llc|ltd|limited|corp|corporation|co|gmbh|plc|technologies|technology|labs|hq|the)\b\.?/g, ' ')
     .replace(/[^a-z0-9]+/g, ' ').trim();
   if (!base || base.length < 2) return [];
-  return uniq([base.replace(/ /g, ''), base.replace(/ /g, '-')]).filter((s) => s.length >= 2 && s.length <= 40);
+  const short = base.replace(GENERIC_TAIL, '');
+  const forms = [base, ...(short !== base && short.replace(/ /g, '').length >= 4 ? [short] : [])];
+  return uniq(forms.flatMap((b) => [b.replace(/ /g, ''), b.replace(/ /g, '-')])).filter((s) => s.length >= 2 && s.length <= 40);
 }
 
 const GUESS_ATS = ['greenhouse', 'lever', 'ashby', 'workable'];

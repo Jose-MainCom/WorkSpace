@@ -971,31 +971,59 @@ const NO_READ = { linkedin: 'LinkedIn', indeed: 'Indeed', ziprecruiter: 'ZipRecr
 const LOOKUP_AGAIN_MS = 7 * 86400_000; // a paid lookup that found nothing isn't repeated for a week
 
 const FORM_RETRY_DAYS = 7;
+// v2 (2026-12-20): whole boards (not only tech titles), better name guesses: misses from before are looked up again
+export const FORM_LOOKUP_V = 2;
 /** A job's form the autofill extension can submit ('' = none known). */
 export const autoFormOf = (job) => [job?.companyUrl, job?.url].find((u) => u && AUTO_FORM.test(u)) || '';
 
 /**
  * The same job on the company's own Greenhouse / Lever / Ashby / Workable board, so 🤖 can apply there instead of on a
- * job board (Himalayas, LinkedIn…): { url, found, cached }. Only the boards' public APIs are used (free); the job
- * board's own page is never read. Found -> `job.companyUrl`; a miss is remembered (`formLookup`) for a week.
+ * job board (Himalayas, LinkedIn…): { url, found, cached, paid, via, noKey, error }. First the boards' public APIs
+ * (free); with `paid`, then Google for Jobs (one JSearch / SerpApi request of the customer's or the server's key), whose
+ * apply links often include the company's own form: only such a link counts, for the same company and title. The job
+ * board's own page is never read. Found -> `job.companyUrl`; misses are remembered (`formLookup` {at, found, v, paidAt})
+ * for a week; a job Google for Jobs was already asked about for its description isn't asked again.
  */
-export async function findCompanyForm(match) {
+export async function findCompanyForm(match, { paid = false, user = null, profile = null } = {}) {
   const have = autoFormOf(match.job);
   if (have) return { url: have, found: true, cached: true };
-  const last = match.formLookup;
-  if (last && !last.found && Date.now() - Date.parse(last.at) < FORM_RETRY_DAYS * 86400_000) return { url: '', found: false, cached: true };
-  const c = await companyBoardPosting(match.job, { description: false }).catch(() => null);
-  const url = c ? c.formUrl || c.url : '';
+  const last = match.formLookup || {};
+  const recent = (at) => Boolean(at) && Date.now() - Date.parse(at) < FORM_RETRY_DAYS * 86400_000;
+  const freeDone = !last.found && last.v >= FORM_LOOKUP_V && recent(last.at);
+  const paidDone = recent(last.paidAt) || /Google for Jobs/.test(match.descFrom || '')
+    || (match.descLookup && !match.descLookup.found && recent(match.descLookup.at));
+  const opts = paid && !paidDone ? withUserKeys({ country: profile?.country || 'us' }, user || {}) : null;
+  const via = opts ? googleJobsKey(opts) : '';
+  if (freeDone && !via) return { url: '', found: false, cached: true, ...(opts && { noKey: true }) };
+
+  let url = '';
+  let error = '';
+  let g = null;
+  if (!freeDone) {
+    const c = await companyBoardPosting(match.job, { description: false, text: match.description || '' }).catch(() => null);
+    url = c ? c.formUrl || c.url : '';
+  }
+  if (via && !AUTO_FORM.test(url)) {
+    try {
+      g = await googleJobsPosting(match.job, opts);
+      if (g?.form) url = g.form;
+    } catch (e) { error = `The Google for Jobs lookup (${via}) failed: ${e.message || e}`; }
+  }
   const found = Boolean(url && AUTO_FORM.test(url));
+  const now = new Date().toISOString();
   const { matches } = getDb();
   const cur = matches.get(match.id);
   if (cur) {
+    // what Google for Jobs had on the job: its description too, when the match had none worth the name
+    const d = cleanDescription(g?.description || '');
+    const desc = d.length >= 400 && d.length > String(cur.description || '').length ? { description: d.slice(0, MAX_DESCRIPTION), descFrom: `Google for Jobs (${g.via})`, descWhy: null } : {};
     matches.update(match.id, {
-      formLookup: { at: new Date().toISOString(), found },
+      formLookup: { at: freeDone ? last.at : now, found, v: FORM_LOOKUP_V, ...((via && !error) ? { paidAt: now, paidVia: via } : last.paidAt && { paidAt: last.paidAt, paidVia: last.paidVia }) },
       ...(url && { job: { ...cur.job, companyUrl: url } }),
+      ...desc,
     });
   }
-  return { url: found ? url : '', found, cached: false };
+  return { url: found ? url : '', found, cached: false, paid: Boolean(via && !error), via, ...(opts && !via && { noKey: true }), ...(error && { error }) };
 }
 
 /**

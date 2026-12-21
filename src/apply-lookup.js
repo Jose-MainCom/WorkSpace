@@ -209,6 +209,13 @@ export function autofillData(profile, match, guess = false) {
       countryCode: cc && cc !== 'any' && cc.length === 2 ? cc.toUpperCase() : '',
       ...placeParts(profile.location),
       acknowledgePolicies: yesNo(a.acknowledgePolicies),
+      preferredName: String(a.preferredName || '').trim(),
+      pronouns: String(a.pronouns || '').trim(),
+      address: String(a.address || '').trim(),
+      postalCode: String(a.postalCode || '').trim(),
+      over18: yesNo(a.over18),
+      // voluntary self-identification: only the questions the person answered in the profile (else left for them)
+      eeo: { ...(profile.eeo || {}) },
       school: String(edu.school || '').slice(0, 120),
       degree: degreeLevel(edu.degree), // "Bachelor's Degree", as forms list it
       degreeName: String(edu.degree || '').slice(0, 120), // as the resume writes it

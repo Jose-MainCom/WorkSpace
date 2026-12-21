@@ -11,7 +11,7 @@
 
 import { getJson } from './sources/http.js';
 import { getStore, parseBoardUrl } from './sites.js';
-import { slugCandidates, guessCompany, boardJobs, boardDescription } from './sources/boards.js';
+import { slugCandidates, guessCompany, boardAllJobs, boardDescription } from './sources/boards.js';
 import { apiKey, usage } from './sources/keys.js';
 
 const FILLER = new Set(['remote', 'hybrid', 'onsite', 'on', 'site', 'office', 'us', 'usa', 'u', 's', 'united', 'states', 'america',
@@ -75,7 +75,22 @@ export function boardFormUrl(job, site) {
  * The same job on the company's own job board: { description, url, formUrl, board, where } or null.
  * `description: false`: only where it is (no description fetched).
  */
-export async function companyBoardPosting(job, { description: wantText = true } = {}) {
+/**
+ * Do two descriptions of "the same" job read alike? Share of the shorter text's distinctive words (≥ 5 letters) found
+ * in the longer one. A board with the company's name can belong to another company with a same-titled job.
+ */
+export function sameText(a, b) {
+  const bag = (s) => new Set(String(s || '').toLowerCase().match(/[a-z]{5,}/g) || []);
+  const A = bag(a);
+  const B = bag(b);
+  const [small, big] = A.size <= B.size ? [A, B] : [B, A];
+  if (small.size < 25) return null; // too little text to tell
+  let shared = 0;
+  for (const w of small) if (big.has(w)) shared++;
+  return shared / small.size;
+}
+
+export async function companyBoardPosting(job, { description: wantText = true, text = '' } = {}) {
   if (!job?.company || !job?.title) return null;
   const slugs = new Set(slugCandidates(job.company));
   const find = () => getStore().list().filter((s) => s.enabled
@@ -85,9 +100,11 @@ export async function companyBoardPosting(job, { description: wantText = true } 
     await guessCompany(job.company);
     sites = find();
   }
+  const known = text || job.description || '';
   for (const site of sites.slice(0, 4)) {
-    const jobs = await boardJobs(site);
-    const same = jobs.filter((j) => sameTitle(j.title, job.title, `${job.location || ''} ${j.location || ''} ${job.company} ${site.company || ''}`));
+    const jobs = await boardAllJobs(site).catch(() => []);
+    const same = jobs.filter((j) => sameTitle(j.title, job.title, `${job.location || ''} ${j.location || ''} ${job.company} ${site.company || ''}`)
+      && (sameText(known, j.description) ?? 1) >= 0.35); // else: same title, another company's job
     const hit = closest(same, job, (j) => j.location);
     if (!hit) continue;
     const description = hit.description || (wantText ? await boardDescription(hit).catch(() => '') : '');
@@ -98,6 +115,8 @@ export async function companyBoardPosting(job, { description: wantText = true } 
 
 const JSEARCH_HOST = () => process.env.JSEARCH_HOST || 'jsearch.p.rapidapi.com';
 // a link to apply on the company's own site: an ATS board we know, else what JSearch marks "direct"
+// the company's own application form the extension can submit, among a job's apply links ('' = none)
+const formLink = (urls) => urls.find((u) => u && AUTO_FORM.test(u)) || '';
 const directLink = (links) => links.find((l) => parseBoardUrl(l.url))?.url || links.find((l) => l.direct)?.url || '';
 
 /** Is there a key for a Google for Jobs lookup (the customer's own or the server's)? */
@@ -118,6 +137,7 @@ export async function googleJobsPosting(job, opts = {}) {
     const take = (j) => ({
       description: j.job_description || '', via: 'JSearch',
       url: directLink((j.apply_options || []).map((o) => ({ url: o.apply_link, direct: o.is_direct }))),
+      form: formLink([j.job_apply_link, ...(j.apply_options || []).map((o) => o.apply_link)]),
     });
     // a job found through JSearch: read it by its id
     const id = job.source === 'jsearch' && String(job.id || '').replace(/^jsearch:/, '');
@@ -138,7 +158,7 @@ export async function googleJobsPosting(job, opts = {}) {
     const same = (d?.jobs_results || []).filter((j) => sameCompany(j.company_name, job.company) && sameTitle(j.title, job.title, `${ignore} ${j.location || ''}`));
     const hit = closest(same, job, (j) => j.location);
     return hit
-      ? { description: hit.description || '', via: 'SerpApi', url: directLink((hit.apply_options || []).map((o) => ({ url: o.link }))) }
+      ? { description: hit.description || '', via: 'SerpApi', url: directLink((hit.apply_options || []).map((o) => ({ url: o.link }))), form: formLink((hit.apply_options || []).map((o) => o.link)) }
       : { description: '', via: 'SerpApi' };
   }
   return null;

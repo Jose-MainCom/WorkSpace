@@ -18,11 +18,11 @@ import { answerQuestions } from './form-answers.js';
 import { autoFormOf } from './tailor.js';
 import '../extension/fill.js'; // the extension's field rules (sets globalThis.JCFill; no DOM needed for these)
 
-const { keyFor, POLICY, NOT_POLICY } = globalThis.JCFill;
+const { keyFor, POLICY, NOT_POLICY, eeoKeyFor, eeoWants, bestOption } = globalThis.JCFill;
 
 export const FORM_DAYS = 7; // a form's questions are read again after a week
 const STANDARD = /^(first_name|last_name|preferred_name|email|phone|resume|resume_text|cover_letter|cover_letter_text)$/;
-const YES_NO = new Set(['sponsorship', 'workAuthorization', 'relocate', 'formerEmployee', 'usPerson', 'exportAffected']);
+const YES_NO = new Set(['sponsorship', 'workAuthorization', 'relocate', 'formerEmployee', 'usPerson', 'exportAffected', 'over18']);
 const HEARD_FALLBACK = ['job board', 'online job', 'internet', 'website', 'other'];
 const MAX_GAPS = 20;
 
@@ -70,7 +70,12 @@ export function coverage(q, data, learnedQs, company) {
   if (q.standard) return 'fill';
   const all = `${q.label} | ${q.options.join(' | ')}`.toLowerCase();
   const key = keyFor(q.label.toLowerCase());
-  if (key === 'skip') return 'personal';
+  // self-identification: filled only with the person's own answer from the profile
+  if (key === 'skip') {
+    const e = eeoKeyFor(q.label, data.fields);
+    if (!e) return 'personal';
+    return !q.options.length || bestOption(q.options.map((o) => ({ textContent: o, value: o })), eeoWants(e, data.fields), false) ? 'fill' : 'personal';
+  }
   if (learnedQs.has(normQuestion(q.label, company))) return 'saved';
   if (q.kind === 'file') return /resume|r[ée]sum[ée]|\bcv\b|cover/.test(all) ? 'fill' : 'file';
   if (q.kind === 'checkbox' && q.options.length <= 1 && POLICY.test(all) && !NOT_POLICY.test(all)) return data.fields.acknowledgePolicies === 'yes' ? 'fill' : 'consent';

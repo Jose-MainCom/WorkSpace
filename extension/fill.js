@@ -17,6 +17,7 @@
 
   // first match wins; `not` excludes look-alikes ("company name" is not the candidate's name)
   const RULES = [
+    { key: 'over18', re: /\b(at least|over|older than|above) (the age of )?18\b|\b18 (years (of age )?)?(or|and) (older|over|above)\b|\bare you 18\b|of legal (working )?age/ },
     { key: 'skip', re: /gender|\brace\b|ethnic|hispanic|latino|veteran|disabilit|pronoun|sexual orientation|transgender|date of birth|\bage\b|social security|\bssn\b|criminal|convicted/ },
     // "Have you previously worked for Acme?" (No unless the resume names the company), "U.S. person" / deemed export rule
     { key: 'formerEmployee', re: /\b(previously|ever|formerly|before|in the past)\b[^|?]{0,30}\b(worked|been employed|employed)\s+(for|at|by)\b|\b(former|previous|past|ex-?)\s*employee\b|\bworked (for|at)\b[^|?]{0,60}\b(before|previously|in the past)\b/ },
@@ -29,6 +30,10 @@
     { key: 'school', re: /^school\b|school name|^(university|college|institution)( name)?\s*\*?\s*($|\|)|name of (your )?(school|university|college)|(school|university|college) attended|which (school|university|college)/ },
     { key: 'degree', re: /^degree\b|degree (type|level|obtained|earned|received)|highest (level of )?(education|degree)|level of education|education level/ },
     { key: 'discipline', re: /^discipline\b|field of study|^major\b|area of study|what did you study|^concentration\b/ },
+    { key: 'preferredName', re: /preferred (first )?name|nick ?name|name you (go|prefer to go) by|what should we call you/, not: /last|family|sur/ },
+    { key: 'postalCode', re: /\bzip\b|zip ?code|postal ?code|post ?code|\bpostcode\b/ },
+    { key: 'address2', re: /address (line )?2|apartment|\bapt\b|suite|\bunit\b/ },
+    { key: 'address', re: /street address|address line 1|address 1\b|mailing address|home address|^address\b|\|\s*address\s*\*?\s*($|\|)|\[address\]/, not: /e-?mail|web|ip address|url|city|town|state|province|region|country|zip|postal/ },
     { key: 'firstName', re: /first[\s_-]*name|given[\s_-]*name|\bfname\b|preferred first/ },
     { key: 'lastName', re: /last[\s_-]*name|family[\s_-]*name|surname|\blname\b/ },
     { key: 'email', re: /e-?mail/ },
@@ -56,7 +61,66 @@
     { key: 'country', re: /^country\b|country of residence|(which|what) country (do|are) you (currently )?(live|reside|based|located|in)|country (do you|you) (live|reside)|(current|home|residence) country|country\s*\/\s*region|country or region|\|\s*country\s*\*?\s*($|\|)|\[country\]/, not: /united states|authori|citizen of/ },
     { key: 'location', re: /location|current city|where are you (based|located)|city|address|where do you live/, not: /relocat|office location|willing/ },
   ];
-  const YES_NO = new Set(['sponsorship', 'workAuthorization', 'relocate', 'formerEmployee', 'usPerson', 'exportAffected']);
+  const YES_NO = new Set(['sponsorship', 'workAuthorization', 'relocate', 'formerEmployee', 'usPerson', 'exportAffected', 'over18']);
+
+  // ------------------------------------------------------------ voluntary self-identification (US EEO)
+  // Left alone ('skip') unless the profile holds the person's own answer (Profiles → Standard answers →
+  // Self-identification). Never learned from forms, never asked to an AI.
+  const EEO_RULES = [
+    { key: 'pronouns', re: /pronoun/ },
+    { key: 'transgender', re: /transgender|\btrans\b|gender identity[^|?]{0,60}(differ|same as|match)|assigned at birth/ },
+    { key: 'orientation', re: /sexual orientation|orientation/ },
+    { key: 'hispanic', re: /hispanic|latin[oax]/, not: /\brace\b/ },
+    { key: 'veteran', re: /veteran|military (service|status)|armed forces|served in the (us |u\.s\. )?military/ },
+    { key: 'disability', re: /disabilit/ },
+    { key: 'race', re: /\brace\b|ethnic/ },
+    { key: 'gender', re: /gender|\bsex\b/, not: /offender|harass/ },
+  ];
+  const DECLINE = ['Decline to self-identify', 'Decline to self identify', 'I decline to self-identify', 'I don\'t wish to answer', 'I do not wish to answer',
+    'I do not want to answer', 'I don\'t want to answer', 'Prefer not to say', 'Prefer not to answer', 'I prefer not to answer', 'I prefer not to say',
+    'Choose not to disclose', 'I choose not to disclose', 'Decline to answer', 'Decline to state', 'Not specified', 'Decline'];
+  const EEO_NAMES = {
+    gender: { male: ['Male', 'Man', 'M'], female: ['Female', 'Woman', 'F'], nonbinary: ['Non-binary', 'Nonbinary', 'Non binary', 'Non-Binary/Third Gender', 'Genderqueer', 'Gender non-conforming'] },
+    transgender: { yes: ['Yes', 'Yes, I identify as transgender', 'Transgender'], no: ['No', 'No, I do not identify as transgender', 'Cisgender'] },
+    orientation: {
+      heterosexual: ['Heterosexual', 'Straight', 'Heterosexual or straight', 'Straight/Heterosexual'], gay: ['Gay', 'Gay or lesbian'], lesbian: ['Lesbian', 'Gay or lesbian'],
+      bisexual: ['Bisexual', 'Bisexual and/or pansexual'], queer: ['Queer'], asexual: ['Asexual'],
+    },
+    hispanic: { yes: ['Yes', 'Hispanic or Latino', 'Hispanic/Latino', 'Hispanic or Latinx', 'Hispanic'], no: ['No', 'Not Hispanic or Latino', 'Not Hispanic/Latino', 'Not Hispanic'] },
+    race: {
+      'american-indian': ['American Indian or Alaska Native', 'American Indian or Alaskan Native', 'Native American or Alaska Native', 'Native American', 'American Indian'],
+      asian: ['Asian'], black: ['Black or African American', 'Black', 'African American'],
+      pacific: ['Native Hawaiian or Other Pacific Islander', 'Native Hawaiian or Pacific Islander', 'Pacific Islander'],
+      white: ['White', 'Caucasian'], 'two-or-more': ['Two or More Races', 'Two or more races', 'Multiracial', 'Multi-racial'],
+      mena: ['Middle Eastern or North African', 'Middle Eastern'],
+    },
+    veteran: {
+      not: ['I am not a protected veteran', 'I am not a veteran', 'Not a protected veteran', 'Not a veteran', 'No'],
+      protected: ['I identify as one or more of the classifications of protected veteran', 'I identify as a protected veteran', 'I am a protected veteran', 'Protected veteran', 'Yes'],
+      veteran: ['I am a veteran but not a protected veteran', 'I am a veteran, but not a protected veteran', 'I am a veteran', 'Yes'],
+    },
+    disability: {
+      yes: ['Yes, I have a disability (or previously had a disability)', 'Yes, I have a disability, or have had one in the past', 'Yes, I have a disability', 'Yes'],
+      no: ['No, I do not have a disability and have not had one in the past', 'No, I do not have a disability', 'No, I don\'t have a disability', 'No'],
+    },
+  };
+  /** The self-identification question `text` asks, when the profile holds an answer to it; else null (left alone). */
+  function eeoKeyFor(text, f) {
+    const t = String(text || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    const r = t && EEO_RULES.find((x) => x.re.test(t) && !(x.not && x.not.test(t)));
+    if (!r) return null;
+    return (r.key === 'pronouns' ? f?.pronouns : f?.eeo?.[r.key]) ? r.key : null;
+  }
+  /** What to look for in a self-identification list: the person's answer under the names forms use. */
+  function eeoWants(key, f) {
+    if (key === 'pronouns') return [f.pronouns];
+    const v = f.eeo?.[key];
+    if (!v) return [];
+    if (v === 'decline') return DECLINE;
+    // "Race / Ethnicity" lists that include Hispanic or Latino: that one first when the person said so
+    const hisp = key === 'race' && f.eeo?.hispanic === 'yes' ? ['Hispanic or Latino', 'Hispanic/Latino', 'Hispanic or Latinx'] : [];
+    return [...hisp, ...(EEO_NAMES[key]?.[v] || [v])];
+  }
   // "How did you hear about us?" when its list has no entry for the site the job came from
   const HEARD_FALLBACK = ['job board', 'online job', 'internet', 'website', 'other'];
   // required "I have read the privacy notice" boxes, ticked only when the profile says so (Standard answers);
@@ -183,7 +247,10 @@
     return bits.join(' ').slice(0, 600);
   }
   /** The field an input asks for: by its own label first ("Country" inside a "Phone" group is a country), then all. */
-  const keyOf = (el) => keyFor(questionText(el)) || keyFor(describe(el));
+  const keyOf = (el, f = null) => {
+    const k = keyFor(questionText(el)) || keyFor(describe(el));
+    return k === 'skip' && f ? eeoKeyFor(questionText(el), f) || eeoKeyFor(describe(el), f) || 'skip' : k;
+  };
   // stand-ins custom widgets keep for the browser's "required" check (react-select's hidden input): never filled
   const standIn = (el) => el.getAttribute('aria-hidden') === 'true' || el.closest('[aria-hidden="true"]');
   const optionText = (el) => clean(el.closest('label')?.textContent || el.ownerDocument.querySelector(`label[for="${CSS.escape(el.id || '')}"]`)?.textContent || el.value);
@@ -316,12 +383,15 @@
     }
     const t = (o) => fold(optText(o));
     const shortest = (list) => list.sort((a, b) => t(a).length - t(b).length)[0];
+    // "Hispanic" is not "Not Hispanic", "protected veteran" is not "I am not a protected veteran"
+    const NEG = /\b(not|no|non|don't|do not|never|without)\b|n't\b/;
+    const same = (lw, o) => NEG.test(lw) || !NEG.test(t(o));
     const passes = [
       (lw) => opts.find((o) => t(o) === lw),
       (lw) => (lw.length <= 3 ? opts.find((o) => optValue(o) === lw) : opts.find((o) => fold(optValue(o)) === lw)),
-      (lw) => shortest(opts.filter((o) => new RegExp(`^${reEsc(lw)}(\\b|$)`).test(t(o)))),
-      (lw) => (lw.length >= 4 ? shortest(opts.filter((o) => new RegExp(`\\b${reEsc(lw)}\\b`).test(t(o)))) : null),
-      (lw) => opts.filter((o) => t(o).length >= 6 && !/^other\b/.test(t(o)) && lw.includes(t(o))).sort((a, b) => t(b).length - t(a).length)[0],
+      (lw) => shortest(opts.filter((o) => new RegExp(`^${reEsc(lw)}s?(\\b|$)`).test(t(o)) && same(lw, o))),
+      (lw) => (lw.length >= 4 ? shortest(opts.filter((o) => new RegExp(`\\b${reEsc(lw)}s?\\b`).test(t(o)) && same(lw, o))) : null),
+      (lw) => opts.filter((o) => t(o).length >= 6 && !/^other\b/.test(t(o)) && lw.includes(t(o)) && same(lw, o)).sort((a, b) => t(b).length - t(a).length)[0],
     ];
     for (const pass of passes) for (const lw of ws) { const hit = pass(lw); if (hit) return hit; }
     return null;
@@ -408,6 +478,10 @@
     IN: ['India'], IE: ['Ireland'], NL: ['Netherlands', 'The Netherlands', 'Holland'], FR: ['France'], ES: ['Spain'], MX: ['Mexico'],
   };
   const textValue = (key, f) => {
+    if (EEO_NAMES[key] || key === 'pronouns') return eeoWants(key, f)[0] || '';
+    if (key === 'preferredName') return f.preferredName || f.firstName || '';
+    if (key === 'address') return f.address || f.location || '';
+    if (key === 'address2') return '';
     if (key === 'state') return f.state || '';
     if (key === 'city') return f.city || '';
     if (YES_NO.has(key)) return f[key] ? (f[key] === 'yes' ? 'Yes' : 'No') : '';
@@ -416,6 +490,7 @@
   };
   /** What to look for in a list for `key`, best first. */
   function wantsFor(key, f) {
+    if (EEO_NAMES[key] || key === 'pronouns') return eeoWants(key, f);
     if (YES_NO.has(key)) return [f[key]];
     if (key === 'country') return [f.country, ...(COUNTRY_NAMES[f.countryCode] || []), f.countryCode].filter(Boolean);
     if (key === 'state') return [f.state, f.stateCode].filter(Boolean);
@@ -469,7 +544,7 @@
       const type = (el.getAttribute('type') || '').toLowerCase();
       if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'file', 'password', 'search', 'image', 'reset'].includes(type) || el.disabled || el.readOnly) continue;
       if ((!visible(el) || standIn(el)) && !enhanced(el)) continue;
-      const key = keyOf(el);
+      const key = keyOf(el, f);
       if (key === 'skip') { out.skipped++; continue; }
       const isSelect = el.tagName === 'SELECT';
       if (isSelect ? el.value && el.selectedIndex > 0 : el.value.trim()) continue; // never overwrite
@@ -501,7 +576,8 @@
     for (const r of doc.querySelectorAll('input[type="radio"]')) if (r.name && visible(r)) groups.set(r.name, [...(groups.get(r.name) || []), r]);
     for (const radios of groups.values()) {
       if (radios.some((r) => r.checked)) continue;
-      const key = keyFor(groupQuestion(radios[0]));
+      let key = keyFor(groupQuestion(radios[0]));
+      if (key === 'skip') key = eeoKeyFor(groupQuestion(radios[0]), f) || 'skip';
       if (key === 'skip') { out.skipped++; continue; }
       const a = saved(radios[0]);
       const mine = a && radios.find((r) => optionText(r).toLowerCase() === a.value.toLowerCase());
@@ -509,12 +585,26 @@
       if (!key) continue;
       let pick = null;
       if (YES_NO.has(key)) pick = f[key] ? radios.find((r) => new RegExp(`^\\s*${f[key]}\\b`, 'i').test(optionText(r))) : null;
-      else if (['country', 'state', 'heardFrom', 'degree'].includes(key)) {
+      else if (['country', 'state', 'heardFrom', 'degree'].includes(key) || EEO_NAMES[key]) {
         // "What country do you live in?  ○ United States  ○ Other": the option naming the profile's
         const opts = radios.map((r) => ({ r, textContent: optionText(r), value: r.value }));
         pick = bestOption(opts, wantsFor(key, f), false)?.r || null;
       }
       if (pick) { pick.click(); putByUs.set(pick, optionText(pick)); out.filled.push(key); }
+    }
+
+    // self-identification asked with boxes ("Race / ethnicity: select all that apply"): the person's answer
+    const boxGroups = new Map();
+    for (const c of doc.querySelectorAll('input[type="checkbox"]')) {
+      if (!visible(c) || c.disabled) continue;
+      const q = groupQuestion(c);
+      const key = keyFor(q) === 'skip' ? eeoKeyFor(q, f) : null;
+      if (key && EEO_NAMES[key]) boxGroups.set(q, { key, boxes: [...(boxGroups.get(q)?.boxes || []), c] });
+    }
+    for (const { key, boxes } of boxGroups.values()) {
+      if (boxes.length < 2 || boxes.some((c) => c.checked)) continue;
+      const hit = bestOption(boxes.map((c) => ({ c, textContent: optionText(c), value: c.value })), eeoWants(key, f), false);
+      if (hit) { hit.c.click(); putByUs.set(hit.c, 'on'); out.filled.push(key); }
     }
 
     // required "I have read the privacy notice" boxes: only when the profile says to tick them (Standard answers)
@@ -575,7 +665,7 @@
     const saved = savedFor(data, out);
     for (const el of doc.querySelectorAll('input[role="combobox"]')) {
       if (!isCombo(el) || el.disabled || !visible(el) || comboValue(el)) continue;
-      const key = keyOf(el);
+      const key = keyOf(el, f);
       if (key === 'skip') { out.skipped++; continue; }
       let got = '';
       const a = saved(el);
@@ -596,6 +686,8 @@
       } else if (key === 'country' || key === 'state') {
         const wants = wantsFor(key, f);
         if (wants.length) got = await pickCombo(el, wants) || await pickTyped(el, wants);
+      } else if (EEO_NAMES[key]) {
+        got = await pickCombo(el, wantsFor(key, f));
       } else {
         const v = textValue(key, f);
         if (v && v.length <= 80) got = await pickCombo(el, [v]);
@@ -605,7 +697,7 @@
     // button dropdowns ("Country: Select One"): the saved answer or the profile's, the list read once opened
     for (const el of doc.querySelectorAll('button[aria-haspopup], [role="combobox"]:not(input):not(select):not(textarea)')) {
       if (!isButtonCombo(el) || el.disabled || el.getAttribute('aria-disabled') === 'true' || !visible(el) || buttonValue(el)) continue;
-      const key = keyOf(el);
+      const key = keyOf(el, f);
       if (key === 'skip') { out.skipped++; continue; }
       const a = saved(el);
       let got = a ? await pickButton(el, [a.value]) : '';
@@ -614,7 +706,7 @@
       if (key === 'location' || key === 'city') got = await pickButton(el, [], (opts) => cityOption(opts, f.location || f.city));
       else if (key === 'school') got = f.school ? await pickButton(el, [], (opts) => schoolOption(opts, f.school)) : '';
       else {
-        const wants = YES_NO.has(key) || key === 'heardFrom' || key === 'degree' || key === 'country' || key === 'state' ? wantsFor(key, f) : [textValue(key, f)];
+        const wants = YES_NO.has(key) || EEO_NAMES[key] || key === 'heardFrom' || key === 'degree' || key === 'country' || key === 'state' ? wantsFor(key, f) : [textValue(key, f)];
         if (wants.filter(Boolean).length) got = await pickButton(el, wants.filter(Boolean));
       }
       if (got) { putByUs.set(el, got); out.filled.push(key); mark(el, true); }
@@ -821,7 +913,7 @@
   }
 
   globalThis.JCFill = {
-    RULES, keyFor, describe, contextText, normQuestion, questionText, fillPage, fillCombos, collectAnswers, bestOption, wantsFor, setValue, setFile, dropFile, attached, asksResume,
+    RULES, keyFor, describe, contextText, normQuestion, questionText, fillPage, fillCombos, collectAnswers, bestOption, wantsFor, eeoKeyFor, eeoWants, setValue, setFile, dropFile, attached, asksResume,
     requiredLeft, openQuestions, loadComboOptions, applyAnswers, NEVER_LEARN, applyFormUrl, POLICY, NOT_POLICY, isCombo, comboValue,
   };
 })();

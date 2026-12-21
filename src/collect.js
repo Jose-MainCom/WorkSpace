@@ -4,6 +4,13 @@ import { expandStack, matchDetails, salaryMatches, normalizeUrl, pickLink, platf
 import { jobFit, candidateFrom } from './skills.js';
 import { blockedSites, withoutBlocked, SOURCE_SITES } from './blocked-sites.js';
 
+// a company's own application form the autofill extension can submit (same as find-description.js AUTO_FORM)
+const COMPANY_FORM = /^https:\/\/((boards|job-boards)\.greenhouse\.io|jobs\.lever\.co|jobs\.ashbyhq\.com|apply\.workable\.com)\//;
+/** The job's own company form among its link, its apply links (Google for Jobs lists them) and companyUrl. */
+export function companyFormOf(job) {
+  return [job.companyUrl, job.url, ...(job.links || []).map((l) => l?.url)].find((u) => u && COMPANY_FORM.test(u)) || '';
+}
+
 /**
  * Apply all filters to normalized jobs. Pure function — easy to test.
  */
@@ -24,12 +31,13 @@ export function filterJobs(jobs, opts) {
   const excludeRes = exclude.map((w) => new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i'));
   const cutoff = days ? now - days * 86400000 : null;
   const seen = new Set();
+  const kept = new Map(); // dedupe key -> the job kept for it
   const out = [];
 
   // Use each job's link on the most preferred platform (e.g. Indeed, then ZipRecruiter), and look at
   // preferred-platform jobs first so that, among duplicates, the Indeed/ZipRecruiter copy is kept.
   const picked = jobs
-    .map((raw) => ({ ...raw, ...pickLink(raw, platforms) }))
+    .map((raw) => ({ ...raw, ...pickLink(raw, platforms), form: companyFormOf(raw) }))
     .sort((a, b) => platformRank(a.platform, platforms) - platformRank(b.platform, platforms));
 
   for (const job of picked) {
@@ -38,7 +46,12 @@ export function filterJobs(jobs, opts) {
 
     const key1 = normalizeUrl(job.url);
     const key2 = `${job.title}|${job.company}`.toLowerCase().replace(/\s+/g, ' ');
-    if (seen.has(key1) || seen.has(key2)) continue;
+    if (seen.has(key1) || seen.has(key2)) {
+      // the copy kept (say LinkedIn's) gets this copy's company form (say the Greenhouse one) for 🤖 applying
+      const k = kept.get(key1) || kept.get(key2);
+      if (k && job.form && !k.companyUrl && !COMPANY_FORM.test(k.url)) k.companyUrl = job.form;
+      continue;
+    }
 
     if (!workTypes.includes(job.workType)) continue;
     // Keep jobs in the wanted country, or whose location doesn't say ("Remote", "Worldwide").
@@ -65,8 +78,11 @@ export function filterJobs(jobs, opts) {
 
     seen.add(key1);
     seen.add(key2);
-    const { links, ...rest } = job;
-    out.push({ ...rest, matched, score, ...fitInfo, salaryKnown: job.salaryMin != null || job.salaryMax != null });
+    const { links, form, ...rest } = job;
+    const row = { ...rest, ...(form && !rest.companyUrl && form !== rest.url && { companyUrl: form }), matched, score, ...fitInfo, salaryKnown: job.salaryMin != null || job.salaryMax != null };
+    kept.set(key1, row);
+    kept.set(key2, row);
+    out.push(row);
   }
 
   // Resume fit: best fit first. Fits are compared in steps of 10 so that, among jobs that fit about
