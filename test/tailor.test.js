@@ -1358,3 +1358,65 @@ test('custom AI service (administrator\'s OpenAI-compatible endpoint): the defau
   // not set up: not offered
   assert.ok(!(await bob.get('/api/me/tailor')).json.providers.some((p) => p.id === 'custom'));
 });
+
+test('an AI resume that fails: the built-in rules make it, and the resume says why (not "set up an AI service")', async () => {
+  const p = (await alice.post('/api/profiles', { ...PROFILE, label: 'AI miss', skills: 'c#, .net', resumeText: RESUME })).json.profile;
+  const add = async (jk) => (await alice.post(`/api/profiles/${p.id}/jobs`, { title: 'Senior .NET Developer', company: `Cobalt ${jk}`, url: `https://www.indeed.com/viewjob?jk=${jk}`, description: INDEED })).json.match;
+  await alice.put('/api/me/tailor', { mode: 'rules', resume: true, resumeMode: 'builtin', resumeInstructions: '' });
+  let r = await alice.post(`/api/matches/${(await add('miss0')).id}/tailor`, { resume: true });
+  assert.equal(r.status, 200, r.body);
+  assert.ok(r.json.match.resume.changes.includes('Every word is from your resume (Tailor mode: built-in rules).'));
+  assert.ok(!r.json.match.resume.aiError);
+
+  // Claude answers the letter but the resume call times out
+  await alice.put('/api/me/keys', { anthropic: { key: 'sk-ant-api03-alicetestkey0123456789' } });
+  await alice.put('/api/me/tailor', { mode: 'auto', provider: 'anthropic', model: '' });
+  const mocked = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes('api.anthropic.com/v1/messages') && /"experience"/.test(String(init?.body))) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+    return mocked(url, init);
+  };
+  try {
+    r = await alice.post(`/api/matches/${(await add('miss1')).id}/tailor`, { resume: true });
+  } finally { globalThis.fetch = mocked; }
+  assert.equal(r.status, 200, r.body);
+  const { resume, tailored } = r.json.match;
+  assert.equal(tailored.engine, 'ai', 'the letter is still the AI\'s');
+  assert.equal(resume.engine, 'rules');
+  assert.equal(resume.aiError.who, 'Claude');
+  assert.match(resume.aiError.message, /took too long/);
+  assert.match(resume.changes[0], /^Claude took too long to answer, so the built-in rules made this resume instead .*Tailor again/);
+  assert.ok(!resume.changes.some((c) => /Set up an AI service/.test(c)));
+  assert.match(r.json.note, /Resume: Claude took too long to answer\. The built-in rules tailored it instead\./);
+
+  // tailored again with the AI answering: a normal AI resume, the warning gone
+  r = await alice.post(`/api/matches/${r.json.match.id}/tailor`, { resume: true });
+  assert.equal(r.json.match.resume.engine, 'ai');
+  assert.ok(!r.json.match.resume.aiError);
+  await alice.put('/api/me/keys', { anthropic: { key: '' } });
+  await alice.put('/api/me/tailor', { mode: 'rules' });
+});
+
+test('Word resume: wrapped skill lists line up under their group (hanging indent, like the PDF)', async () => {
+  const { resumeDocx } = await import('../src/resume-doc.js');
+  const doc = { name: 'A', contact: [], skills: [{ group: 'Languages', items: ['C#', 'TypeScript'] }, { group: 'Cloud & DevOps', items: ['AWS', 'Docker'] }], experience: [], education: [], extra: [] };
+  const x = resumeDocx(doc).toString('utf8');
+  const hang = x.match(/<w:tabs><w:tab w:val="left" w:pos="(\d+)"\/><\/w:tabs>.*?<w:ind w:left="(\d+)" w:hanging="(\d+)"\/>/);
+  assert.ok(hang, 'a tab stop and hanging indent on the skill lines');
+  assert.ok(hang[1] === hang[2] && hang[2] === hang[3] && Number(hang[1]) > 1500, 'the list column, the same for every group');
+  assert.match(x, /Cloud &amp; DevOps:<\/w:t><\/w:r><w:r><w:tab\/><\/w:r>/);
+});
+
+test('the contact line never repeats the name or the headline (an AI sometimes starts it with the name)', async () => {
+  const { contactOf, isOwnName, resumePlainText, resumeDocx, resumePdf } = await import('../src/resume-doc.js');
+  assert.ok(isOwnName('Alice Example', 'Alice B. Example'));
+  assert.ok(isOwnName('ALICE  EXAMPLE', 'Alice Example'));
+  assert.ok(!isOwnName('Alice', 'Alice Example'), 'one word of a longer name stays (could be anything)');
+  assert.ok(!isOwnName('linkedin.com/in/alice-example', 'Alice Example'));
+  assert.ok(!isOwnName('alice.example@gmail.com', 'Alice Example'));
+  const doc = { name: 'Alice Example', headline: 'Backend Engineer', contact: ['Alice Example', 'Backend Engineer', 'alice@example.com', 'Austin, TX', 'alice@example.com'], experience: [], education: [], skills: [], extra: [] };
+  assert.deepEqual(contactOf(doc), ['alice@example.com', 'Austin, TX']);
+  assert.match(resumePlainText(doc), /^ALICE EXAMPLE\nBackend Engineer\nalice@example\.com • Austin, TX$/);
+  assert.equal((resumeDocx(doc).toString('utf8').match(/>Alice Example</g) || []).length, 1, 'the name once in Word');
+  assert.equal((resumePdf(doc).toString('latin1').match(/\(Alice Example\) Tj/g) || []).length, 1, 'and once in the PDF');
+});

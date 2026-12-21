@@ -8,6 +8,28 @@
 
 const BULLET = /^[•·▪◦*\-–]\s+/;
 
+const words = (x) => String(x ?? '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').split(/[^\p{L}\p{N}@]+/u).filter(Boolean);
+/** The person's own name (all or part of it: "Alice Example" for Alice B. Example), not a contact detail. */
+export function isOwnName(item, name) {
+  const w = words(item);
+  const n = new Set(words(name));
+  return w.length > 0 && n.size > 0 && (w.length >= 2 || n.size === 1) && w.every((x) => n.has(x));
+}
+/**
+ * The contact line without the name or the headline: an AI sometimes starts the list with the person's name, which
+ * then shows up again under the headline. Repeats are dropped too.
+ */
+export function contactOf(doc) {
+  const seen = new Set();
+  const head = words(doc.headline).join(' ');
+  return (doc.contact || []).filter((x) => {
+    const k = words(x).join(' ');
+    if (!k || seen.has(k) || isOwnName(x, doc.name) || (head && k === head)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
 /**
  * The resume as blocks, shared by the three renderers, in the usual order of a software engineer's resume:
  * Summary, Technical Skills, Experience, Projects, Education, then the other sections (Certifications, …).
@@ -53,7 +75,8 @@ function blocks(doc) {
 export function resumePlainText(doc) {
   const lines = [doc.name.toUpperCase()];
   if (doc.headline) lines.push(doc.headline);
-  if (doc.contact?.length) lines.push(doc.contact.join(' • '));
+  const contact = contactOf(doc);
+  if (contact.length) lines.push(contact.join(' • '));
   for (const b of blocks(doc)) {
     lines.push('', b.heading.toUpperCase());
     for (const [i, e] of b.entries.entries()) {
@@ -79,14 +102,17 @@ const run = (text, { bold = false, italic = false, size = 20, color = INK, spaci
 const MARGIN = 1008; // 0.7in
 const TEXT_WIDTH = 12240 - 2 * MARGIN;
 
-function para(runs, { after = 40, before = 0, align, indent, rule = false, divider = false, tabRight = false, keepNext = false, line = 252 } = {}) {
+function para(runs, { after = 40, before = 0, align, indent, hang, rule = false, divider = false, tabRight = false, keepNext = false, line = 252 } = {}) {
   const ppr = [
     keepNext ? '<w:keepNext/>' : '',
     rule ? `<w:pBdr><w:bottom w:val="single" w:sz="6" w:space="2" w:color="${SOFT}"/></w:pBdr>` : '',
     divider ? '<w:pBdr><w:top w:val="single" w:sz="4" w:space="6" w:color="E5E7EB"/></w:pBdr>' : '',
     tabRight ? `<w:tabs><w:tab w:val="right" w:pos="${TEXT_WIDTH}"/></w:tabs>` : '',
+    hang ? `<w:tabs><w:tab w:val="left" w:pos="${hang}"/></w:tabs>` : '',
     `<w:spacing w:before="${before}" w:after="${after}" w:line="${line}" w:lineRule="auto"/>`,
     indent ? `<w:ind w:left="${indent}" w:hanging="200"/>` : '',
+    // a label column: the first line starts at the margin, the label's tab and every wrapped line at `hang`
+    hang ? `<w:ind w:left="${hang}" w:hanging="${hang}"/>` : '',
     align ? `<w:jc w:val="${align}"/>` : '',
   ].join('');
   return `<w:p><w:pPr>${ppr}</w:pPr>${runs.join('')}</w:p>`;
@@ -96,10 +122,12 @@ function documentXml(doc) {
   const body = [
     para([run(doc.name, { bold: true, size: 44, spacing: 10 })], { after: 20, align: 'center', line: 240 }),
     doc.headline ? para([run(doc.headline, { size: 22, color: SOFT })], { after: 20, align: 'center' }) : '',
-    doc.contact?.length ? para([run(doc.contact.join('  •  '), { size: 18, color: MUTED })], { after: 60, align: 'center' }) : '',
+    contactOf(doc).length ? para([run(contactOf(doc).join('  •  '), { size: 18, color: MUTED })], { after: 60, align: 'center' }) : '',
   ];
   for (const b of blocks(doc)) {
     body.push(para([run(b.heading.toUpperCase(), { bold: true, size: 21, spacing: 24 })], { before: 200, after: 80, rule: true, keepNext: true }));
+    const lw = labelColumn(b.entries);
+    const hang = lw && (lw + 8) * 20; // twips; a little room for fonts wider than Calibri
     b.entries.forEach((e, i) => {
       if (e.head) {
         // company (or school) and role on their own lines, both bold; place and dates on the right; a hairline between jobs
@@ -114,7 +142,8 @@ function documentXml(doc) {
           body.push(para(sruns, { after: 50, tabRight: Boolean(sr), keepNext: true }));
         }
       }
-      if (e.label) body.push(para([run(`${e.label}: `, { bold: true }), run(e.text)], { after: 30 }));
+      // "Languages:   C#, TypeScript, …" with the lists in one column, wrapped lines under the list (as in the PDF)
+      if (e.label) body.push(para([run(`${e.label}:`, { bold: true }), '<w:r><w:tab/></w:r>', run(e.text)], { after: 30, hang }));
       else if (e.text) body.push(para([run(e.text, { color: e.head ? SOFT : INK })], { after: 40 }));
       for (const x of e.bullets || []) body.push(para([run('•'), '<w:r><w:tab/></w:r>', run(x)], { after: 20, indent: 300 }));
     });
@@ -204,6 +233,12 @@ function wrap(text, size, bold, max) {
   if (cur) lines.push(cur);
   return lines;
 }
+/** Width in points of a block's label column ("Languages:" …): the longest bold label at 10 pt + a gap, at most 140. Word uses it too. */
+function labelColumn(entries) {
+  const labels = entries.filter((x) => x.label);
+  if (!labels.length) return 0;
+  return Math.round(Math.min(140, Math.max(...labels.map((x) => textWidth(winAnsi(`${x.label}:`), 10, true))) * 1.04 + 10));
+}
 const pdfStr = (bytes) => `(${bytes.map((b) => (b === 40 || b === 41 || b === 92 ? `\\${String.fromCharCode(b)}` : String.fromCharCode(b))).join('')})`;
 
 export function resumePdf(doc) {
@@ -233,8 +268,8 @@ export function resumePdf(doc) {
   y -= 18;
   text(doc.name, { size: 21, font: 'F2', align: 'center', spacing: 0.4 });
   if (doc.headline) { y -= 15; text(doc.headline, { size: 11, color: SOFT, align: 'center' }); }
-  if (doc.contact?.length) {
-    for (const l of wrap(doc.contact.join('  \u2022  '), 9, false, MAX)) { y -= 12.5; text(l, { size: 9, color: MUTED, align: 'center' }); }
+  if (contactOf(doc).length) {
+    for (const l of wrap(contactOf(doc).join('  \u2022  '), 9, false, MAX)) { y -= 12.5; text(l, { size: 9, color: MUTED, align: 'center' }); }
   }
 
   for (const b of blocks(doc)) {
@@ -268,7 +303,7 @@ export function resumePdf(doc) {
         y -= 1.5;
       } else if (e.label) {
         // "Languages:   C#, TypeScript, …": labels in bold, the lists in one column after the longest label
-        const lw = Math.min(140, Math.max(...b.entries.filter((x) => x.label).map((x) => textWidth(winAnsi(`${x.label}:`), 10, true))) * 1.04 + 10);
+        const lw = labelColumn(b.entries);
         const words = wrap(e.text, 10, false, MAX - lw);
         words.forEach((l, k) => {
           need(13.5);
@@ -345,8 +380,8 @@ export function letterPdf(letter) {
   };
   y -= 14;
   text(letter.name || '', { size: 19, font: 'F2', align: 'center', spacing: 0.4 });
-  if (letter.contact?.length) {
-    for (const l of wrap(letter.contact.join('  \u2022  '), 9, false, MAX)) { y -= 12.5; text(l, { size: 9, color: MUTED, align: 'center' }); }
+  if (contactOf(letter).length) {
+    for (const l of wrap(contactOf(letter).join('  \u2022  '), 9, false, MAX)) { y -= 12.5; text(l, { size: 9, color: MUTED, align: 'center' }); }
   }
   y -= 10;
   pages.at(-1).push(`0.216 0.255 0.318 RG 0.6 w ${M} ${y.toFixed(2)} m ${PAGE_W - M} ${y.toFixed(2)} l S`);
@@ -368,7 +403,7 @@ export function letterPdf(letter) {
 export function letterDocx(letter) {
   const body = [
     para([run(letter.name || '', { bold: true, size: 38, spacing: 10 })], { after: 20, align: 'center', line: 240 }),
-    letter.contact?.length ? para([run(letter.contact.join('  •  '), { size: 18, color: MUTED })], { after: 120, align: 'center', rule: true }) : '',
+    contactOf(letter).length ? para([run(contactOf(letter).join('  •  '), { size: 18, color: MUTED })], { after: 120, align: 'center', rule: true }) : '',
   ];
   for (const p of paragraphs(letter.text)) {
     body.push(para(p.flatMap((l, i) => (i ? ['<w:r><w:br/></w:r>', run(l, { size: 21 })] : [run(l, { size: 21 })])), { before: 0, after: 180, line: 276 }));

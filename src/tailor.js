@@ -28,7 +28,7 @@
 
 import { detectWorkType, parseSalary, payRange, platformOf, decodeEntities, normalizeUrl } from './normalize.js';
 import { jobSkills, jobFit, candidateFrom, skillInfo, requiredYears, sections, readResume, canonicalSkill } from './skills.js';
-import { resumePlainText } from './resume-doc.js';
+import { resumePlainText, contactOf } from './resume-doc.js';
 import { renderCoverLetter } from './profiles.js';
 import { UserError } from './options.js';
 import { userKeys, recordUse, keysView, withUserKeys } from './user-keys.js';
@@ -830,10 +830,12 @@ function cleanResume(out, profile) {
   const s = (v, n = 300) => tidy(v, n);
   const list = (v, n, m = 300) => (Array.isArray(v) ? v.map((x) => s(x, m)).filter(Boolean).slice(0, n) : []);
   const arr = (v, n) => (Array.isArray(v) ? v.slice(0, n) : []);
+  // never the name or the headline in the contact line (an AI sometimes starts it with the name)
+  const contact = contactOf({ contact: list(out.contact, 8, 120), name: profile.fullName, headline: out.headline });
   return {
     name: profile.fullName,
     headline: s(out.headline, 160),
-    contact: list(out.contact, 8, 120).length ? list(out.contact, 8, 120) : contactLine(profile),
+    contact: contact.length ? contact : contactLine(profile),
     summary: s(out.summary, 1200),
     skills: arr(out.skills, 8).map((g) => ({ group: s(g.group, 60), items: list(g.items, 30, 60) })).filter((g) => g.items.length),
     experience: arr(out.experience, 15).map((e) => ({
@@ -965,6 +967,25 @@ export function withSkillLimit(match, profile, limit) {
 
 // Resumes made by the built-in rules carry the version of the rules; older ones are rebuilt when downloaded.
 export const RULES_RESUME_VERSION = 3;
+
+// The resume is the AI's longest answer (every job and bullet rewritten): it gets more time than the letter. On Vercel a
+// function stops at 60 s (vercel.json maxDuration), so there the whole tailoring keeps to 55 s.
+export const RESUME_AI_SECONDS = 150;
+const resumeTimeout = (started) => (process.env.VERCEL ? Math.max(5_000, 55_000 - (Date.now() - started)) : RESUME_AI_SECONDS * 1000);
+
+const RULES_ONLY_LINE = /^Every word is from your resume\./;
+/**
+ * A rules resume made because the AI's resume failed: the reason goes first in its changes (shown with the resume) in
+ * place of "set up an AI service", and `aiError` {who, message, at} is kept on it.
+ */
+export function withAiMiss(resume, aiError) {
+  return {
+    ...resume,
+    aiError,
+    changes: [`${aiError.who ? `${aiError.message.replace(/\.$/, '')}, so the` : 'The'} built-in rules made this resume instead (every word is from your resume). Tailor again to have it rewritten by AI.`,
+      ...(resume.changes || []).filter((c) => !RULES_ONLY_LINE.test(c))],
+  };
+}
 
 const resumeResult = (doc, engine, model, plan) => {
   const { changes, ...body } = doc;
@@ -1234,6 +1255,8 @@ export async function tailorMatch(user, profile, match, { description: pasted, r
   const notes = [];
   if ((wantResume ?? plan.settings.resume) && !doResume) notes.push('No resume to tailor: add it to the profile (Profiles → Fill from resume, then save).');
   let resume = doResume ? resumeResult(resumeRules(profile, { ...base, ...jobPatch }, f), 'rules') : null;
+  if (resume && plan.settings.mode === 'rules') resume = { ...resume, changes: resume.changes.map((c) => (RULES_ONLY_LINE.test(c) ? 'Every word is from your resume (Tailor mode: built-in rules).' : c)) };
+  const started = Date.now();
 
   // The resume is its own AI call, run alongside the letter (after it on services whose free plans count
   // tokens per minute tightly, such as Groq: two big calls at once would hit the limit).
@@ -1242,7 +1265,7 @@ export async function tailorMatch(user, profile, match, { description: pasted, r
       system: resumeSystem(plan.settings),
       schema: RESUME_SCHEMA,
       prompt: `<candidate>\n${profileBlock(profile)}\n</candidate>\n\n<job_posting title="${old.title.replace(/"/g, "'")}" company="${String(old.company || '').replace(/"/g, "'")}">\n${description}\n</job_posting>`,
-      timeoutMs: 55_000,
+      timeoutMs: resumeTimeout(started),
     }).then((r) => ({ r }), (e) => ({ e }));
   const serial = Boolean(AI_PROVIDERS[plan.provider].serial);
   let resumeCall = doResume && plan.engine === 'ai' && !serial ? startResume() : null;
@@ -1294,7 +1317,10 @@ Never invent experience, employers, degrees, numbers or skills that the profile 
       if (r) resume = { ...resumeResult(repairResume(cleanResume(r.out, profile), resume ? { ...resume.doc, changes: [] } : null, profile, { loose }), 'ai', r.model, plan), checked: true, ...(loose && { style: 'prompt' }) };
       else if (!(e instanceof AiError)) throw e;
       else if (s.mode === 'ai') throw new UserError(`Resume: ${e.message}`);
-      else notes.push(`Resume: ${e.message} The built-in rules tailored it instead.`);
+      else {
+        notes.push(`Resume: ${e.message} The built-in rules tailored it instead.`);
+        if (resume) resume = withAiMiss(resume, { who: plan.who, message: e.message, at: new Date().toISOString() });
+      }
     }
   } else {
     note = `Tailored with the built-in rules (your cover-letter template, filled in for this job).${plan.settings.mode === 'rules' ? '' : ` ${plan.why} AI writes a letter for each job.`}`;
@@ -1382,6 +1408,7 @@ export function refreshedRulesResume(match, profile) {
   if (r?.engine !== 'rules' || r.v === RULES_RESUME_VERSION || !String(profile?.resumeText || '').trim()) return null;
   const job = { ...match.job, description: match.description || match.job?.snippet || '' };
   let fresh = resumeResult(resumeRules(profile, job, fitFor(profile, job)), 'rules');
+  if (r.aiError) fresh = withAiMiss(fresh, r.aiError);
   if (r.added?.length) fresh = addSkills(fresh, r.added, match.job?.title || '');
   return fresh;
 }

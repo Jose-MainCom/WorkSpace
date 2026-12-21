@@ -172,6 +172,10 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   APIKEYFAN_API_KEY / APIKEYFAN_MODEL, json_schema); `listed: true` -> its user-keys row (group 'tailor') also shows in
   the Settings job-search key list (dashboard renderKeys). Endpoints from its home page; NOT tested live.
   Tailored resume (`settings.resume`, `{resume}` on the tailor call): a second Claude call in parallel (RESUME_SCHEMA;
+  time: RESUME_AI_SECONDS 150 on our server (nginx proxy_read_timeout 240s), on Vercel the whole tailoring ≤ 55 s
+  (`resumeTimeout`); the letter keeps 55 s. AI resume fails in auto mode -> rules resume + `withAiMiss` (2026-12-21):
+  `resume.aiError` {who, message, at}, its first changes line says why (shown as a ⚠ box in the Tailor box) in place
+  of "Set up an AI service…"; Tailor mode rules -> "Every word is from your resume (Tailor mode: built-in rules).";
   rules: `resumeRules` = `src/resume-parse.js` parseExperience/parseEducation (common header layouts; unreadable ->
   kept raw in `extra`), `groupSkills` (Languages, Frontend, Backend, … from the catalog category; the job's first),
   `leadWith` (bullets naming the job's skills first)) from `profile.resumeText` -> `match.resume` {doc, text, changes};
@@ -191,7 +195,10 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   groups), a headline title not in the resume (the posting's) -> own title; noted in changes; `checked: true`.
   Older AI resumes are repaired on download (`refreshedRulesResume`, added skills put back). RESUME_RULES now keeps
   own skill groups and every bullet. `matchingGroup(groups, catalogGroup)` (stem match) used by addSkills too.
-  Files from `src/resume-doc.js` (monochrome, spaced headings + rule, skills column; each job = bold company + place
+  Files from `src/resume-doc.js` (monochrome, spaced headings + rule, skills column (`labelColumn`; .docx: tab stop +
+  hanging indent, so wrapped lists line up under the group as in the PDF); contact line = `contactOf(doc)` (drops the
+  person's name (`isOwnName`), the headline and repeats: an AI sometimes put the name first, 2026-12-21; cleanResume
+  too; .txt download rendered from the doc); each job = bold company + place
   right / bold role + italic dates right, hairline between jobs; PDF Helvetica/-Bold/-Oblique WinAnsi, .docx = stored
   zip, text), `GET /api/matches/:id/resume.*`, named like the uploaded resume (profile `resumeFileName`, set on upload,
   editable; profiles.js `resumeFileName()`, also the extension's attached file; else Name-Resume-Company). Rules resumes carry `v` (RULES_RESUME_VERSION); older ones are rebuilt

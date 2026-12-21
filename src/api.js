@@ -800,7 +800,7 @@ export async function handleApi(req, res, url, ctx) {
       const kind = resumeFile[1];
       const doc = { name: profiles.get(item.profileId).fullName, ...item.resume.doc };
       const file = resumeFileName(profiles.get(item.profileId), item, kind); // the name of the resume they uploaded
-      const body = kind === 'pdf' ? resumePdf(doc) : kind === 'docx' ? resumeDocx(doc) : Buffer.from(`${item.resume.text}\n`);
+      const body = kind === 'pdf' ? resumePdf(doc) : kind === 'docx' ? resumeDocx(doc) : Buffer.from(`${resumePlainText(doc)}\n`);
       res.writeHead(200, {
         'Content-Type': { pdf: 'application/pdf', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', txt: 'text/plain; charset=utf-8' }[kind],
         'Content-Disposition': `attachment; filename="${file}"`, 'Content-Length': body.length,

@@ -524,6 +524,7 @@ mark.hl { background: var(--warn-line); color: inherit; padding: 0 1px; border-r
 .tb-resume-opt { margin-top: 0 !important; align-items: center !important; }
 .tb-resume-opt input { margin-top: 0; }
 .tb-resume-out { margin-top: 14px; border-top: 1px dashed var(--line-2); padding-top: 4px; }
+.tb-aimiss { margin: 4px 0 8px; padding: 6px 10px; border-radius: 6px; font-size: 13px; background: var(--warn-tint); border: 1px solid var(--warn-line); color: var(--text); }
 .tb-resume-out details { margin-top: 10px; font-size: 13px; }
 .tb-resume-out summary { cursor: pointer; color: var(--accent); }
 .tb-resume-out pre { margin-top: 8px; max-height: 420px; overflow: auto; }

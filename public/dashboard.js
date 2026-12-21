@@ -1990,6 +1990,9 @@
     const desc = m.description || m.job.snippet || '';
     const short = String(m.description || '').length < 400;
     const list = (a) => (a || []).map((x) => `<li>${esc(x)}</li>`).join('');
+    // a resume the rules made because the AI's failed: its first change line says why, shown as a warning
+    const miss = m.resume?.aiError;
+    const changes = (miss ? m.resume.changes?.slice(1) : m.resume?.changes) || [];
     box.innerHTML = `<div class="tb-head"><h4>Tailor this application</h4><span class="engine ${esc(tailorInfo?.engine || '')}">${esc(engineText(tailorInfo))}</span></div>
       ${short ? `<div class="tb-desc-bar"><button type="button" class="btn small" data-act="load-desc">Load full description</button>
         <span class="meta tb-desc-note" aria-live="polite">Only a short snippet so far.</span></div>` : ''}
@@ -2019,8 +2022,9 @@
         </div>
       </div>` : ''}
       ${m.resume ? `<div class="tb-resume-out">
-        <h4>Tailored resume <span class="meta">${isAi(m.resume) ? `rewritten for this job by ${esc(madeBy(m.resume))}` : 'built-in rules'} · ${esc(when(m.resume.at))}</span></h4>
-        ${m.resume.changes?.length ? `<ul class="tb-list">${list(m.resume.changes)}</ul>` : ''}
+        <h4>Tailored resume <span class="meta">${isAi(m.resume) ? `rewritten for this job by ${esc(madeBy(m.resume))}` : miss ? `built-in rules: ${esc(miss.who || 'the AI')} didn't make it` : 'built-in rules'} · ${esc(when(m.resume.at))}</span></h4>
+        ${miss ? `<p class="tb-aimiss">⚠ ${esc(m.resume.changes?.[0] || miss.message)}</p>` : ''}
+        ${changes.length ? `<ul class="tb-list">${list(changes)}</ul>` : ''}
         <div class="tags actions-row">
           <a class="primary" href="${resumeUrl(m, 'pdf')}" download>⤓ PDF</a>
           <a class="btn" href="${resumeUrl(m, 'docx')}" download>⤓ Word (.docx)</a>
