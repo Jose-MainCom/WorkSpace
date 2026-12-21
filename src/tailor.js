@@ -99,7 +99,7 @@ function resumeSkillNames(text) {
 export function profileSkills(p) {
   return new Set([...(p.skills || []), ...(p.knownSkills || []), ...resumeSkillNames(p.resumeText)].map(canonicalSkill));
 }
-export const MAX_RESUME_INSTRUCTIONS = 3000;
+export const MAX_RESUME_INSTRUCTIONS = 5000;
 const MODEL_ID = /^claude-[a-z0-9][a-z0-9.\-_@]{1,80}$/i;
 const OTHER_MODEL_ID = /^[a-z0-9][a-z0-9.\-_:/@]{0,120}$/i; // "gemini-x-flash", "openai/gpt-oss-120b", "meta-llama/llama-x:free"
 const serverModel = () => (MODEL_ID.test(process.env.ANTHROPIC_MODEL || '') ? process.env.ANTHROPIC_MODEL : 'claude-opus-5-5');

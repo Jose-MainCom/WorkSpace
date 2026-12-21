@@ -179,7 +179,7 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   zip, text), `GET /api/matches/:id/resume.*`, named like the uploaded resume (profile `resumeFileName`, set on upload,
   editable; profiles.js `resumeFileName()`, also the extension's attached file; else Name-Resume-Company). Rules resumes carry `v` (RULES_RESUME_VERSION); older ones are rebuilt
   on download (`refreshedRulesResume`).
-  Resume instructions: `settings.resumeInstructions` (≤3000 chars) appended to RESUME_RULES in <resume_instructions>.
+  Resume instructions: `settings.resumeInstructions` (≤5000 chars) appended to RESUME_RULES in <resume_instructions>.
   Full descriptions: `queueJobs` keeps `match.description` (≤8000) for the best QUEUE_DESCRIPTIONS (30) new matches of a
   run when the listing had >400 chars; `trim` drops untailored ones past the newest 300 (Redis loads the queue whole).
   `loadDescription` (+ `POST /api/matches/:id/description`, auto-run when the Tailor box opens and inside tailorMatch):

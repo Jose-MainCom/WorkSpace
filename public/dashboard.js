@@ -2895,7 +2895,7 @@
     tsSync();
     if (e.target.value === CUSTOM) $('tsCustom').focus();
   });
-  const tsCount = () => { const n = $('tsResumeInstructions').value.length; $('tsResumeCount').textContent = n ? `${n} / 3000` : ''; };
+  const tsCount = () => { const n = $('tsResumeInstructions').value.length; $('tsResumeCount').textContent = n ? `${n} / 5000` : ''; };
   $('view-tailor').addEventListener('input', (e) => {
     if (e.target.matches('#tsCustom, #tsInstructions, #tsResumeInstructions')) $('tsDirty').hidden = false;
     if (e.target.id === 'tsResumeInstructions') tsCount();

@@ -619,8 +619,8 @@ test('full job descriptions: kept from the listing, read from company boards, ne
   assert.match(r.json.match.description, /base pay range is \$150,000/);
 
   // resume instructions: saved (capped), sent with every resume call, never with the letter
-  r = await alice.put('/api/me/tailor', { resumeInstructions: 'x'.repeat(4000) });
-  assert.equal(r.json.settings.resumeInstructions.length, 3000);
+  r = await alice.put('/api/me/tailor', { resumeInstructions: 'x'.repeat(6000) });
+  assert.equal(r.json.settings.resumeInstructions.length, 5000);
   r = await alice.put('/api/me/tailor', { mode: 'auto', provider: 'anthropic', model: '', resumeInstructions: 'One page only. Put Azure first.' });
   assert.equal(r.json.settings.resumeInstructions, 'One page only. Put Azure first.');
   r = await alice.post(`/api/matches/${gh2.id}/tailor`, { resume: true });
