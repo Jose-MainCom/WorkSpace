@@ -1222,3 +1222,64 @@ test('company forms through Google for Jobs (paid, asked for): the company\'s ow
   assert.equal(r.cached, true);
   assert.equal(calls(), n1, 'no second paid lookup in a week');
 });
+
+test('resume tailoring mode: built-in style, my prompt only, my prompt + missing skills', async () => {
+  const { resumeSystem, addedSkillLimit, repairResume } = await import('../src/tailor.js');
+  // the settings
+  assert.equal((await alice.put('/api/me/tailor', { resumeMode: 'bogus' })).status, 400);
+  let r = await alice.put('/api/me/tailor', { resumeMode: 'prompt', resumeInstructions: '' });
+  assert.equal(r.status, 400);
+  assert.match(r.json.error, /Write your resume prompt first/);
+  assert.equal((await alice.get('/api/me/tailor')).json.settings.resumeMode, 'builtin', 'the default; nothing saved');
+  const PROMPT = 'One page. Three bullets per job. Lead with backend work.';
+  r = await alice.put('/api/me/tailor', { mode: 'rules', resume: true, resumeMode: 'prompt', resumeInstructions: PROMPT, maxAddedSkills: 3 });
+  assert.equal(r.status, 200, r.body);
+  assert.deepEqual([r.json.settings.resumeMode, r.json.settings.maxAddedSkills], ['prompt', 3], 'the number is kept for later');
+
+  // how many skills each mode adds, and the system prompt of the resume call
+  assert.deepEqual(['builtin', 'prompt', 'prompt+skills'].map((m) => addedSkillLimit({ resumeMode: m, maxAddedSkills: 5 })), [5, 0, 5]);
+  assert.equal(addedSkillLimit({ resumeMode: 'prompt+skills', maxAddedSkills: 0 }), 3, '"+ skills" always adds some');
+  assert.equal(addedSkillLimit({ resumeMode: 'builtin', maxAddedSkills: 0 }), 0);
+  const own = resumeSystem({ resumeMode: 'prompt', resumeInstructions: PROMPT });
+  assert.match(own, new RegExp(`<resume_prompt>\\n${PROMPT}\\n</resume_prompt>$`));
+  assert.doesNotMatch(own, /Style \(senior software engineer\)/, 'the prompt replaces the built-in style guide');
+  assert.match(own, /Never add employers, job titles, dates/, 'the facts rules stay');
+  const builtin = resumeSystem({ resumeMode: 'builtin', resumeInstructions: PROMPT });
+  assert.match(builtin, /Style \(senior software engineer\)[\s\S]*<resume_instructions>/);
+
+  // "My prompt only": nothing added; "+ missing skills": added (built-in rules here: no AI key)
+  const p = (await alice.post('/api/profiles', { ...PROFILE, label: 'Resume modes', skills: 'react, node', knownSkills: 'C#, .NET, ASP.NET Core, Azure', resumeText: RESUME })).json.profile;
+  const job = async (jk) => (await alice.post(`/api/profiles/${p.id}/jobs`, { title: 'Senior .NET Developer', company: `Cobalt ${jk}`, url: `https://www.indeed.com/viewjob?jk=${jk}`, description: INDEED, tailor: true })).json;
+  let j = await job('mode1');
+  assert.ok(j.match.resume && !j.match.resume.added, 'nothing added');
+  assert.equal(j.match.resume.addLimit, 0);
+  r = await alice.put('/api/me/tailor', { resumeMode: 'prompt+skills' });
+  assert.equal(r.status, 200, r.body);
+  j = await job('mode2');
+  assert.deepEqual(j.match.resume.added, ['SQL Server']);
+
+  // with an AI: the prompt goes in, and the resume isn't padded back out against it
+  await alice.put('/api/me/keys', { anthropic: { key: 'sk-ant-api03-alicetestkey0123456789' } });
+  await alice.put('/api/me/tailor', { mode: 'auto', provider: 'anthropic', model: '', resumeMode: 'prompt' });
+  const n = claudeCalls().length;
+  r = await alice.post(`/api/matches/${j.match.id}/tailor`, { resume: true });
+  assert.equal(r.status, 200, r.body);
+  const resumeCall = claudeCalls().slice(n).map((c) => JSON.parse(c.body)).find((b) => b.output_config.format.schema.properties.experience);
+  assert.match(resumeCall.system, /<resume_prompt>/);
+  assert.doesNotMatch(resumeCall.system, /<resume_instructions>/);
+  assert.equal(r.json.match.resume.style, 'prompt');
+  assert.ok(!r.json.match.resume.added, 'no skills in "My prompt only"');
+  await alice.put('/api/me/keys', { anthropic: { key: '' } });
+  await alice.put('/api/me/tailor', { mode: 'rules', resumeMode: 'builtin', resumeInstructions: '' });
+
+  // loose repair: a job the prompt left out stays out; missing dates are still filled in
+  const base = { experience: [
+    { title: 'Engineer', company: 'Acme', dates: '2021 – Present', location: 'Austin, TX', bullets: ['Built React dashboards for sales teams', 'Ran the on-call rotation'] },
+    { title: 'Intern', company: 'Beta', dates: '2015', location: 'Remote', bullets: ['Wrote tests'] },
+  ], skills: [], education: [] };
+  const ai = { experience: [{ title: 'Engineer', company: 'Acme', dates: '', location: '', bullets: ['Built React dashboards'] }], skills: [], education: [], changes: [] };
+  const loose = repairResume(structuredClone(ai), base, {}, { loose: true });
+  assert.deepEqual([loose.experience.length, loose.experience[0].dates, loose.experience[0].bullets.length], [1, '2021 – Present', 1]);
+  const strict = repairResume(structuredClone(ai), base, {});
+  assert.deepEqual([strict.experience.length, strict.experience[0].bullets.length], [2, 2], 'the built-in style puts them back');
+});

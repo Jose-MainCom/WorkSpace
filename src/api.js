@@ -98,7 +98,7 @@ import { matchesToCsv } from './output.js';
 import { setupWarnings } from './platform.js';
 import { keysView, saveKeys, testKey, refreshQuotas } from './user-keys.js';
 import { filterMatches, sortMatches, facets, hasFilters } from './queue-filter.js';
-import { parseJob, tailorMatch, saveTailored, tailorView, saveTailorSettings, testTailor, listModels, loadDescription, cleanDescription, jobFromFields, MAX_DESCRIPTION, refreshedRulesResume, refitJob, findCompanyForm, autoFormOf, tailorSettings, withSkillLimit, resumeRules } from './tailor.js';
+import { parseJob, tailorMatch, saveTailored, tailorView, saveTailorSettings, testTailor, listModels, loadDescription, cleanDescription, jobFromFields, MAX_DESCRIPTION, refreshedRulesResume, refitJob, findCompanyForm, autoFormOf, tailorSettings, addedSkillLimit, withSkillLimit, resumeRules } from './tailor.js';
 import { resumePdf, resumeDocx, resumePlainText, letterPdf, letterDocx, letterPlainText } from './resume-doc.js';
 import { platformOf, normalizeUrl } from './normalize.js';
 import { hiddenMatch, blockedSites, cleanBlockedSites, KNOWN_SITES, MAX_BLOCKED } from './blocked-sites.js';
@@ -388,11 +388,11 @@ export async function handleApi(req, res, url, ctx) {
     // ------------------------------------------------------------ tailor
     if (pathname === '/api/me/tailor' && m === 'GET') return json(res, 200, tailorView(user)), true;
     if (pathname === '/api/me/tailor' && m === 'PUT') {
-      const before = tailorSettings(user).maxAddedSkills;
+      const before = addedSkillLimit(tailorSettings(user));
       const saved = saveTailorSettings(user, await readJson(req, 8000));
       // a new number of added skills: the prepared jobs' resumes and checks follow it right away (free, no AI)
       let rechecked = null;
-      if (tailorSettings(saved).maxAddedSkills !== before) {
+      if (addedSkillLimit(tailorSettings(saved)) !== before) {
         rechecked = { jobs: 0, changed: 0 };
         for (const p of getDb().profiles.filter((x) => x.userId === user.id)) {
           const r = recheckProfile(saved, p);
@@ -936,7 +936,7 @@ function confirmPatch(item, confirm = [], unconfirm = []) {
  */
 function recheckProfile(user, p) {
   const { matches } = getDb();
-  const limit = tailorSettings(user).maxAddedSkills;
+  const limit = addedSkillLimit(tailorSettings(user));
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const out = [];
   let changed = 0;

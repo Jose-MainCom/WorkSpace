@@ -2835,6 +2835,8 @@
     tsCount();
     $('tsServerKey').checked = st.serverKey;
     $('tsAddSkills').value = String(st.maxAddedSkills ?? (st.addMissingSkills === false ? 0 : 3));
+    for (const r of document.getElementsByName('tsResumeMode')) r.checked = r.value === (st.resumeMode || 'builtin');
+    resumeModeSync();
     addSkillsHint();
     $('tsResume').checked = st.resume;
     await showModelsFor(t.provider, st.model, false);
@@ -2851,7 +2853,25 @@
       length: $('tsLength').value, tone: $('tsTone').value, instructions: $('tsInstructions').value,
       resumeInstructions: $('tsResumeInstructions').value,
       serverKey: $('tsServerKey').checked, maxAddedSkills: Number($('tsAddSkills').value), resume: $('tsResume').checked,
+      resumeMode: resumeMode(),
     };
+  }
+  const resumeMode = () => document.querySelector('input[name="tsResumeMode"]:checked')?.value || 'builtin';
+  // "My prompt" modes: the box is the prompt (required); "My prompt only" adds no skills; "+ skills" needs a number
+  function resumeModeSync() {
+    const mode = resumeMode();
+    const prompt = mode !== 'builtin';
+    $('tsResumeLabel').textContent = prompt ? 'Your resume prompt (required)' : 'Your instructions for every resume';
+    $('tsResumeNote').textContent = prompt
+      ? 'The AI follows this prompt for every job you tailor, and for Auto bid: style, length, order, what to keep and stress. It still never invents employers, dates, degrees, numbers or skills. Needs an AI service.'
+      : 'Used for every job you tailor, and for Auto bid. Needs an AI service: the built-in rules only put the job\'s skills first.';
+    const box = document.querySelector('#view-tailor .ts-skills');
+    box.classList.toggle('off', mode === 'prompt');
+    $('tsAddSkills').disabled = mode === 'prompt';
+    const off = $('tsAddSkills').querySelector('option[value="0"]');
+    off.disabled = mode === 'prompt+skills';
+    if (mode === 'prompt+skills' && $('tsAddSkills').value === '0') $('tsAddSkills').value = '3';
+    document.querySelectorAll('#tsResumeMode label').forEach((l) => l.classList.toggle('on', l.querySelector('input').checked));
   }
   const customPicked = () => (tsProvider() === 'anthropic'
     ? document.querySelector('input[name="tsModel"]:checked')?.value === CUSTOM : $('tsModelSel').value === CUSTOM);
@@ -2867,6 +2887,10 @@
 
   // Missing skills on the tailored resume: what the chosen number does (tailor.js skillGapAt)
   function addSkillsHint() {
+    if (resumeMode() === 'prompt') {
+      $('tsAddSkillsHint').textContent = 'Off with "My prompt only": missing skills are only listed to study. A job missing 4 or more gets a "Skill gap" alert.';
+      return;
+    }
     const n = Number($('tsAddSkills').value) || 0;
     const gap = Math.max(4, n + 1);
     $('tsAddSkillsHint').textContent = n
@@ -2892,6 +2916,11 @@
       return;
     }
     if (e.target.id === 'tsFreeOnly') renderModels(tsData, tsProvider(), tsForm().model);
+    if (e.target.name === 'tsResumeMode') {
+      resumeModeSync();
+      addSkillsHint();
+      if (e.target.value !== 'builtin' && !$('tsResumeInstructions').value.trim()) $('tsResumeInstructions').focus();
+    }
     tsSync();
     if (e.target.value === CUSTOM) $('tsCustom').focus();
   });

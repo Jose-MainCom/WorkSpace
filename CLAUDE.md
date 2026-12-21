@@ -180,6 +180,13 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   editable; profiles.js `resumeFileName()`, also the extension's attached file; else Name-Resume-Company). Rules resumes carry `v` (RULES_RESUME_VERSION); older ones are rebuilt
   on download (`refreshedRulesResume`).
   Resume instructions: `settings.resumeInstructions` (≤5000 chars) appended to RESUME_RULES in <resume_instructions>.
+  Resume mode (2026-12-21 user request "only my prompt, or my prompt + add missing skills"): `settings.resumeMode`
+  builtin (default: RESUME_RULES + instructions) | prompt | prompt+skills (`RESUME_MODES`, `promptMode`). Prompt modes:
+  `resumeSystem` = PROMPT_RESUME_RULES (facts + format only) + `<resume_prompt>`; the prompt is required (400 when
+  empty); `repairResume(..., {loose: true})` leaves out jobs/bullets/skills the prompt cut (still fills dates/places,
+  education, summary, own title); resume `style: 'prompt'`. `addedSkillLimit(settings)` (prompt -> 0, prompt+skills ->
+  maxAddedSkills or 3, builtin -> maxAddedSkills) is what tailorMatch and the re-check use. UI: Settings → Tailor →
+  Tailored resume radio "How to tailor the resume" (dashboard `resumeModeSync`).
   Full descriptions: `queueJobs` keeps `match.description` (≤8000) for the best QUEUE_DESCRIPTIONS (30) new matches of a
   run when the listing had >400 chars; `trim` drops untailored ones past the newest 300 (Redis loads the queue whole).
   `loadDescription` (+ `POST /api/matches/:id/description`, auto-run when the Tailor box opens and inside tailorMatch):
