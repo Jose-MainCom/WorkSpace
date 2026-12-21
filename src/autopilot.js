@@ -12,6 +12,9 @@ import { searchOptions, applicationPacket } from './profiles.js';
 import { withUserKeys } from './user-keys.js';
 import { tailorPendingMatches, cleanDescription } from './tailor.js';
 import { isBlockedJob, blockedSites, withUserBlocks } from './blocked-sites.js';
+import { nextRun } from './schedule.js';
+import { ALL_SOURCES } from './sources/index.js';
+import { shareJobs, withSharedPrefs, sharedPrefs } from './shared-links.js';
 
 export const MATCH_STATUSES = ['new', 'saved', 'applied', 'interview', 'offer', 'rejected', 'skipped'];
 const KEEP_PER_PROFILE = 1000;
@@ -41,9 +44,11 @@ export async function runProfile(profileId, { cache = null, waitMs = 60_000, rea
     // The profile owner's own Serper / Adzuna keys (Settings), if they added any.
     const owner = users.get(profile.userId);
     // + the sites the owner blocked (Settings → Blocked job sites): not searched, their links dropped
-    const opts = withUserBlocks(withUserKeys(searchOptions(profile, { depth: reason === 'manual' ? 'deep' : undefined }), owner), owner);
-    const { jobs: raw, status } = await fetchAllDetailed(opts, cache, { waitMs });
+    // + JobLink Shared: other members' paid finds, unless the owner turned that off
+    const opts = withSharedPrefs(withUserBlocks(withUserKeys(searchOptions(profile, { depth: reason === 'manual' ? 'deep' : undefined }), owner), owner), owner);
+    const { jobs: raw, status } = await fetchForRun(profile, opts, { cache, waitMs, reason, owner });
     const found = filterJobs(raw, opts);
+    try { shareJobs(found, owner); } catch (e) { console.warn(`[shared] ${e.message}`); }
 
     const { added, fresh } = queueJobs(profile, found, { runAt: startedAt, reason, limit: profile.auto?.maxPerRun || 25 });
 
@@ -59,11 +64,10 @@ export async function runProfile(profileId, { cache = null, waitMs = 60_000, rea
       byPlatform: found.reduce((o, j) => { const k = j.platform || j.source; o[k] = (o[k] || 0) + 1; return o; }, {}),
       sources: status.map((s) => ({ source: s.source, ok: s.ok, count: s.count, skipped: s.skipped, pending: s.pending, error: s.error, note: s.note })),
     };
-    const everyMs = (profile.auto?.everyHours || 6) * 3600_000;
     profiles.update(profileId, {
       lastRun: summary,
       lastRunAt: startedAt,
-      nextRunAt: new Date(Date.now() + everyMs).toISOString(),
+      nextRunAt: nextRun(profiles.get(profileId)?.auto || profile.auto, Date.now()),
     });
     return summary;
   } catch (e) {
@@ -76,6 +80,35 @@ export async function runProfile(profileId, { cache = null, waitMs = 60_000, rea
   } finally {
     running.delete(profileId);
   }
+}
+
+/**
+ * The run's jobs. Scheduled runs of a member who saves credits (Settings → JobLink Shared, on by default) ask the free
+ * sources and the shared pool first, and the paid APIs only when those didn't give a full run of new jobs.
+ */
+async function fetchForRun(profile, opts, { cache, waitMs, reason, owner }) {
+  const prefs = sharedPrefs(owner);
+  if (reason !== 'schedule' || !prefs.use || !prefs.saveCredits) return fetchAllDetailed(opts, cache, { waitMs });
+  const wanted = opts.sources?.length ? opts.sources : Object.keys(ALL_SOURCES);
+  const free = wanted.filter((n) => ALL_SOURCES[n] && !ALL_SOURCES[n].needsKey);
+  const paid = wanted.filter((n) => ALL_SOURCES[n]?.needsKey);
+  const first = await fetchAllDetailed({ ...opts, sources: free }, cache, { waitMs });
+  const fresh = newJobsCount(profile, filterJobs(first.jobs, opts));
+  const max = profile.auto?.maxPerRun || 25;
+  if (fresh < max) {
+    const second = await fetchAllDetailed({ ...opts, sources: paid }, cache, { waitMs });
+    return { jobs: [...first.jobs, ...second.jobs], status: [...first.status, ...second.status] };
+  }
+  const would = paid.filter((n) => ALL_SOURCES[n].enabled(opts) && (!ALL_SOURCES[n].wideOnly || opts.wide));
+  const note = `not asked: shared links and free sources already gave ${fresh} new jobs (credits saved; Settings → JobLink Shared)`;
+  return { jobs: first.jobs, status: [...first.status, ...would.map((n) => ({ source: n, skipped: note }))] };
+}
+
+/** How many of these jobs the profile's queue doesn't have yet. */
+function newJobsCount(profile, jobs) {
+  const known = new Set();
+  for (const m of getDb().matches.filter((x) => x.profileId === profile.id)) { known.add(m.urlKey); known.add(m.titleKey); }
+  return jobs.filter((j) => !known.has(normalizeUrl(j.url)) && !known.has(titleKey(j))).length;
 }
 
 /**

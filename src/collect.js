@@ -38,7 +38,8 @@ export function filterJobs(jobs, opts) {
   // preferred-platform jobs first so that, among duplicates, the Indeed/ZipRecruiter copy is kept.
   const picked = jobs
     .map((raw) => ({ ...raw, ...pickLink(raw, platforms), form: companyFormOf(raw) }))
-    .sort((a, b) => platformRank(a.platform, platforms) - platformRank(b.platform, platforms));
+    // a search's own copy beats the shared pool's (JobLink Shared) of the same job
+    .sort((a, b) => platformRank(a.platform, platforms) - platformRank(b.platform, platforms) || (a.source === 'shared') - (b.source === 'shared'));
 
   for (const job of picked) {
     if (!job.url || !job.title) continue;

@@ -811,3 +811,28 @@ button.aa-tile:hover { border-color: var(--line-2); }
 .ts-skills .meta { margin: 0; }
 .eeo-box { margin-top: 20px; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
 .eeo-box h4 { margin: 0 0 4px; font-size: 14px; }
+.sched { margin-top: 6px; }
+.sched-quick { margin-top: 8px; font-size: 13px; color: var(--muted); }
+.sched-times { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 6px; }
+.sched-times .t { display: inline-flex; align-items: center; gap: 4px; }
+.sched-times input { width: 120px; }
+.sched-times .x { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 16px; padding: 0 4px; }
+.sh-settings { display: grid; gap: 6px; margin: 12px 0 16px; }
+.sh-bar, .sh-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 10px 0; }
+.sh-bar input[type=search] { flex: 1 1 260px; }
+.sh-table td { vertical-align: top; }
+.sh-table .t { font-weight: 600; }
+.sh-table .c { color: var(--muted); font-size: 13px; }
+.sh-table tr.have { opacity: .55; }
+.sh-tag { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); margin-left: 6px; }
+.sh-tag.have { background: var(--ok-soft); color: var(--ok); }
+.inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.shared-alert { display: flex; align-items: center; gap: 12px; padding: 12px 16px; margin: 0 0 16px; border: 1px solid var(--accent-line); background: var(--accent-soft); border-radius: var(--radius-sm); }
+.shared-alert .grow { flex: 1; }
+.sh-bar input[type=search] { width: auto; }
+.sh-bar select, .sh-actions select, .inline select { width: auto; min-width: 180px; flex: 0 0 auto; }
+.sl-made { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; padding: 10px 12px; background: var(--ok-soft); border-radius: var(--radius-sm); }
+.sl-made input { flex: 1 1 320px; width: auto; font-family: ui-monospace, monospace; font-size: 13px; }
+#slTable { margin-top: 14px; }
+#slTable tr.off { opacity: .5; }
+.sv-note { padding: 10px 12px; background: var(--accent-soft); border-radius: var(--radius-sm); margin: 8px 0; }

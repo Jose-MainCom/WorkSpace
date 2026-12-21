@@ -27,6 +27,7 @@
       ${item('pipeline', '/app.html#pipeline', 'Track applications', num(4))}
       <div class="side-group">Settings</div>
       ${item('tailor', '/app.html#tailor', 'Tailor (AI)', ico('✨'))}
+      ${item('shared', '/app.html#shared', 'JobLink Shared', ico('🔗'))}
       ${item('account', '/app.html#account', 'Gmail &amp; account', ico('⚙'))}
       ${user.role === 'admin' ? item('admin', '/app.html#admin', 'Admin', ico('◆')) : ''}
       <div class="side-user">
@@ -65,6 +66,8 @@
       const { profiles } = await (await fetch('/api/profiles')).json();
       setCount('queue', profiles.reduce((n, p) => n + (p.counts?.new || 0), 0));
       setCount('pipeline', profiles.reduce((n, p) => n + (p.counts?.interview || 0) + (p.counts?.offer || 0), 0));
+      // JobLink Shared: links shared since the last visit that fit one of the profiles
+      fetch('/api/shared/summary').then((r) => r.json()).then((s) => setCount('shared', s.fitting || 0)).catch(() => {});
       if ((user || await window.currentUser).role === 'admin') {
         const o = await (await fetch('/api/admin/overview')).json();
         setCount('admin', o.users?.pending || 0);

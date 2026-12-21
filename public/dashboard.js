@@ -77,6 +77,8 @@
       else if (view === 'pipeline') { $('view-pipeline').hidden = false; await showBoard(); }
       else if (view === 'profiles') { $('view-profiles').hidden = false; await showProfiles(); }
       else if (view === 'tailor') { $('view-tailor').hidden = false; header('Tailor (AI)', 'How job descriptions are read and cover letters are written: mode, AI service and key, model and letter style', [['Settings']]); await showTailorSettings(); }
+      else if (view === 'share') { $('view-share').hidden = false; await showShareView(id); }
+      else if (view === 'shared') { $('view-shared').hidden = false; header('JobLink Shared', 'Job links other members\' paid searches found (free to use), and export / import of your own links', [['Settings']]); await showShared(); }
       else if (view === 'account') { $('view-account').hidden = false; header('Gmail & account', 'Job-search API keys, blocked job sites, Gmail job alerts, sign-in, API token and password', [['Settings']]); await showAccount(); }
       else if (view === 'admin' && me.role === 'admin') { $('view-admin').hidden = false; await showAdmin(); }
       else { $('view-overview').hidden = false; await showOverview(); }
@@ -99,7 +101,7 @@
       : `${since(run.at)} · ${run.found} found, ${run.added} new`);
   const DEPTH_NAME = { wide: ' + Google', deep: ' + deep Google' };
   const autoDepth = (a) => a?.depth || (a?.wide ? 'wide' : 'standard');
-  const autoText = (p) => (p.auto?.enabled ? `Every ${p.auto.everyHours} h${DEPTH_NAME[autoDepth(p.auto)] || ''}` : 'Off');
+  const autoText = (p) => (p.auto?.enabled ? `${p.scheduleText || `Every ${p.auto.everyHours} h`}${DEPTH_NAME[autoDepth(p.auto)] || ''}` : 'Off');
 
   // Deployment setup still missing (e.g. Vercel without Redis): admins only.
   function showSetup(setup = []) {
@@ -114,6 +116,7 @@
     header('Overview', `Welcome back, ${me.name.split(' ')[0]}. Here is where every profile stands.`, [['Workspace']],
       '<a class="btn" href="/">Find jobs</a><a class="primary" href="#edit/new">+ New profile</a>');
     const [{ profiles }, replies] = await Promise.all([api('/api/profiles'), api('/api/gmail/replies').catch(() => null)]);
+    showSharedAlert();
     const sum = (s) => profiles.reduce((n, p) => n + (p.counts?.[s] || 0), 0);
     const auto = profiles.filter((p) => p.auto?.enabled).length;
     const rate = replies?.trackReplies && replies.stats.responseRate != null ? `${replies.stats.responseRate}% got an answer` : 'waiting for an answer';
@@ -215,6 +218,83 @@
       if (!document.querySelector('#pWork .toggle.on')) b.classList.add('on');
     };
   });
+
+  // ---------------------------------------------------------------- autopilot schedule (every N hours | weekdays + times)
+  const DAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const ZONES = ['America/New_York', 'America/Chicago', 'America/Denver', 'America/Phoenix', 'America/Los_Angeles', 'America/Anchorage',
+    'Pacific/Honolulu', 'America/Toronto', 'America/Vancouver', 'America/Mexico_City', 'America/Sao_Paulo', 'Europe/London', 'Europe/Berlin',
+    'Europe/Paris', 'Europe/Kyiv', 'Asia/Kolkata', 'Asia/Manila', 'Asia/Singapore', 'Asia/Tokyo', 'Australia/Sydney', 'UTC'];
+  const browserTz = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch { return 'UTC'; } })();
+  function schedTimes() { return [...document.querySelectorAll('#autoTimes input')].map((i) => i.value).filter(Boolean); }
+  function renderTimes(times) {
+    $('autoTimes').innerHTML = times.map((t) => `<span class="t"><input type="time" value="${esc(t)}" aria-label="Time"><button type="button" class="x" title="Remove this time" aria-label="Remove this time">×</button></span>`).join('');
+    $('autoTimeAdd').hidden = times.length >= 4;
+  }
+  function schedRead() {
+    return {
+      mode: $('autoMode').value, everyHours: Number($('autoEvery').value),
+      days: [...document.querySelectorAll('#autoDays .toggle.on')].map((b) => Number(b.dataset.v)),
+      times: schedTimes(), tz: $('autoTz').value,
+    };
+  }
+  // "Next run: Mon, Dec 21, 9:00 AM (your time)": the same rule as the server's (src/schedule.js), shown in this browser's time
+  function schedPreview() {
+    const s = schedRead();
+    $('autoWeekly').hidden = s.mode !== 'weekly';
+    $('autoEveryBox').hidden = s.mode === 'weekly';
+    if (s.mode !== 'weekly') return;
+    if (!s.days.length || !s.times.length) { $('autoNext').textContent = 'Pick at least one day and one time.'; return; }
+    const next = nextWeekly(s, Date.now());
+    $('autoNext').textContent = next ? `Next run: ${new Date(next).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} in your browser's time${s.tz !== browserTz ? ` (${s.times[0]} in ${s.tz})` : ''}. The server must be running then (on Vercel, runs happen at its daily cron).` : '';
+  }
+  function zoneOffset(ts, tz) {
+    const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' })
+      .formatToParts(new Date(ts)).map((x) => [x.type, x.value]));
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(ts / 1000) * 1000;
+  }
+  function nextWeekly(s, from) {
+    try {
+      const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: s.tz, year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(new Date(from)).map((x) => [x.type, x.value]));
+      for (let i = 0; i <= 7; i++) {
+        const day = new Date(Date.UTC(p.year, p.month - 1, Number(p.day) + i, 12));
+        if (!s.days.includes(day.getUTCDay())) continue;
+        for (const t of [...s.times].sort()) {
+          const [h, mi] = t.split(':').map(Number);
+          const guess = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), h, mi);
+          let at = guess - zoneOffset(guess, s.tz);
+          at = guess - zoneOffset(at, s.tz);
+          if (at > from) return at;
+        }
+      }
+    } catch { /* unknown zone */ }
+    return 0;
+  }
+  $('autoTz').innerHTML = [...new Set([browserTz, ...ZONES])].map((z) => `<option value="${esc(z)}">${esc(z.replace(/_/g, ' '))}${z === browserTz ? ' (this computer)' : ''}</option>`).join('');
+  $('autoMode').onchange = schedPreview;
+  $('autoTz').onchange = schedPreview;
+  document.querySelectorAll('#autoDays .toggle').forEach((b) => { b.onclick = () => { b.classList.toggle('on'); schedPreview(); }; });
+  document.querySelectorAll('#autoWeekly [data-days]').forEach((b) => {
+    b.onclick = () => { const on = b.dataset.days.split(','); document.querySelectorAll('#autoDays .toggle').forEach((t) => t.classList.toggle('on', on.includes(t.dataset.v))); schedPreview(); };
+  });
+  $('autoTimes').addEventListener('change', schedPreview);
+  $('autoTimes').addEventListener('click', (e) => {
+    if (!e.target.closest('.x')) return;
+    e.target.closest('.t').remove();
+    if (!schedTimes().length) renderTimes(['09:00']);
+    $('autoTimeAdd').hidden = schedTimes().length >= 4;
+    schedPreview();
+  });
+  $('autoTimeAdd').onclick = () => { const t = schedTimes(); renderTimes([...t, t.length ? '17:00' : '09:00'].slice(0, 4)); schedPreview(); };
+  function schedLoad(a = {}) {
+    $('autoMode').value = a.mode === 'weekly' ? 'weekly' : 'every';
+    const days = a.days?.length ? a.days.map(String) : ['1', '2', '3', '4', '5'];
+    document.querySelectorAll('#autoDays .toggle').forEach((b) => b.classList.toggle('on', days.includes(b.dataset.v)));
+    renderTimes(a.times?.length ? a.times : ['09:00']);
+    const tz = a.mode === 'weekly' && a.tz ? a.tz : browserTz;
+    if (![...$('autoTz').options].some((o) => o.value === tz)) $('autoTz').insertAdjacentHTML('afterbegin', `<option value="${esc(tz)}">${esc(tz.replace(/_/g, ' '))}</option>`);
+    $('autoTz').value = tz;
+    schedPreview();
+  }
 
   let editing = null;
   let editingResumeText = ''; // resume text kept with the profile (not shown in the form)
@@ -327,6 +407,7 @@
     $('autoOn').checked = Boolean(p.auto?.enabled);
     $('autoDepth').value = autoDepth(p.auto);
     set('autoEvery', String(p.auto?.everyHours || 6)); set('autoMax', p.auto?.maxPerRun || 25);
+    schedLoad(p.auto);
     set('autoTailor', p.auto?.tailor || 'off'); set('autoTailorMax', p.auto?.tailorMax || 5);
     document.querySelectorAll('#pWork .toggle').forEach((b) => b.classList.toggle('on', (p.workTypes || []).includes(b.dataset.v)));
   }
@@ -354,7 +435,7 @@
       },
       eeo: Object.fromEntries(EEO_FIELDS.map(([id, k]) => [k, v(id)]).filter(([, x]) => x)),
       coverLetter: $('pCover').value,
-      auto: { enabled: $('autoOn').checked, everyHours: Number(v('autoEvery')), maxPerRun: Number(v('autoMax')), depth: $('autoDepth').value, tailor: v('autoTailor'), tailorMax: Number(v('autoTailorMax')) },
+      auto: { enabled: $('autoOn').checked, ...schedRead(), maxPerRun: Number(v('autoMax')), depth: $('autoDepth').value, tailor: v('autoTailor'), tailorMax: Number(v('autoTailorMax')) },
       // only when edited here: the extension may have learned new answers since the editor opened
       ...(learnedDirty && { learnedAnswers: editingLearned.filter((a) => a.value.trim()) }),
       skillNotes: editingNotes.filter((n) => n.skill.trim() && n.text.trim()),
@@ -468,7 +549,7 @@
     const run = p.lastRun;
     $('queueInfo').innerHTML = `<span class="dot ${run?.error ? 'bad' : p.auto?.enabled ? 'on' : ''}"></span>`
       + esc(`${p.skills.join(', ')} · ${p.workTypes.join('/')} · ${p.country.toUpperCase()} · `
-      + (p.auto?.enabled ? `autopilot every ${p.auto.everyHours} h, next ${when(p.nextRunAt)}` : 'autopilot off')
+      + (p.auto?.enabled ? `autopilot ${p.auto.mode === 'weekly' ? (p.scheduleText || 'weekly') : `every ${p.auto.everyHours} h`}, next ${when(p.nextRunAt)}` : 'autopilot off')
       + (run ? ` · last search ${when(run.at)}${run.error ? ` (failed: ${run.error})` : `: ${run.added} new`}` : ''));
     const c = p.counts || {};
     $('queueTabs').innerHTML = `<div class="stages" role="tablist">${STAGES.map((s) =>
@@ -2052,6 +2133,208 @@
   });
 
   // ---------------------------------------------------------------- account
+  // ---------------------------------------------------------------- JobLink Shared (Settings)
+  // Overview alert: links shared since the last visit that fit one of the profiles
+  async function showSharedAlert() {
+    const box = $('sharedAlert');
+    try {
+      const s = await api('/api/shared/summary');
+      box.hidden = !s.fresh;
+      if (!s.fresh) return;
+      box.className = 'shared-alert';
+      box.innerHTML = `<span aria-hidden="true">🔗</span><div class="grow"><b>${plural(s.fresh, 'new shared job link')}</b> since your last visit${s.settings.use ? `: ${s.fitting} fit your profiles` : ''}. Members' paid searches found them: adding them costs you no credits.</div><a class="btn" href="#shared">See them</a>`;
+    } catch { box.hidden = true; }
+  }
+  const sh = { page: 1, items: [], profiles: [], timer: 0 };
+  const salaryText = (j) => j.salaryText || (j.salaryMin || j.salaryMax ? `$${Math.round((j.salaryMin || j.salaryMax) / 1000)}k${j.salaryMax && j.salaryMin ? `–${Math.round(j.salaryMax / 1000)}k` : ''}` : '');
+  async function showShared() {
+    const { profiles } = await api('/api/profiles');
+    sh.profiles = profiles.filter((p) => p.userId === me.id || me.role !== 'admin');
+    const opts = sh.profiles.map((p) => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join('');
+    $('shProfile').innerHTML = opts || '<option value="">No profile yet</option>';
+    $('xImportProfile').innerHTML = opts || '<option value="">No profile yet</option>';
+    $('xExportProfile').innerHTML = `<option value="">All my profiles</option>${opts}`;
+    $('shClear').hidden = me.role !== 'admin';
+    const own = sh.profiles.filter((p) => p.userId === me.id);
+    $('slProfile').innerHTML = `<option value="">All my profiles</option>${own.map((p) => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join('')}`;
+    $('slMade').hidden = true;
+    loadShareLinks().catch(() => {});
+    sh.page = 1;
+    await loadShared();
+    api('/api/shared/seen', { method: 'POST', body: {} }).then(counts).catch(() => {});
+  }
+  async function loadShared() {
+    const q = new URLSearchParams({ page: String(sh.page), perPage: '50', q: $('shQ').value.trim() });
+    const f = $('shFilter').value;
+    if (f === 'fit') q.set('fit', '1');
+    if (f === 'new') q.set('new', '1');
+    const d = await api(`/api/shared?${q}`);
+    $('shShare').checked = d.settings.share; $('shUse').checked = d.settings.use; $('shSave').checked = d.settings.saveCredits;
+    $('shSave').disabled = !d.settings.use;
+    document.querySelectorAll('[data-shdays]').forEach((e) => { e.textContent = d.days; });
+    sh.items = d.items;
+    $('shCount').textContent = `${d.matched} of ${plural(d.total, 'shared link')}`;
+    $('shAll').checked = false;
+    $('shList').innerHTML = d.items.length ? d.items.map((x) => {
+      const j = x.job;
+      return `<tr data-id="${esc(x.id)}" class="${x.have ? 'have' : ''}">
+        <td><input type="checkbox" data-pick ${x.have ? 'disabled title="Already in your links"' : ''} aria-label="Select ${esc(j.title)}"></td>
+        <td><div class="t">${esc(j.title)}${x.isNew ? '<span class="sh-tag">new</span>' : ''}${x.have ? '<span class="sh-tag have">yours</span>' : x.fits ? '<span class="sh-tag">fits</span>' : ''}</div><div class="c">${esc(j.company || '')}</div></td>
+        <td><div>${esc(j.location || '')}</div><div class="c">${esc(j.workType || '')}</div></td>
+        <td>${esc(salaryText(j))}</td>
+        <td><a href="${esc(j.url)}" target="_blank" rel="noopener noreferrer">${esc(j.platform || 'open')} ↗</a>${j.companyUrl ? `<div class="c"><a href="${esc(j.companyUrl)}" target="_blank" rel="noopener noreferrer">company form ↗</a></div>` : ''}</td>
+        <td class="c">${esc(since(x.sharedAt))}${x.seen > 1 ? `<div>found ${x.seen}×</div>` : ''}</td></tr>`;
+    }).join('') : `<tr><td colspan="6" class="meta">${$('shFilter').value === 'fit' ? 'No shared links fit your profiles yet. Try "All shared links".' : 'No shared links yet: they appear as members search with paid job APIs.'}</td></tr>`;
+    $('shPager').innerHTML = d.pages > 1 ? `<button type="button" class="btn" data-shpage="${d.page - 1}" ${d.page <= 1 ? 'disabled' : ''}>← Newer</button><span>Page ${d.page} of ${d.pages}</span><button type="button" class="btn" data-shpage="${d.page + 1}" ${d.page >= d.pages ? 'disabled' : ''}>Older →</button>` : '';
+    $('shPager').hidden = d.pages <= 1;
+    shPicked();
+  }
+  const shSelected = () => [...document.querySelectorAll('#shList [data-pick]:checked')].map((b) => b.closest('tr').dataset.id);
+  function shPicked() {
+    const n = shSelected().length;
+    $('shAdd').disabled = !n || !$('shProfile').value;
+    $('shAdd').textContent = n ? `Add ${n} to my queue` : 'Add to my queue';
+  }
+  $('shList').addEventListener('change', shPicked);
+  $('shAll').onchange = () => { document.querySelectorAll('#shList [data-pick]:not(:disabled)').forEach((b) => { b.checked = $('shAll').checked; }); shPicked(); };
+  $('shQ').addEventListener('input', () => { clearTimeout(sh.timer); sh.timer = setTimeout(() => { sh.page = 1; loadShared().catch((e) => flash(e.message, true)); }, 300); });
+  $('shFilter').onchange = () => { sh.page = 1; loadShared().catch((e) => flash(e.message, true)); };
+  $('shPager').addEventListener('click', (e) => { const b = e.target.closest('[data-shpage]'); if (!b) return; sh.page = Number(b.dataset.shpage); loadShared().catch((err) => flash(err.message, true)); });
+  for (const [id, key] of [['shShare', 'share'], ['shUse', 'use'], ['shSave', 'saveCredits']]) {
+    $(id).onchange = async () => {
+      try {
+        const r = await api('/api/me/shared', { method: 'PUT', body: { [key]: $(id).checked } });
+        $('shSave').disabled = !r.settings.use;
+        flash('Saved.', false, 2500);
+      } catch (e) { flash(e.message, true); $(id).checked = !$(id).checked; }
+    };
+  }
+  $('shAdd').onclick = async () => {
+    const ids = shSelected();
+    const pid = $('shProfile').value;
+    if (!ids.length || !pid) return;
+    $('shAdd').disabled = true;
+    try {
+      const r = await api(`/api/profiles/${encodeURIComponent(pid)}/import`, { method: 'POST', body: { sharedIds: ids } });
+      flash(`Added ${plural(r.added, 'job')} to the queue${r.duplicates ? ` · ${r.duplicates} already in your links` : ''}${r.blocked ? ` · ${r.blocked} on sites you blocked` : ''}.`, false, 8000);
+      counts();
+      await loadShared();
+    } catch (e) { flash(e.message, true); shPicked(); }
+  };
+  $('shClear').onclick = async () => {
+    if (!confirm('Remove every shared job link for all members? Their own queues are not touched.')) return;
+    try { const r = await api('/api/shared', { method: 'DELETE' }); flash(`Removed ${plural(r.removed, 'shared link')}.`); await loadShared(); } catch (e) { flash(e.message, true); }
+  };
+  // share links: a web link to my job links for other members
+  const shareUrl = (token) => `${location.origin}/app.html#share/${token}`;
+  async function loadShareLinks() {
+    const { shares } = await api('/api/shares');
+    $('slTable').hidden = !shares.length;
+    $('slList').innerHTML = shares.map((s) => `<tr class="${s.active ? '' : 'off'}" data-sl="${esc(s.id)}" data-token="${esc(s.token)}">
+      <td><b>${esc(s.title)}</b><div class="c meta">made ${esc(since(s.createdAt))}</div></td>
+      <td class="num">${s.count}</td><td class="num">${s.views}</td><td class="num">${s.adds}</td>
+      <td>${s.active ? esc(new Date(s.expiresAt).toLocaleDateString()) : s.revoked ? 'turned off' : 'expired'}</td>
+      <td>${s.active ? '<button type="button" class="btn" data-slcopy>Copy link</button> <button type="button" class="btn danger" data-sloff>Turn off</button>' : ''}</td></tr>`).join('');
+  }
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); flash('Link copied: paste it to the people you want to share with.', false, 5000); } catch { flash('Copy it from the box: your browser didn\'t allow copying.', true); }
+  }
+  $('slCreate').onclick = async () => {
+    $('slCreate').disabled = true;
+    try {
+      const { share } = await api('/api/shares', { method: 'POST', body: {
+        profileId: $('slProfile').value, statuses: $('slWhich').value === 'open' ? ['new', 'saved'] : [],
+        days: Number($('slDays').value), title: $('slTitle').value.trim(), note: $('slNote').value.trim(),
+      } });
+      $('slUrl').value = shareUrl(share.token);
+      $('slMade').hidden = false;
+      $('slNative').hidden = !navigator.share;
+      $('slUrl').select();
+      flash(`Share link made: ${plural(share.count, 'job')}.`, false, 5000);
+      await loadShareLinks();
+    } catch (e) { flash(e.message, true); } finally { $('slCreate').disabled = false; }
+  };
+  $('slCopy').onclick = () => copyText($('slUrl').value);
+  $('slNative').onclick = () => navigator.share?.({ title: $('slTitle').value.trim() || 'Job links', url: $('slUrl').value }).catch(() => {});
+  $('slList').addEventListener('click', async (e) => {
+    const row = e.target.closest('tr[data-sl]');
+    if (!row) return;
+    if (e.target.closest('[data-slcopy]')) copyText(shareUrl(row.dataset.token));
+    if (e.target.closest('[data-sloff]')) {
+      if (!confirm('Turn this share link off? People who open it will see that it no longer works. Jobs they already added stay theirs.')) return;
+      try { await api(`/api/shares/${encodeURIComponent(row.dataset.sl)}`, { method: 'DELETE' }); await loadShareLinks(); } catch (err) { flash(err.message, true); }
+    }
+  });
+  // opening a share link (#share/<token>)
+  const sv = { token: '', links: [] };
+  async function showShareView(token) {
+    sv.token = token || '';
+    $('svMsg').textContent = '';
+    let d;
+    try { d = await api(`/api/shares/view/${encodeURIComponent(sv.token)}`); } catch (e) {
+      header('Shared job links', e.message, [['JobLink Shared', '#shared']]);
+      $('svFrom').textContent = ''; $('svList').innerHTML = ''; $('svNote').hidden = true;
+      return;
+    }
+    sv.links = d.links;
+    header(d.title, `${d.mine ? 'Your share link' : `Shared by ${d.from}`} · ${plural(d.links.length, 'job')} · works until ${new Date(d.expiresAt).toLocaleDateString()}`, [['JobLink Shared', '#shared']]);
+    $('svFrom').textContent = d.mine ? 'This is your own share link: this is what the people you send it to see.' : 'Pick the jobs you want: they go into your profile\'s queue as new. Jobs you already have are marked "yours".';
+    $('svNote').hidden = !d.note;
+    $('svNote').textContent = d.note || '';
+    const { profiles } = await api('/api/profiles');
+    const own = profiles.filter((p) => p.userId === me.id);
+    $('svProfile').innerHTML = own.length ? own.map((p) => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join('') : '<option value="">Create a profile first</option>';
+    $('svAll').checked = false;
+    $('svList').innerHTML = d.links.map((j) => `<tr data-i="${j.i}" class="${j.have ? 'have' : ''}">
+      <td><input type="checkbox" data-pick ${j.have ? 'disabled title="Already in your links"' : ''} aria-label="Select ${esc(j.title)}"></td>
+      <td><div class="t">${esc(j.title)}${j.have ? '<span class="sh-tag have">yours</span>' : ''}</div><div class="c">${esc(j.company || '')}</div></td>
+      <td><div>${esc(j.location || '')}</div><div class="c">${esc(j.workType || '')}</div></td>
+      <td>${esc(salaryText(j))}</td>
+      <td><a href="${esc(j.url)}" target="_blank" rel="noopener noreferrer">${esc(j.platform || 'open')} ↗</a>${j.companyUrl ? `<div class="c"><a href="${esc(j.companyUrl)}" target="_blank" rel="noopener noreferrer">company form ↗</a></div>` : ''}</td></tr>`).join('');
+    svPicked();
+  }
+  const svSelected = () => [...document.querySelectorAll('#svList [data-pick]:checked')].map((b) => Number(b.closest('tr').dataset.i));
+  function svPicked() {
+    const n = svSelected().length;
+    $('svAdd').disabled = !n || !$('svProfile').value;
+    $('svAdd').textContent = n ? `Add ${n} to my queue` : 'Add to my queue';
+  }
+  $('svList').addEventListener('change', svPicked);
+  $('svAll').onchange = () => { document.querySelectorAll('#svList [data-pick]:not(:disabled)').forEach((b) => { b.checked = $('svAll').checked; }); svPicked(); };
+  $('svAdd').onclick = async () => {
+    const items = svSelected();
+    if (!items.length || !$('svProfile').value) return;
+    $('svAdd').disabled = true;
+    try {
+      const r = await api(`/api/shares/view/${encodeURIComponent(sv.token)}/import`, { method: 'POST', body: { profileId: $('svProfile').value, items } });
+      flash(`Added ${plural(r.added, 'job')} to your queue${r.duplicates ? ` · ${r.duplicates} already yours` : ''}${r.blocked ? ` · ${r.blocked} on sites you blocked` : ''}.`, false, 8000);
+      counts();
+      await showShareView(sv.token);
+    } catch (e) { flash(e.message, true); svPicked(); }
+  };
+
+  // export / import
+  const exportUrl = (kind) => `/api/me/links.${kind}${$('xExportProfile').value ? `?profile=${encodeURIComponent($('xExportProfile').value)}` : ''}`;
+  $('xJson').onclick = () => download(exportUrl('json'));
+  $('xCsv').onclick = () => download(exportUrl('csv'));
+  $('xFile').onchange = async () => {
+    const file = $('xFile').files[0];
+    $('xFile').value = '';
+    const pid = $('xImportProfile').value;
+    if (!file) return;
+    if (!pid) { $('xMsg').textContent = 'Create a profile first: imported jobs go into a profile\'s queue.'; return; }
+    if (file.size > 2_500_000) { $('xMsg').textContent = 'That file is too big (2.5 MB at most): split it.'; return; }
+    $('xMsg').textContent = `Importing ${file.name}…`;
+    try {
+      const r = await api(`/api/profiles/${encodeURIComponent(pid)}/import`, { method: 'POST', body: { text: await file.text() } });
+      $('xMsg').textContent = `${file.name}: ${plural(r.added, 'job')} added to the queue`
+        + `${r.duplicates ? ` · ${plural(r.duplicates, 'duplicate')} left out (already in your links or twice in the file)` : ''}`
+        + `${r.blocked ? ` · ${r.blocked} on sites you blocked` : ''}${r.invalid ? ` · ${r.invalid} rows without a title or link` : ''}.`;
+      counts();
+      loadShared().catch(() => {});
+    } catch (e) { $('xMsg').textContent = e.message; }
+  };
+
   async function showAccount() {
     const [{ user }, gmail, { profiles }, { keys }, blocks] = await Promise.all([api('/api/me'), api('/api/gmail'), api('/api/profiles'),
       api('/api/me/keys'), api('/api/me/blocked-sites').catch(() => null)]);

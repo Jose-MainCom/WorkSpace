@@ -34,6 +34,7 @@ import { redisConfigured } from './redis.js';
 import { setupWarnings } from './platform.js';
 import { withUserKeys, ownKeyNames } from './user-keys.js';
 import { withUserBlocks } from './blocked-sites.js';
+import { shareJobs, withSharedPrefs } from './shared-links.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -211,7 +212,7 @@ async function sitesRoute(req, res, url) {
   return send(res, 405, 'Method not allowed');
 }
 
-async function search(opts) {
+async function search(opts, user = null) {
   // (a customer's own API keys are not in the JSON: searches with different keys don't share a run)
   const key = `${JSON.stringify(opts)}|${ownKeyNames(opts)}`;
   if (!inflight.has(key)) {
@@ -219,7 +220,9 @@ async function search(opts) {
       try {
         const waitMs = (opts.wide ? Math.max(WIDE_WAIT_SECONDS, SEARCH_WAIT_SECONDS) : SEARCH_WAIT_SECONDS) * 1000;
         const { jobs: raw, status } = await fetchAllDetailed(opts, cache, { waitMs });
-        const jobs = filterJobs(raw, opts).map(({ description, ...j }) => j); // keep responses small
+        const all = filterJobs(raw, opts);
+        try { shareJobs(all, user); } catch (e) { console.warn(`[shared] ${e.message}`); } // JobLink Shared: paid finds for everyone
+        const jobs = all.map(({ description, ...j }) => j); // keep responses small
         return { count: jobs.length, fetched: raw.length, status, jobs };
       } finally {
         inflight.delete(key);
@@ -283,12 +286,12 @@ async function handle(req, res) {
     let opts;
     try {
       // the customer's own keys, and the job sites they blocked (Settings)
-      opts = withUserBlocks(withUserKeys(buildOptions(Object.fromEntries(url.searchParams)), user), user);
+      opts = withSharedPrefs(withUserBlocks(withUserKeys(buildOptions(Object.fromEntries(url.searchParams)), user), user), user);
     } catch (e) {
       if (e instanceof UserError) return send(res, 400, { error: e.message });
       throw e;
     }
-    const result = await search(opts);
+    const result = await search(opts, user);
     if (url.pathname.endsWith('.csv')) {
       const name = `jobs-${opts.stack.join('-').replace(/[^a-z0-9-]/gi, '')}-${new Date().toISOString().slice(0, 10)}.csv`;
       return send(res, 200, jobsToCsv(result.jobs), {

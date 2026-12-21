@@ -121,7 +121,7 @@ export class Collection {
   }
 }
 
-const NAMES = ['users', 'profiles', 'matches'];
+const NAMES = ['users', 'profiles', 'matches', 'shared', 'shares'];
 let db = null;
 /** { users, profiles, matches } — opened on first use, from DATA_DIR (or Redis, see syncDb). */
 export function getDb() {

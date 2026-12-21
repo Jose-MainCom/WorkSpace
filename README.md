@@ -123,9 +123,21 @@ What "Testing" means:
   - other skills and a minimum fit %, used to rank the queue by fit (filled by **Fill from resume**);
   - standard form answers: work authorization, sponsorship, relocation, notice period, salary expectation;
   - a cover-letter template with placeholders like `{company}`, `{title}`, `{matched}` and `{fullName}`.
-- **Autopilot:** with it on, the profile's search runs every 1–24 hours. Up to N new matching jobs go
+- **Autopilot:** with it on, the profile's search runs every 1–24 hours, or on **set days and times** (for example
+  Mon, Wed, Fri at 09:00 in your time zone; up to 4 times a day). Up to N new matching jobs go
   into the profile's **apply queue**. Each job comes with its cover letter filled in and the form
   answers ready to copy. Jobs already in the queue are never added twice. **Search now** runs it on demand.
+- **JobLink Shared** (Settings): jobs that members' paid job APIs found (JSearch, SerpApi, Google, Adzuna…) are
+  shared for 14 days (`SHARED_LINK_DAYS`, at most `SHARED_LINK_MAX` 2000), so nobody pays twice for the same job.
+  Only the public listing is shared (title, company, link, place, pay), never who found it or anything from their
+  profiles. Each member chooses whether to share, whether their searches use the shared links (a free `shared`
+  source), and whether scheduled runs skip the paid APIs when shared links and free sources already fill a run
+  ("Save credits"). The Overview shows how many new shared links fit your profiles; pick them and add them to a
+  queue. **Share a link**: make a web link to your job links (all profiles or one, not-applied-yet or all, for 1–90
+  days) and send it to other members; they open it in their browser (signed in), see the jobs and add the ones they
+  want to their own queue. The link holds a copy of the listings only (no statuses, notes, letters or email; it shows
+  your first name), counts opens and adds, and can be turned off any time. The same page **exports** your job links (JSON or CSV) and **imports** them (JSON from Job Collector, or any
+  CSV with title and url columns): a job you already have in any profile is never imported again.
 - **Apply queue:**
   1. Open the job.
   2. Copy the cover letter and answers into the application form.

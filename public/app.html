@@ -27,6 +27,7 @@
   <!-- ============================================================ overview -->
   <section id="view-overview" class="view" hidden>
     <div class="setup-notes" data-setup></div>
+    <div id="sharedAlert" hidden></div>
     <div class="kpis" id="kpis"></div>
     <div class="section-title"><h2>Your workflow</h2><span class="meta">Each step feeds the next: set it up once, then work the queue.</span></div>
     <div class="flow" id="flow"></div>
@@ -212,9 +213,30 @@
           <div class="sec-head"><span class="n">6</span><div><h3>Autopilot</h3><p>Search on a schedule and fill the apply queue. It never applies for you.</p></div></div>
           <div class="row">
             <div class="field"><label class="check"><input type="checkbox" id="autoOn"> Search automatically and fill the apply queue</label></div>
-            <div class="field small"><label for="autoEvery">Every</label>
+            <div class="field small"><label for="autoMode">When</label>
+              <select id="autoMode"><option value="every">Every few hours</option><option value="weekly">Days and times</option></select></div>
+            <div class="field small" id="autoEveryBox"><label for="autoEvery">Every</label>
               <select id="autoEvery"><option value="1">1 hour</option><option value="3">3 hours</option><option value="6" selected>6 hours</option><option value="12">12 hours</option><option value="24">24 hours</option></select></div>
             <div class="field small"><label for="autoMax">New jobs per run (max)</label><input id="autoMax" type="number" min="1" max="100" value="25"></div>
+          </div>
+          <div class="sched" id="autoWeekly" hidden>
+            <div class="row">
+              <div class="field"><span class="label">Days</span>
+                <div class="toggles" id="autoDays" role="group" aria-label="Days of the week">
+                  <button type="button" class="toggle" data-v="1">Mon</button><button type="button" class="toggle" data-v="2">Tue</button>
+                  <button type="button" class="toggle" data-v="3">Wed</button><button type="button" class="toggle" data-v="4">Thu</button>
+                  <button type="button" class="toggle" data-v="5">Fri</button><button type="button" class="toggle" data-v="6">Sat</button>
+                  <button type="button" class="toggle" data-v="0">Sun</button>
+                </div>
+                <div class="sched-quick"><button type="button" class="aa-link" data-days="1,2,3,4,5">Weekdays</button> · <button type="button" class="aa-link" data-days="0,1,2,3,4,5,6">Every day</button> · <button type="button" class="aa-link" data-days="0,6">Weekends</button></div></div>
+            </div>
+            <div class="row">
+              <div class="field"><span class="label">Times <span class="opt">up to 4 a day</span></span>
+                <div class="sched-times" id="autoTimes"></div>
+                <button type="button" class="aa-link" id="autoTimeAdd">+ Add a time</button></div>
+              <div class="field"><label for="autoTz">Time zone</label><select id="autoTz"></select></div>
+            </div>
+            <p class="meta" id="autoNext" aria-live="polite"></p>
           </div>
           <div class="row">
             <div class="field"><label for="autoDepth">Scheduled runs search</label>
@@ -539,6 +561,100 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
   </section>
 
   <!-- ============================================================ account -->
+  <section id="view-shared" class="view" hidden>
+    <div class="settings-grid">
+      <div class="panel feature wide" id="shPanel">
+        <h3>🔗 Shared job links</h3>
+        <p class="hint">Jobs that members' paid job-search APIs found (JSearch, SerpApi, Google, Adzuna…) are shared here for
+          <span data-shdays>14</span> days, so nobody pays twice for the same job. Only the public listing is shared: title, company,
+          link, place and pay. Never who found it, nor anyone's profiles, resumes, statuses or letters.</p>
+        <div class="sh-settings">
+          <label class="check"><input type="checkbox" id="shShare"> Share the jobs my searches find through paid APIs</label>
+          <label class="check"><input type="checkbox" id="shUse"> Use shared links in my searches and autopilot (free)</label>
+          <label class="check"><input type="checkbox" id="shSave"> Save credits: scheduled runs skip the paid APIs when shared links and free sources already give a full run of new jobs</label>
+        </div>
+        <div class="sh-bar">
+          <input type="search" id="shQ" placeholder="Search title, company, place, skill…" aria-label="Search shared links">
+          <select id="shFilter" aria-label="Show">
+            <option value="fit">Fit my profiles</option><option value="new">New since my last visit</option><option value="all">All shared links</option>
+          </select>
+          <span class="meta" id="shCount" aria-live="polite"></span>
+        </div>
+        <div class="sh-actions">
+          <label class="check"><input type="checkbox" id="shAll"> Select all on this page</label>
+          <label for="shProfile" class="meta">Add selected to</label> <select id="shProfile"></select>
+          <button type="button" class="primary" id="shAdd" disabled>Add to my queue</button>
+          <button type="button" class="btn danger" id="shClear" hidden>Clear all (admin)</button>
+        </div>
+        <div class="site-table-wrap"><table class="site-table sh-table">
+          <thead><tr><th></th><th>Job</th><th>Where</th><th>Pay</th><th>Link</th><th>Shared</th></tr></thead>
+          <tbody id="shList"></tbody>
+        </table></div>
+        <div class="pager" id="shPager"></div>
+      </div>
+      <div class="panel feature wide" id="sharePanel">
+        <h3>🌐 Share a link with other members</h3>
+        <p class="hint">Make a web link to your job links and send it to anyone with an account on this service. They open it in
+          their browser, see the jobs and add the ones they want to their own queue (never one they already have). The link
+          holds a copy of the listings (title, company, links, place, pay) as they are now: never your statuses, notes,
+          letters or email; it shows your first name. Turn it off any time.</p>
+        <div class="row">
+          <div class="field"><label for="slProfile">Jobs from</label><select id="slProfile"></select></div>
+          <div class="field"><label for="slWhich">Which jobs</label>
+            <select id="slWhich"><option value="open">Not applied yet (new and saved)</option><option value="all">Every job found</option></select></div>
+          <div class="field small"><label for="slDays">Works for</label>
+            <select id="slDays"><option value="1">1 day</option><option value="7">7 days</option><option value="30" selected>30 days</option><option value="90">90 days</option></select></div>
+        </div>
+        <div class="row">
+          <div class="field"><label for="slTitle">Title <span class="opt">what they see</span></label><input id="slTitle" maxlength="100" placeholder="e.g. Remote React jobs, December"></div>
+          <div class="field"><label for="slNote">Note <span class="opt">optional</span></label><input id="slNote" maxlength="500" placeholder="e.g. These fit our team's stack"></div>
+        </div>
+        <div class="actions"><button type="button" class="primary" id="slCreate">Create share link</button></div>
+        <div class="sl-made" id="slMade" hidden>
+          <input id="slUrl" readonly aria-label="Share link">
+          <button type="button" class="btn" id="slCopy">Copy link</button>
+          <button type="button" class="btn" id="slNative" hidden>Share…</button>
+        </div>
+        <div class="site-table-wrap"><table class="site-table" id="slTable" hidden>
+          <thead><tr><th>Your share links</th><th class="num">Jobs</th><th class="num">Opened</th><th class="num">Added</th><th>Works until</th><th></th></tr></thead>
+          <tbody id="slList"></tbody>
+        </table></div>
+      </div>
+      <div class="panel feature wide" id="xferPanel">
+        <h3>Export and import job links</h3>
+        <p class="hint">Download your found jobs as JSON or CSV (title, company, links, place, pay, status), or import a file
+          from Job Collector or any CSV with <b>title</b> and <b>url</b> columns. A job you already have in any of your profiles
+          (same link, or same title and company) is never imported again, nor twice from one file.</p>
+        <div class="row">
+          <div class="field"><label for="xExportProfile">Export</label>
+            <div class="inline"><select id="xExportProfile"></select>
+              <button type="button" class="btn" id="xJson">⤓ JSON</button><button type="button" class="btn" id="xCsv">⤓ CSV</button></div></div>
+          <div class="field"><label for="xImportProfile">Import into</label>
+            <div class="inline"><select id="xImportProfile"></select>
+              <label class="btn" for="xFile">Choose file…</label><input type="file" id="xFile" accept=".json,.csv,application/json,text/csv" hidden></div></div>
+        </div>
+        <p class="meta" id="xMsg" role="status"></p>
+      </div>
+    </div>
+  </section>
+
+  <section id="view-share" class="view" hidden>
+    <div class="panel feature wide" id="svPanel">
+      <p class="meta" id="svFrom"></p>
+      <p id="svNote" class="sv-note" hidden></p>
+      <div class="sh-actions">
+        <label class="check"><input type="checkbox" id="svAll"> Select all</label>
+        <label for="svProfile" class="meta">Add to</label> <select id="svProfile"></select>
+        <button type="button" class="primary" id="svAdd" disabled>Add to my queue</button>
+        <span class="meta" id="svMsg" aria-live="polite"></span>
+      </div>
+      <div class="site-table-wrap"><table class="site-table sh-table">
+        <thead><tr><th></th><th>Job</th><th>Where</th><th>Pay</th><th>Link</th></tr></thead>
+        <tbody id="svList"></tbody>
+      </table></div>
+    </div>
+  </section>
+
   <section id="view-account" class="view" hidden>
     <div class="settings-grid">
       <div class="panel feature wide" id="keysPanel">

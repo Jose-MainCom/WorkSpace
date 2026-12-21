@@ -3,6 +3,7 @@
 
 import { buildOptions, UserError, list, parseMoney, REGIONS, WORK_TYPES, DEPTHS } from './options.js';
 import { getDb } from './store.js';
+import { cleanSchedule } from './schedule.js';
 
 export const MAX_PROFILES = () => Number(process.env.MAX_PROFILES_PER_USER || 5);
 
@@ -175,6 +176,8 @@ export function validateProfile(input = {}, old = {}) {
     // background, at most tailorMax a run. Applying stays a person's job.
     auto: {
       enabled: Boolean(v.auto?.enabled), everyHours, maxPerRun, depth: autoDepth(v.auto), wide: autoDepth(v.auto) !== 'standard',
+      // when: every `everyHours`, or (mode 'weekly') on fixed weekdays (0 = Sunday) and times in the zone `tz`
+      ...cleanSchedule(v.auto),
       tailor: ['letter', 'all'].includes(v.auto?.tailor) ? v.auto.tailor : 'off',
       tailorMax: Math.min(Math.max(Number(v.auto?.tailorMax ?? 5) || 5, 1), 20),
     },

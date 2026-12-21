@@ -56,7 +56,40 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   salary, since, sort) for `GET /api/profiles/:id/matches[.csv]` (+ `facets`, `matched`, `total`; `page`/`perPage` ->
   `page`, `pages`); UI toolbar + pager (`pg`, `renderPager`, per page in localStorage `jc.perPage`) in dashboard.js.
   ⚡ Auto apply works on the whole filtered stage (`loadPool`, limit 1000), not the page
-- `src/autopilot.js` — scheduler: runs due profiles, queues new matches (deduped); NEVER submits applications
+- `src/autopilot.js` — scheduler: runs due profiles, queues new matches (deduped); NEVER submits applications.
+  Schedules (2026-12-20 user request "fixed time and date based on weekdays"): `src/schedule.js` (pure) `cleanSchedule`
+  -> profile `auto.mode` every|weekly, `days` [0-6, 0 = Sun], `times` ['HH:MM' ≤4], `tz` (IANA, Intl-checked, else UTC);
+  `nextRun(auto, from)` (zone wall time -> UTC via Intl offsets, DST-safe), `scheduleText`. runProfile sets nextRunAt by
+  it; profile POST/PUT: weekly -> nextRunAt = next slot (not "now"), every -> null as before. Local ticks every minute;
+  Vercel only at its daily cron. Editor: When select, day chips (Weekdays/Every day/Weekends), time inputs, zone select
+  (browser zone first), next-run preview (dashboard `nextWeekly` mirrors the server rule)
+- `src/shared-links.js` — JobLink Shared (2026-12-20 user request: "broadcast… save their api credit"): collection
+  `shared` (store NAMES) of jobs from PAID_SOURCES (= adapters with needsKey; a test keeps them equal) found by any
+  member's search (server.js `search(opts, user)`) or autopilot run: listing fields only + 400-char snippet, `seen`,
+  lastSeenAt (bumped ≤ hourly), never who found it. Pruned after SHARED_LINK_DAYS (14) / past SHARED_LINK_MAX (2000).
+  `sharedSource` (ALL_SOURCES.shared, free, noCache; source 'shared', `via`) feeds every search unless the member's
+  `user.shared.use` is false (`withSharedPrefs` -> opts.noShared); filterJobs prefers a search's own copy over the
+  shared one. `user.shared` {share, use, saveCredits (all default on), seenAt}. Save credits: scheduled runs
+  (`fetchForRun`) ask free sources + shared first and the paid ones only if fewer than maxPerRun new jobs (paid status
+  "not asked: … credits saved"); manual "Search now" always asks all. Routes: `GET /api/shared` (q, fit=1, new=1,
+  page; items have `have`/`fits`/`isNew`), `GET /api/shared/summary` {fresh, fitting} (nav badge, Overview
+  `#sharedAlert`), `POST /api/shared/seen`, `PUT /api/me/shared`, `DELETE /api/shared` (admin), import picked ones via
+  `POST /api/profiles/:id/import {sharedIds}`. UI: Settings → JobLink Shared (`#shared`, dashboard `showShared`)
+- `src/link-transfer.js` — export/import of a member's links: `GET /api/me/links.json|csv[?profile=]` (exportRows: no
+  notes/letters/descriptions; CSV formula cells prefixed with '), `POST /api/profiles/:id/import {text}` (parseLinks:
+  our JSON, a JSON array or CSV with title + url headers; ≤ MAX_IMPORT 1000; http(s) links only) -> `importJobs`: skips
+  any job the profile OWNER has in any profile (urlKey/titleKey) and repeats in the file, refits, queueJobs (blocked
+  sites dropped). Returns {added, duplicates, blocked, invalid}
+- `src/share-links.js` — share links (2026-12-20 user request "share online in the web browser to other users of this
+  service"): collection `shares` {token (18 random bytes base64url), ownerId, ownerName (first name only), title, note,
+  links (a COPY of ≤ MAX_SHARE_LINKS 500 listings: no status/notes/letters/descriptions/email), expiresAt (SHARE_DAYS
+  1/7/30/90), views, adds, revoked}; ≤ MAX_ACTIVE_SHARES 20 working ones per member. Routes: `GET|POST /api/shares`
+  ({profileId?, statuses?, matchIds?, title, note, days}), `DELETE /api/shares/:id` (owner/admin: revoke),
+  `GET /api/shares/view/:token` (any approved member; links with `have`; views counted when not the owner),
+  `POST /api/shares/view/:token/import {profileId, items?}` (importedJob + importJobs: never one they have). URL =
+  `/app.html#share/<token>` (signed-out visitors go through login `?next=` and come back). UI: JobLink Shared →
+  "Share a link with other members" (create, Copy link, navigator.share, list with Opened/Added, Turn off);
+  `#share/<token>` view (dashboard `showShareView`)
 - `src/resume-text.js` — PDF (objects, ObjStm, Flate/ASCII85, ToUnicode CMaps) / DOCX (mini zip) / txt → text; all inflates capped
 - `src/skills.js` + `src/skills-data.js` — skills catalog, `readResume`, `jobFit` (title 3 / tags 2 / description 1;
   "strict" aliases like Go/Express/REST only count when written that way, never from descriptions; description skills

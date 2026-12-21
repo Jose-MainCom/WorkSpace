@@ -74,7 +74,7 @@ test('search: strict salary and second call is cached', async () => {
   const d = JSON.parse((await get('/api/search?stack=react&strict=1')).body);
   assert.ok(d.jobs.every((j) => j.salaryMin != null || j.salaryMax != null));
   const d2 = JSON.parse((await get('/api/search?stack=react&strict=1&exclude=intern')).body);
-  assert.ok(d2.status.filter((s) => s.ok).every((s) => s.cached));
+  assert.ok(d2.status.filter((s) => s.ok && s.source !== 'shared').every((s) => s.cached), 'the shared pool is read directly');
 });
 
 test('search: Indeed / ZipRecruiter links come first and duplicates collapse', async () => {

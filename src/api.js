@@ -77,12 +77,18 @@ import {
 } from './auth.js';
 import { getDb, storageMode } from './store.js';
 import { UserError } from './options.js';
-import { validateProfile, profilesFor, canAccess, MAX_PROFILES, resumeFileName, coverLetterFileName } from './profiles.js';
+import { validateProfile, profilesFor, canAccess, MAX_PROFILES, resumeFileName, coverLetterFileName, searchOptions } from './profiles.js';
+import { sharedLinks, sharedAsJob, sharedPrefs, SHARED_DAYS } from './shared-links.js';
+import { exportRows, exportJson, exportCsv, parseLinks, importJobs, importedJob } from './link-transfer.js';
+import { createShare, ownShares, shareByToken, pruneShares } from './share-links.js';
+import { filterJobs } from './collect.js';
+import { withUserBlocks } from './blocked-sites.js';
 import { applyCheck, withConfirmed } from './apply-check.js';
 import { findMatchForUrl, autofillData, learnAnswers, cleanLearned, pageJob } from './apply-lookup.js';
 import { answerQuestions, skillNotes } from './form-answers.js';
 import { preflightForm, answerGaps } from './form-preflight.js';
 import { runProfile, queueJobs, MATCH_STATUSES } from './autopilot.js';
+import { nextRun, scheduleText } from './schedule.js';
 import { resumeText, ResumeError, MAX_UPLOAD } from './resume-text.js';
 import { readResume, jobFit, candidateFrom } from './skills.js';
 import { handleGoogle, googleConfigured, googleSignin } from './google.js';
@@ -124,7 +130,7 @@ function profileView(p, { withStats = true } = {}) {
   const counts = {};
   const blocked = ownerBlocks(p);
   for (const m of getDb().matches.filter((x) => x.profileId === p.id && !hiddenMatch(x, blocked))) counts[m.status] = (counts[m.status] || 0) + 1;
-  return { ...p, counts };
+  return { ...p, counts, scheduleText: scheduleText(p.auto) };
 }
 
 /**
@@ -161,7 +167,8 @@ export async function handleApi(req, res, url, ctx) {
     // ------------------------------------------------------------ everything below needs an approved account
     const isAccountRoute = pathname === '/api/me' || pathname.startsWith('/api/me/')
       || pathname.startsWith('/api/profiles') || pathname.startsWith('/api/matches/') || pathname.startsWith('/api/admin/')
-      || pathname === '/api/resume/parse' || pathname === '/api/gmail' || pathname.startsWith('/api/gmail/');
+      || pathname === '/api/resume/parse' || pathname === '/api/gmail' || pathname.startsWith('/api/gmail/')
+      || pathname === '/api/shared' || pathname.startsWith('/api/shared/') || pathname === '/api/shares' || pathname.startsWith('/api/shares/');
     if (!isAccountRoute) return false;
     if (!user) return json(res, 401, { error: 'Please log in.' }), true;
 
@@ -204,6 +211,104 @@ export async function handleApi(req, res, url, ctx) {
       if (r.bad.length) throw new UserError(`Not a job site: ${r.bad.slice(0, 3).join(', ')} (use a name like LinkedIn or a domain like dice.com).`);
       const u = getDb().users.update(user.id, { blockedSites: r.sites });
       return json(res, 200, { sites: u.blockedSites }), true;
+    }
+
+    // ------------------------------------------------------------ JobLink Shared: every member's paid finds
+    if (pathname === '/api/me/shared' && m === 'PUT') {
+      const b = await readJson(req);
+      const cur = user.shared || {};
+      const next = { ...cur };
+      for (const k of ['share', 'use', 'saveCredits']) if (typeof b[k] === 'boolean') next[k] = b[k];
+      const u = getDb().users.update(user.id, { shared: next });
+      return json(res, 200, { settings: sharedPrefs(u) }), true;
+    }
+    if (pathname === '/api/shared/seen' && m === 'POST') {
+      getDb().users.update(user.id, { shared: { ...(user.shared || {}), seenAt: new Date().toISOString() } });
+      return json(res, 200, { ok: true }), true;
+    }
+    if (pathname === '/api/shared/summary' && m === 'GET') {
+      return json(res, 200, sharedSummary(user)), true;
+    }
+    if (pathname === '/api/shared' && m === 'GET') {
+      return json(res, 200, sharedList(user, url.searchParams)), true;
+    }
+    if (pathname === '/api/shared' && m === 'DELETE') {
+      if (user.role !== 'admin') return json(res, 403, { error: 'Only an admin can clear the shared links.' }), true;
+      const n = getDb().shared.removeWhere(() => true);
+      return json(res, 200, { removed: n }), true;
+    }
+
+    // ------------------------------------------------------------ share links: a web link to some of my job links
+    if (pathname === '/api/shares' && m === 'GET') {
+      return json(res, 200, { shares: ownShares(user) }), true;
+    }
+    if (pathname === '/api/shares' && m === 'POST') {
+      if (ctx.rateLimited(`share:${user.id}`, 20)) return json(res, 429, { error: 'Too many share links: wait a minute.' }), true;
+      const b = await readJson(req);
+      const own = profilesFor(user).filter((p) => p.userId === user.id);
+      const pid = String(b.profileId || '');
+      const chosen = pid ? own.filter((p) => p.id === pid) : own;
+      if (pid && !chosen.length) return json(res, 404, { error: 'No such profile.' }), true;
+      const ids = new Set(chosen.map((p) => p.id));
+      const statuses = Array.isArray(b.statuses) && b.statuses.length ? new Set(b.statuses.map(String)) : null;
+      const pick = Array.isArray(b.matchIds) ? new Set(b.matchIds.map(String)) : null;
+      const list = getDb().matches.filter((x) => ids.has(x.profileId) && (!statuses || statuses.has(x.status)) && (!pick || pick.has(x.id)))
+        .sort((a, c) => (c.job?.fit || 0) - (a.job?.fit || 0) || (c.createdAt || '').localeCompare(a.createdAt || ''));
+      pruneShares();
+      const s = createShare(user, list, { title: b.title, days: b.days, note: b.note });
+      return json(res, 201, { share: ownShares(user).find((x) => x.id === s.id) }), true;
+    }
+    if (seg[1] === 'shares' && seg[2] && seg.length === 3 && m === 'DELETE') {
+      const s = getDb().shares.get(seg[2]);
+      if (!s || (s.ownerId !== user.id && user.role !== 'admin')) return json(res, 404, { error: 'No such share link.' }), true;
+      getDb().shares.update(s.id, { revoked: true });
+      return json(res, 200, { ok: true }), true;
+    }
+    // opening a share link (any approved member): the jobs, each marked when it's already theirs
+    if (seg[1] === 'shares' && seg[2] === 'view' && seg[3] && seg.length === 4 && m === 'GET') {
+      const s = shareByToken(seg[3]);
+      if (!s) return json(res, 404, { error: 'This share link doesn\'t work any more: it expired or its owner turned it off.' }), true;
+      if (s.ownerId !== user.id) getDb().shares.update(s.id, { views: (s.views || 0) + 1 });
+      const known = knownKeys(user);
+      const links = s.links.map((j, i) => {
+        const tk = `${j.title}|${j.company || ''}`.toLowerCase().replace(/\s+/g, ' ');
+        return { i, ...j, have: known.has(normalizeUrl(j.url)) || known.has(tk) };
+      });
+      return json(res, 200, { title: s.title, note: s.note, from: s.ownerName, mine: s.ownerId === user.id, createdAt: s.createdAt, expiresAt: s.expiresAt, links }), true;
+    }
+    if (seg[1] === 'shares' && seg[2] === 'view' && seg[3] && seg[4] === 'import' && m === 'POST') {
+      if (ctx.rateLimited(`import:${user.id}`, 20)) return json(res, 429, { error: 'Too many imports: wait a minute.' }), true;
+      const s = shareByToken(seg[3]);
+      if (!s) return json(res, 404, { error: 'This share link doesn\'t work any more: it expired or its owner turned it off.' }), true;
+      const b = await readJson(req);
+      const p = getDb().profiles.get(String(b.profileId || ''));
+      if (!p || !canAccess(user, p)) return json(res, 404, { error: 'No such profile.' }), true;
+      const want = Array.isArray(b.items) ? new Set(b.items.map(Number)) : null;
+      const jobs = s.links.filter((_, i) => !want || want.has(i)).map((j) => importedJob(j)).filter(Boolean)
+        .map((j) => ({ ...j, source: 'share', id: `share:${s.id}:${j.id}` }));
+      const r = importJobs(user, p, jobs, { reason: 'share' });
+      if (r.added && s.ownerId !== user.id) getDb().shares.update(s.id, { adds: (s.adds || 0) + r.added });
+      return json(res, 200, { added: r.added, duplicates: r.duplicates, blocked: r.blocked }), true;
+    }
+
+    // ------------------------------------------------------------ export the member's job links (JSON / CSV)
+    const exp = pathname.match(/^\/api\/me\/links\.(json|csv)$/);
+    if (exp && m === 'GET') {
+      const { profiles, matches } = getDb();
+      const own = profilesFor(user);
+      const pid = url.searchParams.get('profile') || '';
+      const chosen = pid ? own.filter((p) => p.id === pid) : own;
+      if (pid && !chosen.length) return json(res, 404, { error: 'No such profile.' }), true;
+      const ids = new Set(chosen.map((p) => p.id));
+      const rows = exportRows(matches.filter((x) => ids.has(x.profileId)), new Map(chosen.map((p) => [p.id, p])));
+      const body = Buffer.from(exp[1] === 'json' ? exportJson(rows) : `\uFEFF${exportCsv(rows)}`);
+      const name = `job-links${pid ? `-${String(profiles.get(pid)?.label || 'profile').replace(/[^\w-]+/g, '-').slice(0, 40)}` : ''}-${new Date().toISOString().slice(0, 10)}.${exp[1]}`;
+      res.writeHead(200, {
+        'Content-Type': exp[1] === 'json' ? 'application/json; charset=utf-8' : 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="${name}"`, 'Content-Length': body.length, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+      });
+      res.end(body);
+      return true;
     }
 
     if (pathname === '/api/me/google' && m === 'DELETE') {
@@ -350,7 +455,9 @@ export async function handleApi(req, res, url, ctx) {
       if (user.role !== 'admin' && profiles.filter((p) => p.userId === user.id).length >= limit) {
         throw new UserError(`You can have up to ${limit} profiles.`);
       }
-      const p = profiles.insert({ userId: user.id, ...validateProfile(await readJson(req)) });
+      const v = validateProfile(await readJson(req));
+      // a weekly schedule waits for its first day and time; "every N hours" runs at the next scheduler pass
+      const p = profiles.insert({ userId: user.id, ...v, ...(v.auto.enabled && v.auto.mode === 'weekly' && { nextRunAt: nextRun(v.auto, Date.now()) }) });
       return json(res, 201, { profile: profileView(p) }), true;
     }
     if (seg[1] === 'profiles' && seg[2]) {
@@ -373,14 +480,34 @@ export async function handleApi(req, res, url, ctx) {
         res.end(body);
         return true;
       }
+      // import job links into this profile's queue: a file (JSON / CSV) or picked JobLink Shared links; never a job the
+      // member already has in any profile
+      if (seg[3] === 'import' && m === 'POST') {
+        if (ctx.rateLimited(`import:${user.id}`, 20)) return json(res, 429, { error: 'Too many imports: wait a minute.' }), true;
+        const body = await readJson(req, 3_000_000);
+        let jobs;
+        let invalid = 0;
+        if (Array.isArray(body.sharedIds)) {
+          const want = new Set(body.sharedIds.map(String).slice(0, 1000));
+          jobs = sharedLinks().filter((s) => want.has(s.id)).map((s) => ({ ...sharedAsJob(s), source: 'shared' }));
+        } else {
+          ({ jobs, invalid } = parseLinks(body.text));
+        }
+        const r = importJobs(user, p, jobs, { reason: Array.isArray(body.sharedIds) ? 'shared' : 'import' });
+        return json(res, 200, { added: r.added, duplicates: r.duplicates, blocked: r.blocked, invalid, total: jobs.length + invalid }), true;
+      }
       if (seg.length === 3 && m === 'PUT') {
         const { userId, id, createdAt, lastRun, lastRunAt, nextRunAt, ...input } = await readJson(req);
         const next = validateProfile(input, p);
-        // Turning autopilot on (or changing its interval) schedules a run right away.
+        // Turning autopilot on (or changing its interval) schedules a run right away; a weekly schedule waits for its
+        // first day and time.
         const patch = { ...next };
         // the extension's saved form answers, edited in the profile editor (left out = kept as they are)
         if (input.learnedAnswers !== undefined) patch.learnedAnswers = cleanLearned(input.learnedAnswers);
-        if (next.auto.enabled && (!p.auto?.enabled || next.auto.everyHours !== p.auto?.everyHours)) patch.nextRunAt = null;
+        const when = (a) => JSON.stringify([a?.mode || 'every', a?.mode === 'weekly' ? [a.days, a.times, a.tz] : a?.everyHours]);
+        if (next.auto.enabled && (!p.auto?.enabled || when(next.auto) !== when(p.auto))) {
+          patch.nextRunAt = next.auto.mode === 'weekly' ? nextRun(next.auto, Date.now()) : null;
+        }
         const saved = profiles.update(p.id, patch);
         // the queued jobs' fit and "Before you apply" checks follow the profile as saved (skills, resume, years…);
         // only the jobs whose result changed are written
@@ -853,4 +980,53 @@ function extMatch(user, body) {
   const match = getDb().matches.get(id);
   const profile = match && getDb().profiles.get(match.profileId);
   return match && canAccess(user, profile) ? { match, profile } : null;
+}
+
+// ---------------------------------------------------------------- JobLink Shared views
+const titleKeyOf = (j) => `${j.title}|${j.company}`.toLowerCase().replace(/\s+/g, ' ');
+/** urlKey / titleKey of every job the member already has (any profile). */
+function knownKeys(user) {
+  const known = new Set();
+  for (const m of getDb().matches.filter((x) => x.userId === user.id)) { known.add(m.urlKey); known.add(m.titleKey); }
+  return known;
+}
+const isKnown = (known, s) => known.has(s.urlKey) || known.has(s.titleKey);
+/** Shared links that fit at least one of the member's profiles (their searches' filters and blocked sites). */
+function fitting(user, list) {
+  const ids = new Set();
+  for (const p of profilesFor(user)) {
+    let opts;
+    try { opts = withUserBlocks(searchOptions(p), user); } catch { continue; }
+    for (const j of filterJobs(list.map(sharedAsJob), opts)) ids.add(j.id.replace(/^shared:/, ''));
+  }
+  return ids;
+}
+/** For the badge and the Overview alert: links shared since the member last looked, and those that fit a profile. */
+export function sharedSummary(user) {
+  const prefs = sharedPrefs(user);
+  const since = prefs.seenAt || new Date(Date.now() - 3 * 86400_000).toISOString();
+  const all = sharedLinks();
+  const known = knownKeys(user);
+  const fresh = all.filter((s) => (s.createdAt || '') > since && !isKnown(known, s));
+  return { total: all.length, fresh: fresh.length, fitting: prefs.use ? fitting(user, fresh).size : 0, since, settings: prefs, days: SHARED_DAYS() };
+}
+/** The pool for Settings → JobLink Shared: q (words), fit=1 (fits a profile), new=1 (since last visit), page. */
+export function sharedList(user, q) {
+  const prefs = sharedPrefs(user);
+  const known = knownKeys(user);
+  let list = sharedLinks();
+  const since = prefs.seenAt || '';
+  if (q.get('new') === '1' && since) list = list.filter((s) => (s.createdAt || '') > since);
+  const words = String(q.get('q') || '').toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
+  if (words.length) list = list.filter((s) => { const t = `${s.job.title} ${s.job.company} ${s.job.location || ''} ${(s.job.tags || []).join(' ')}`.toLowerCase(); return words.every((w) => t.includes(w)); });
+  const fits = fitting(user, list);
+  if (q.get('fit') === '1') list = list.filter((s) => fits.has(s.id));
+  const per = Math.min(Math.max(Number(q.get('perPage')) || 50, 10), 200);
+  const pages = Math.max(1, Math.ceil(list.length / per));
+  const page = Math.min(Math.max(Number(q.get('page')) || 1, 1), pages);
+  const items = list.slice((page - 1) * per, page * per).map((s) => ({
+    id: s.id, job: s.job, via: s.source, seen: s.seen || 1, sharedAt: s.createdAt, lastSeenAt: s.lastSeenAt,
+    have: isKnown(known, s), fits: fits.has(s.id), isNew: Boolean(since) && (s.createdAt || '') > since,
+  }));
+  return { items, matched: list.length, total: sharedLinks().length, page, pages, perPage: per, settings: prefs, since, days: SHARED_DAYS() };
 }
