@@ -389,7 +389,7 @@ export async function handleApi(req, res, url, ctx) {
     if (pathname === '/api/me/tailor' && m === 'GET') return json(res, 200, tailorView(user)), true;
     if (pathname === '/api/me/tailor' && m === 'PUT') {
       const before = addedSkillLimit(tailorSettings(user));
-      const saved = saveTailorSettings(user, await readJson(req, 8000));
+      const saved = saveTailorSettings(user, await readJson(req, 40000));
       // a new number of added skills: the prepared jobs' resumes and checks follow it right away (free, no AI)
       let rechecked = null;
       if (addedSkillLimit(tailorSettings(saved)) !== before) {

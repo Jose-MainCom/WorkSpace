@@ -179,7 +179,7 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   zip, text), `GET /api/matches/:id/resume.*`, named like the uploaded resume (profile `resumeFileName`, set on upload,
   editable; profiles.js `resumeFileName()`, also the extension's attached file; else Name-Resume-Company). Rules resumes carry `v` (RULES_RESUME_VERSION); older ones are rebuilt
   on download (`refreshedRulesResume`).
-  Resume instructions: `settings.resumeInstructions` (≤5000 chars) appended to RESUME_RULES in <resume_instructions>.
+  Resume instructions: `settings.resumeInstructions` (≤10000 chars) appended to RESUME_RULES in <resume_instructions>.
   Resume mode (2026-12-21 user request "only my prompt, or my prompt + add missing skills"): `settings.resumeMode`
   builtin (default: RESUME_RULES + instructions) | prompt | prompt+skills (`RESUME_MODES`, `promptMode`). Prompt modes:
   `resumeSystem` = PROMPT_RESUME_RULES (facts + format only) + `<resume_prompt>`; the prompt is required (400 when
