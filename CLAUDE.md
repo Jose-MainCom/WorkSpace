@@ -42,7 +42,14 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   key, 100/day; getJson `hide` keeps the key out of error messages), `findwork` (Token auth, follows `next` on
   findwork.dev only). In USER_KEY_SERVICES (usajobs has an `email` field), testKey, quotaFromHeaders (fantastic
   x-api-jobs-* -> unit 'jobs'), SOURCE_SITES. Careerjet left out (docs unreachable 2026-12-20). Formats from docs
-  (Findwork's response fields NOT confirmed); NONE tested live
+  (Findwork's response fields NOT confirmed); NONE tested live.
+  `apify` (2026-12-21 user request "import apify.com api"): POST api.apify.com/v2/acts/<actor>/run-sync-get-dataset-items
+  (Bearer APIFY_TOKEN, body = actor input, retries 0: a rerun is billed), default actor
+  fantastic-jobs~career-site-job-listing-api (input timeRange/limit ≥10/titleSearch/locationSearch/
+  aiWorkArrangementFilter; output = Active Jobs DB fields -> `fantastic.map`), one run per search, APIFY_JOBS_LIMIT
+  50/deep 100. `apifyActor()`: APIFY_ACTOR override, actors naming LinkedIn/Indeed/Glassdoor/ZipRecruiter/Dice/… are
+  REFUSED (never allow job-board scraper actors). Quota = `GET /v2/users/me/limits` (free; user-keys `apifyLimits`,
+  unit 'USD', in refreshQuotas + Check). Formats from Apify's docs; NOT tested live
 - `src/sources/boards.js` — per-ATS adapters, per-board cache + background refresh, discovery (`discoverFromJobs`) and name guessing (`guessCompany`)
 - `src/sources/websearch.js` — Google web results via Serper / Brave / SerpApi(engine=google) (`SERPER_API_KEY`, `BRAVE_API_KEY`,
   `SERPAPI_KEY`): `site:` queries per group (linkedin, indeed, ziprecruiter, boards, more), only single-job pages kept,

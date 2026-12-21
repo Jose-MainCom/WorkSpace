@@ -426,9 +426,14 @@ More US job APIs, all official (each adds jobs; none resells scraped LinkedIn / 
 | USAJOBS | `USAJOBS_API_KEY` + `USAJOBS_EMAIL` | US federal government jobs | Free key |
 | Jooble | `JOOBLE_API_KEY` | US jobs from many sites (links open on Jooble) | 100 requests a day |
 | Findwork | `FINDWORK_API_KEY` | Software developer jobs | Free key |
+| Apify | `APIFY_TOKEN` | Jobs from company career sites and hiring systems (Greenhouse, Lever, Workday, Ashby…) through Fantastic.jobs' Career Site Job Listing actor; one run per search, up to `APIFY_JOBS_LIMIT` jobs (50) | $5 of credit a month on the free plan (about $4 per 1,000 jobs) |
 
 Customers can add their own keys for all of them in Settings → Gmail & account. These adapters follow each
 service's docs and haven't been tested with live keys yet.
+
+Apify runs only actors that read official job data. `APIFY_ACTOR` can name another actor with the same
+output fields; actors that scrape LinkedIn, Indeed, Glassdoor, ZipRecruiter, Dice and similar boards are refused.
+Settings shows the Apify credit left this month (Apify's free limits API; "Check" doesn't run an actor).
 
 Without any of these keys, you still get company career sites (the job-site DB) and the remote job
 boards. The page shows a notice when a site you prefer has no key behind it.

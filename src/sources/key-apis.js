@@ -8,6 +8,8 @@
 //   usajobs    USAJOBS: the US government's official job feed (federal jobs). Key + the email it was issued to.
 //   jooble     Jooble: jobs from many US sites; the jooble.org key covers the US only, 100 requests a day.
 //   findwork   Findwork.dev: software developer jobs (remote and on-site).
+//   apify      Apify: runs a job-data actor through Apify's official API (default: Fantastic.jobs' Career Site Job
+//              Listing actor = the same career-site / ATS jobs as Active Jobs DB, paid from the Apify account's credit).
 
 import { getJson, sleep } from './http.js';
 import { detectWorkType, parseSalary, toNum, decodeEntities } from '../normalize.js';
@@ -262,4 +264,64 @@ export const findwork = {
   },
 };
 
-export const KEY_APIS = { fantastic, usajobs, jooble, findwork };
+// ---------------------------------------------------------------- Apify (actors run through Apify's API)
+// POST https://api.apify.com/v2/acts/<user~actor>/run-sync-get-dataset-items?timeout=…&maxItems=…
+// Authorization: Bearer <token>; the JSON body is the actor's input; answers the run's dataset items (a JSON array).
+// The sync endpoint waits at most 300 s (then 408). Default actor fantastic-jobs~career-site-job-listing-api:
+// company career sites and ATSs (Greenhouse, Lever, Workday, Ashby…) with the Active Jobs DB fields (so
+// fantastic.map reads them), paid per job (about $4 per 1,000 from the Apify account's credit; the free plan has
+// $5 a month). So ONE run per search, all skills in `titleSearch`, at most APIFY_JOBS_LIMIT jobs (default 50; deep
+// 100; the actor's minimum is 10). APIFY_ACTOR may name another actor with that output format. Actors that scrape
+// job boards (LinkedIn, Indeed, Glassdoor, ZipRecruiter, Dice…) are refused: their terms forbid scraping, and
+// this service only uses official data.
+export const APIFY_DEFAULT_ACTOR = 'fantastic-jobs~career-site-job-listing-api';
+const SCRAPED_BOARDS = /linked-?in|indeed|glassdoor|zip-?recruiter|\bdice\b|lensa|monster|careerbuilder|simplyhired|jobgether|wellfound|angel-?list|upwork|jobright|google-?jobs/i;
+/** The actor to run ('user~name' or an actor ID) as { actor }, or { error } when it can't be used. */
+export function apifyActor(name = process.env.APIFY_ACTOR) {
+  const a = String(name || '').trim().replace('/', '~') || APIFY_DEFAULT_ACTOR;
+  if (!/^[\w.-]{1,63}~[\w.-]{1,63}$|^[A-Za-z0-9]{17}$/.test(a)) return { error: `APIFY_ACTOR "${a.slice(0, 80)}" is not an actor name (user~actor)` };
+  if (SCRAPED_BOARDS.test(a)) return { error: `the Apify actor ${a} scrapes a job board that forbids it; use ${APIFY_DEFAULT_ACTOR}` };
+  return { actor: a };
+}
+const apTerm = (t) => String(t).replace(/["'():*&|!<>]/g, ' ').replace(/\s+/g, ' ').trim();
+export const apify = {
+  name: 'apify',
+  byKeyword: true,
+  needsKey: true,
+  userKey: true,
+  enabled: (opts) => Boolean(apiKey(opts, 'APIFY_TOKEN')),
+  keyHint: 'APIFY_TOKEN (console.apify.com → Settings → API & Integrations)',
+  cacheKey: (o) => `${apifyActor().actor || ''}|${o.days && o.days <= 1 ? '24h' : '7d'}|${remoteOnly(o) ? 'remote' : ''}|${o.deep ? 'deep' : ''}`,
+  async fetch(opts) {
+    const { stack, country = 'us', days } = opts;
+    const { actor, error } = apifyActor();
+    if (error) throw new Error(error);
+    const limit = Math.min(Math.max(Number(process.env.APIFY_JOBS_LIMIT) || (opts.deep ? 100 : 50), 10), 1000);
+    const input = {
+      timeRange: days && days <= 1 ? '24h' : '7d',
+      limit,
+      titleSearch: [...new Set(stack.slice(0, 8).map(apTerm).filter(Boolean))],
+      descriptionType: 'text',
+    };
+    if (COUNTRY_NAME[country]) input.locationSearch = [COUNTRY_NAME[country]];
+    if (remoteOnly(opts)) input.aiWorkArrangementFilter = ['Remote OK', 'Remote Solely'];
+    const qs = new URLSearchParams({ timeout: '120', maxItems: String(limit), clean: 'true' });
+    const data = await getJson(`https://api.apify.com/v2/acts/${encodeURIComponent(actor)}/run-sync-get-dataset-items?${qs}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey(opts, 'APIFY_TOKEN')}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+      timeoutMs: 130000, // the run stops after 120 s (a slow run must not hold the whole search)
+      retries: 0, // a retried run is billed again
+      ...usage(opts, 'APIFY_TOKEN'),
+    });
+    const items = (Array.isArray(data) ? data : data.items || data.data?.items || []).filter((j) => j && j.url && j.title);
+    const note = [isOwnKey(opts, 'APIFY_TOKEN') ? 'your token' : '', actor !== APIFY_DEFAULT_ACTOR ? actor : ''].filter(Boolean).join(' · ');
+    return note ? { items, note } : items;
+  },
+  map(j) {
+    const job = fantastic.map(j);
+    return { ...job, source: 'apify', id: `apify:${j.id ?? j.url}`, title: decodeEntities(String(j.title || '')).trim(), company: j.organization || j.company || '' };
+  },
+};
+
+export const KEY_APIS = { fantastic, usajobs, jooble, findwork, apify };

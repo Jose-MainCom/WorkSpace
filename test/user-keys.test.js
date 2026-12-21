@@ -16,12 +16,12 @@ const tmp = mkdtempSync(path.join(tmpdir(), 'jc-keys-'));
 const SERPER = 'serper0123456789abcdef0123456789abcd';
 const AZ_ID = 'a1b2c3d4';
 const AZ_KEY = 'adzunakey0123456789abcdef01234567';
-let server; let alice; let bob;
+let server; let alice; let bob; let carol;
 
 before(async () => {
   installMockFetch();
   for (const k of ['SERPER_API_KEY', 'BRAVE_API_KEY', 'SERPAPI_KEY', 'JSEARCH_API_KEY', 'ADZUNA_APP_ID', 'ADZUNA_APP_KEY', 'WEB_SEARCH_PROVIDER',
-    'FANTASTIC_JOBS_API_KEY', 'USAJOBS_API_KEY', 'USAJOBS_EMAIL', 'JOOBLE_API_KEY', 'FINDWORK_API_KEY']) delete process.env[k];
+    'FANTASTIC_JOBS_API_KEY', 'USAJOBS_API_KEY', 'USAJOBS_EMAIL', 'JOOBLE_API_KEY', 'FINDWORK_API_KEY', 'APIFY_TOKEN', 'APIFY_ACTOR', 'APIFY_JOBS_LIMIT']) delete process.env[k];
   Object.assign(process.env, {
     DATA_DIR: tmp, SITES_DB: path.join(tmp, 'sites.json'),
     SITES_SEED: new URL('../dev/sites.demo.json', import.meta.url).pathname,
@@ -34,14 +34,14 @@ before(async () => {
   const base = `http://127.0.0.1:${server.address().port}`;
   const admin = client(base);
   assert.equal((await admin.post('/api/auth/login', { email: 'owner@example.com', password: 'owner-password-1' })).status, 200);
-  [alice, bob] = [client(base), client(base)];
-  for (const [c, name] of [[alice, 'alice'], [bob, 'bob']]) {
+  [alice, bob, carol] = [client(base), client(base), client(base)];
+  for (const [c, name] of [[alice, 'alice'], [bob, 'bob'], [carol, 'carol']]) {
     assert.equal((await c.post('/api/auth/register', { name, email: `${name}@example.com`, password: `${name}-password-1`, agree: true })).status, 201);
   }
   for (const u of (await admin.get('/api/admin/users?status=pending')).json.users) {
     assert.equal((await admin.patch(`/api/admin/users/${u.id}`, { status: 'approved' })).status, 200);
   }
-  for (const [c, name] of [[alice, 'alice'], [bob, 'bob']]) {
+  for (const [c, name] of [[alice, 'alice'], [bob, 'bob'], [carol, 'carol']]) {
     assert.equal((await c.post('/api/auth/login', { email: `${name}@example.com`, password: `${name}-password-1` })).status, 200);
   }
 });
@@ -152,7 +152,7 @@ test('every job-search key: listed, used for the customer, usage counted, credit
   const SA = 'serpapikey0123456789abcdef';
   let r = await alice.put('/api/me/keys', { jsearch: { key: JS }, serpapi: { key: SA } });
   assert.equal(r.status, 200);
-  assert.deepEqual(Object.keys(r.json.keys), ['serper', 'serpapi', 'jsearch', 'adzuna', 'brave', 'ziprecruiter', 'fantastic', 'usajobs', 'jooble', 'findwork', 'anthropic', 'gemini', 'groq', 'openrouter', 'openai', 'xai', 'mistral', 'deepseek']);
+  assert.deepEqual(Object.keys(r.json.keys), ['serper', 'serpapi', 'jsearch', 'adzuna', 'brave', 'ziprecruiter', 'fantastic', 'usajobs', 'jooble', 'findwork', 'apify', 'anthropic', 'gemini', 'groq', 'openrouter', 'openai', 'xai', 'mistral', 'deepseek']);
   assert.ok(Object.values(r.json.keys).every((k) => k.label && k.adds && k.free && k.fields));
 
   mockCalls.length = 0;
@@ -267,4 +267,66 @@ test('US job APIs (Active Jobs DB, USAJOBS, Jooble, Findwork): saved, used for s
   r = await bob.get('/api/search?stack=react&country=gb');
   assert.match(r.json.status.find((x) => x.source === 'usajobs').note, /US government jobs only/);
   await bob.put('/api/me/keys', { fantastic: { key: '' }, usajobs: { key: '', email: '' }, jooble: { key: '' }, findwork: { key: '' } });
+});
+
+test('Apify: one actor run per search with the customer\'s token, credit left, job-board scrapers refused', async () => {
+  const AP = 'apify_api_0123456789abcdefABCDEF';
+  let r = await carol.put('/api/me/keys', { apify: { key: AP } });
+  assert.equal(r.status, 200, r.body);
+  assert.ok(r.json.keys.apify.set);
+  assert.ok((await carol.get('/api/sources')).json.find((s) => s.name === 'apify').enabled);
+
+  mockCalls.length = 0;
+  r = await carol.get('/api/search?stack=react,node,c%23&work=remote,hybrid,onsite');
+  assert.equal(r.status, 200);
+  const st = r.json.status.find((x) => x.source === 'apify');
+  assert.ok(st.ok, JSON.stringify(st));
+  assert.ok(!r.body.includes(AP));
+  const runs = mockCalls.filter((c) => c.host === 'api.apify.com');
+  assert.equal(runs.length, 1, 'one run for all the skills (billed per job)');
+  const u = new URL(runs[0].url);
+  assert.equal(u.pathname, '/v2/acts/fantastic-jobs~career-site-job-listing-api/run-sync-get-dataset-items');
+  assert.equal(runs[0].method, 'POST');
+  assert.equal(runs[0].headers.Authorization, `Bearer ${AP}`);
+  assert.ok(!u.search.includes(AP), 'the token is never in the URL');
+  assert.equal(u.searchParams.get('maxItems'), '50');
+  const input = JSON.parse(runs[0].body);
+  assert.deepEqual(input, { timeRange: '7d', limit: 50, titleSearch: ['react', 'node', 'c#'], descriptionType: 'text', locationSearch: ['United States'] });
+
+  const jobs = r.json.jobs.filter((j) => j.source === 'apify');
+  const cedar = jobs.find((j) => j.company === 'Cedar Analytics');
+  assert.deepEqual([cedar.url, cedar.workType, cedar.salaryMin, cedar.platform], ['https://job-boards.greenhouse.io/cedaranalytics/jobs/7701', 'remote', 140000, 'greenhouse']);
+  const blue = jobs.find((j) => j.company === 'Bluefin Logistics');
+  assert.deepEqual([blue.workType, blue.salaryMin], ['onsite', 124800], '$60 an hour');
+
+  // remote only: the actor's work-arrangement filter
+  mockCalls.length = 0;
+  await carol.get('/api/search?stack=vue&work=remote');
+  assert.deepEqual(JSON.parse(mockCalls.find((c) => c.host === 'api.apify.com').body).aiWorkArrangementFilter, ['Remote OK', 'Remote Solely']);
+
+  // Check (free: the limits API, no run) and Settings show the dollars left
+  mockCalls.length = 0;
+  r = await carol.post('/api/me/keys/test', { service: 'apify' });
+  assert.equal(r.status, 200, r.body);
+  assert.match(r.json.note, /Apify works: \$3\.76 of \$5\.00 credit left this month/);
+  assert.ok(mockCalls.every((c) => !c.url.includes('run-sync')), 'the check runs no actor');
+  r = await carol.get('/api/me/keys');
+  assert.deepEqual([r.json.keys.apify.usage.quota.remaining, r.json.keys.apify.usage.quota.limit, r.json.keys.apify.usage.quota.unit], [3.76, 5, 'USD']);
+
+  // an actor that scrapes LinkedIn is refused; the search still works
+  process.env.APIFY_ACTOR = 'someone/linkedin-jobs-scraper';
+  mockCalls.length = 0;
+  r = await carol.get('/api/search?stack=svelte&work=remote,hybrid,onsite');
+  assert.equal(r.status, 200);
+  assert.match(r.json.status.find((x) => x.source === 'apify').error, /scrapes a job board/);
+  assert.ok(!mockCalls.some((c) => c.host === 'api.apify.com'));
+  process.env.APIFY_ACTOR = 'not an actor';
+  assert.match((await carol.post('/api/me/keys/test', { service: 'apify' })).json.note, /is not an actor name/);
+  delete process.env.APIFY_ACTOR;
+
+  // a refused token
+  await carol.put('/api/me/keys', { apify: { key: 'apify_bad_token_0123456789' } });
+  assert.equal((await carol.post('/api/me/keys/test', { service: 'apify' })).status, 400);
+  await carol.put('/api/me/keys', { apify: { key: '' } });
+  assert.equal((await carol.get('/api/me/keys')).json.keys.apify.set, false);
 });

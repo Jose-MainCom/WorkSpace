@@ -304,6 +304,21 @@ const KEY_API_FIXTURES = {
     { id: 7120000001, title: '<b>React</b> Developer', location: 'Phoenix, AZ', snippet: '&nbsp;...build <b>React</b> apps for our clinics. On-site in Phoenix...', salary: '$95k - $115k', source: 'careers.desertmed.com', type: 'Full-time', link: 'https://jooble.org/desc/7120000001', company: 'Desert Medical Group', updated: ago(1).slice(0, 19) },
     { id: 7120000002, title: 'Remote Node.js Engineer', location: 'Remote', snippet: 'Fully remote Node.js role...', salary: '', source: 'example-board.com', type: 'Contract', link: 'https://jooble.org/desc/7120000002', company: 'Granite Apps', updated: ago(2).slice(0, 19) },
   ] }),
+  // Apify: the limits API, and a run of the Career Site Job Listing actor (dataset items = Active Jobs DB fields).
+  // A token with "bad" in it gets a 401, an actor run with "broke" in its input a 402 (credit used up).
+  'api.apify.com': (u, init) => {
+    const auth = init.headers?.Authorization || '';
+    if (/bad/.test(auth)) return { __status: 401 };
+    if (u.pathname === '/v2/users/me/limits') {
+      return { data: { monthlyUsageCycle: { startAt: ago(10), endAt: ago(-20) }, limits: { maxMonthlyUsageUsd: 5, maxMonthlyActorComputeUnits: 25 }, current: { monthlyUsageUsd: 1.24, monthlyActorComputeUnits: 3.1 } } };
+    }
+    if (!/^\/v2\/acts\/[^/]+\/run-sync-get-dataset-items$/.test(u.pathname)) return { __status: 404 };
+    if (/broke/.test(init.body || '')) return { __status: 402 };
+    return [
+      { id: 2507111001, title: 'Senior Frontend Engineer, React', organization: 'Cedar Analytics', url: 'https://job-boards.greenhouse.io/cedaranalytics/jobs/7701', date_posted: ago(1).slice(0, 23), locations_normalized: ['Denver, Colorado, United States'], location_type: null, source: 'greenhouse', source_type: 'ats', ai_work_arrangement: 'Remote OK', ai_salary_min_value: 140000, ai_salary_max_value: 165000, ai_salary_unit_text: 'YEAR', ai_key_skills: ['React', 'TypeScript'], ai_employment_type: ['FULL_TIME'], description_text: 'Remote in the US or in our Denver office. React and TypeScript.' },
+      { id: 2507111002, title: 'Platform Engineer (Node.js)', organization: 'Bluefin Logistics', url: 'https://jobs.ashbyhq.com/bluefin/3f2e1d0c', date_posted: ago(3).slice(0, 23), locations_normalized: ['Atlanta, Georgia, United States'], location_type: null, source: 'ashby', source_type: 'ats', ai_work_arrangement: 'On-site', ai_salary_value: 60, ai_salary_unit_text: 'HOUR', ai_key_skills: ['Node.js', 'Kubernetes'], ai_employment_type: ['FULL_TIME'], description_text: 'On-site in Atlanta. Node.js services.' },
+    ];
+  },
   // Findwork.dev
   'findwork.dev': () => ({ count: 1, next: null, previous: null, results: [
     { id: 'fw-81234', role: 'Frontend Engineer (React)', company_name: 'Lattice Robotics', company_num_employees: '51-200', employment_type: 'full time', location: 'Seattle, WA', remote: true, logo: null, url: 'https://findwork.dev/81234/frontend-engineer-react-at-lattice-robotics', text: '<p>Remote-friendly. React, TypeScript and WebGL.</p>', date_posted: ago(2), keywords: ['react', 'typescript'], source: 'Hackernews' },

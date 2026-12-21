@@ -11,7 +11,7 @@ const env = (k, d) => (Number(process.env[k]) > 0 ? Number(process.env[k]) : d);
 export const SHARED_DAYS = () => env('SHARED_LINK_DAYS', 14);
 export const SHARED_MAX = () => env('SHARED_LINK_MAX', 2000);
 // the sources that cost API credits (test/shared-links.test.js keeps this equal to the adapters' `needsKey`)
-export const PAID_SOURCES = new Set(['adzuna', 'jsearch', 'serpapi', 'ziprecruiter', 'websearch', 'fantastic', 'usajobs', 'jooble', 'findwork']);
+export const PAID_SOURCES = new Set(['adzuna', 'jsearch', 'serpapi', 'ziprecruiter', 'websearch', 'fantastic', 'usajobs', 'jooble', 'findwork', 'apify']);
 const FIELDS = ['title', 'company', 'url', 'companyUrl', 'location', 'workType', 'salaryMin', 'salaryMax', 'currency', 'salaryText',
   'postedAt', 'platform', 'countries'];
 const titleKey = (j) => `${j.title}|${j.company}`.toLowerCase().replace(/\s+/g, ' ');

@@ -323,7 +323,7 @@
     $('countLabel').textContent = jobs.length === 1 ? 'job' : 'jobs';
     $('fetched').textContent = q ? `(of ${data.count} matching)` : `matched out of ${data.fetched} scanned`;
 
-    const SOURCE_LABEL = { boards: 'company boards', websearch: 'Google search', fantastic: 'Active Jobs DB', usajobs: 'USAJOBS', jooble: 'Jooble', findwork: 'Findwork' };
+    const SOURCE_LABEL = { boards: 'company boards', websearch: 'Google search', fantastic: 'Active Jobs DB', usajobs: 'USAJOBS', jooble: 'Jooble', findwork: 'Findwork', apify: 'Apify' };
     $('sources').innerHTML = data.status.map((s) => {
       const label = SOURCE_LABEL[s.source] || s.source;
       if (s.skipped && s.source === 'websearch' && /wider/.test(s.skipped)) return `<span class="src" title="${esc(s.skipped)}">Google search: pick Wider or Deep</span>`;

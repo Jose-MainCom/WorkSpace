@@ -2578,7 +2578,10 @@
     if (q && q.remaining != null) {
       const pct = q.limit ? Math.max(0, Math.min(100, Math.round((q.remaining / q.limit) * 100))) : null;
       const cls = q.remaining <= 0 || u.exhaustedAt ? 'out' : pct != null && pct < 20 ? 'low' : '';
-      parts.push(`<div class="big">${n0(q.remaining)}${q.limit ? ` of ${n0(q.limit)}` : ''}${q.unit ? ` ${esc(q.unit)}` : ''} left${q.period === 'month' ? ' this month' : ''}</div>`);
+      const amount = q.unit === 'USD'
+        ? `$${Number(q.remaining).toFixed(2)}${q.limit ? ` of $${Number(q.limit).toFixed(2)}` : ''} credit`
+        : `${n0(q.remaining)}${q.limit ? ` of ${n0(q.limit)}` : ''}${q.unit ? ` ${esc(q.unit)}` : ''}`;
+      parts.push(`<div class="big">${amount} left${q.period === 'month' ? ' this month' : ''}</div>`);
       if (pct != null) parts.push(`<div class="bar ${cls}"><span style="width:${pct}%"></span></div>`);
       parts.push(`<div class="meta">checked ${esc(since(q.at))}${u.calls ? ` · ${n0(u.calls)} used here` : ''}</div>`);
     } else {

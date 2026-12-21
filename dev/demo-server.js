@@ -8,6 +8,7 @@ process.env.SERPER_API_KEY ||= 'demo'; // Google web search for wider searches (
 process.env.ZIPRECRUITER_API_KEY ||= 'demo';
 // key APIs (canned results): Active Jobs DB, USAJOBS, Jooble, Findwork
 process.env.FANTASTIC_JOBS_API_KEY ||= 'demo';
+process.env.APIFY_TOKEN ||= 'demo';
 process.env.USAJOBS_API_KEY ||= 'demo';
 process.env.USAJOBS_EMAIL ||= 'demo@example.com';
 process.env.JOOBLE_API_KEY ||= 'demo';

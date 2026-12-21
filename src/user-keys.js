@@ -1,5 +1,5 @@
 // Job-search API keys a customer adds in Settings → Gmail & account: their own Serper, SerpApi, JSearch,
-// Adzuna, Brave, ZipRecruiter, Active Jobs DB, USAJOBS, Jooble and Findwork keys (sources/key-apis.js), plus keys for Tailor's AI services (tailor.js, ai-providers.js: Claude, Gemini,
+// Adzuna, Brave, ZipRecruiter, Active Jobs DB, USAJOBS, Jooble, Findwork and Apify keys (sources/key-apis.js), plus keys for Tailor's AI services (tailor.js, ai-providers.js: Claude, Gemini,
 // Groq, OpenRouter, ChatGPT, Grok, Mistral, DeepSeek) (the same ones the server can have in .env). Their searches and their
 // profiles' autopilot runs use their own keys first (their credits, not the service's), then the server's.
 //
@@ -16,6 +16,7 @@
 //   Groq     x-ratelimit-remaining-requests / -limit-requests headers: requests left today.
 //   OpenRouter its key API (free), checked by "Test": free-model requests left today when it says.
 //   Active Jobs DB  x-api-jobs-remaining / -limit headers: jobs left (each job returned costs one).
+//   Apify    its limits API (free): dollars of credit left this month. Read when Settings opens (cached 10 min).
 //   Serper, Adzuna, ZipRecruiter, USAJOBS, Jooble, Findwork don't report it: we show how many requests this service
 //   made with the key.
 
@@ -25,7 +26,7 @@ import { getJson } from './sources/http.js';
 import { UserError } from './options.js';
 import { KEYS, USAGE } from './sources/keys.js';
 import { AI_PROVIDERS } from './ai-providers.js';
-import { usajobsHeaders } from './sources/key-apis.js';
+import { usajobsHeaders, apifyActor } from './sources/key-apis.js';
 
 export { KEYS, apiKey, isOwnKey, ownKeyNames, adzunaCreds } from './sources/keys.js';
 
@@ -80,6 +81,11 @@ export const USER_KEY_SERVICES = {
     label: 'Findwork', fields: { key: 'FINDWORK_API_KEY' }, quota: 'none', url: 'https://findwork.dev/developers/',
     adds: 'Software developer jobs, remote and on-site',
     free: 'free key when you sign up (daily request limit)',
+  },
+  apify: {
+    label: 'Apify', fields: { key: 'APIFY_TOKEN' }, quota: 'account', url: 'https://console.apify.com/settings/integrations',
+    adds: 'New jobs from company career sites and hiring systems (Greenhouse, Lever, Workday, Ashby…) through Apify\'s Career Site Job Listing actor: many 🤖 forms to auto-apply',
+    free: 'free plan: $5 of credit every month, no card (about 1,200 jobs; each search uses up to 50)',
   },
   // Tailor (AI): one key per AI service, listed on the Tailor page (ai-providers.js)
   ...Object.fromEntries(Object.entries(AI_PROVIDERS).map(([id, p]) => [id, {
@@ -176,17 +182,34 @@ async function serpapiAccount(key) {
   };
 }
 
+/** Apify's limits API (free): this month's usage and its cap, in US dollars. */
+async function apifyLimits(token) {
+  const d = (await getJson('https://api.apify.com/v2/users/me/limits', { headers: { Authorization: `Bearer ${token}` }, timeoutMs: 8000, retries: 0 }))?.data || {};
+  const limit = num(d.limits?.maxMonthlyUsageUsd);
+  const used = num(d.current?.monthlyUsageUsd);
+  return {
+    remaining: limit == null || used == null ? null : Math.max(0, Math.round((limit - used) * 100) / 100),
+    limit,
+    used,
+    unit: 'USD',
+    period: 'month',
+  };
+}
+
 const QUOTA_FRESH_MS = 10 * 60_000;
-/** Settings opened: refresh the SerpApi count when it is older than 10 minutes (free). Never throws. */
+const ACCOUNT_QUOTAS = { serpapi: ['SERPAPI_KEY', serpapiAccount], apify: ['APIFY_TOKEN', apifyLimits] };
+/** Settings opened: refresh the SerpApi / Apify counts when older than 10 minutes (free). Never throws. */
 export async function refreshQuotas(user) {
   const keys = userKeys(user);
-  const at = user.apiUsage?.serpapi?.quota?.at;
-  if (!keys.SERPAPI_KEY || (at && Date.now() - Date.parse(at) < QUOTA_FRESH_MS)) return user;
-  try {
-    return setQuota(user.id, 'serpapi', await serpapiAccount(keys.SERPAPI_KEY));
-  } catch {
-    return user;
+  for (const [service, [env, read]] of Object.entries(ACCOUNT_QUOTAS)) {
+    const at = user.apiUsage?.[service]?.quota?.at;
+    if (!keys[env] || (at && Date.now() - Date.parse(at) < QUOTA_FRESH_MS)) continue;
+    try {
+      const q = await read(keys[env]);
+      if (q.remaining != null) user = setQuota(user.id, service, q);
+    } catch { /* keep what was shown */ }
   }
+  return user;
 }
 function setQuota(userId, service, q) {
   const { users } = getDb();
@@ -340,6 +363,13 @@ export async function testKey(user, service) {
         body: JSON.stringify({ keywords: 'developer', location: 'United States', page: 1, ResultOnPage: 1 }), ...http,
       });
       return { ok: true, note: `Jooble works (${Number(d.totalCount || 0).toLocaleString('en-US')} US "developer" jobs; this check used 1 of your 100 requests today).` };
+    }
+    if (service === 'apify') {
+      // free: the account's limits, no actor run
+      const q = await apifyLimits(key);
+      if (q.remaining != null) setQuota(user.id, 'apify', q);
+      const { error } = apifyActor();
+      return { ok: true, note: `Apify works${q.remaining != null ? `: $${q.remaining.toFixed(2)} of $${q.limit.toFixed(2)} credit left this month` : ''} (this check is free; each search runs the Career Site Job Listing actor for up to 50 jobs, about $0.20).${error ? ` Note: ${error}.` : ''}` };
     }
     if (service === 'findwork') {
       const d = await getJson(`https://findwork.dev/api/jobs/?${new URLSearchParams({ search: 'developer' })}`, { headers: { Authorization: `Token ${key}` }, ...http });
