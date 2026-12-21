@@ -733,18 +733,14 @@
         <div class="tags actions-row">
           <a class="btn" href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer" data-act="open">Open job ↗</a>
           ${j.companyUrl ? `<a class="btn" href="${esc(safeUrl(j.companyUrl))}" target="_blank" rel="noopener noreferrer" data-act="open" title="The same job on the company's own careers site (the autofill extension fills its form)">Company site ↗</a>` : ''}
-          <button type="button" class="btn" data-act="copy">Copy cover letter</button>
-          <button type="button" class="btn" data-act="packet">Application details</button>
           <button type="button" class="btn tailor-btn" data-act="tailor" title="Read the job description and tailor the cover letter, answers and resume to it">✨ Tailor</button>
           ${m.resume ? `<a class="btn" href="${resumeUrl(m, 'pdf')}" download title="The resume tailored for this job, ready to upload">⤓ Resume</a>` : ''}
           ${m.packet?.coverLetter ? `<a class="btn" href="${letterUrl(m, 'pdf')}" download title="The cover letter as a PDF, ready to attach">⤓ Cover letter</a>` : ''}
           ${['new', 'saved'].includes(m.status) ? '<button type="button" class="btn good" data-act="applied">✓ Mark applied</button>' : ''}
           ${m.status === 'new' ? '<button type="button" class="btn ghost" data-act="skip">Skip</button>' : ''}
           <span class="meta">${esc(NEXT_STEP[m.status] || '')}</span>
-          <select data-act="status" aria-label="Status">${Object.entries(STATUS_LABEL).map(([s, l]) => `<option value="${s}" ${s === m.status ? 'selected' : ''}>${l}</option>`).join('')}</select>
         </div>
         ${m.check && ['new', 'saved'].includes(m.status) ? checkDetails(m.check) : ''}
-        <div class="packet" hidden></div>
         <div class="tailor-box" hidden></div>
       </article>`;
     }).join('');
@@ -1878,7 +1874,7 @@
       matchesById[m.id] = r.match;
       renderTailor(card, r.match);
       if (r.note) card.querySelector('.tb-note').textContent = r.note;
-      flash('Tailored. The cover letter in "Copy cover letter" and "Application details" is the new one.');
+      flash('Tailored: the new cover letter is in the Tailor box and in ⤓ Cover letter.');
     } catch (err) {
       note.textContent = '';
       flash(err.message, true);
@@ -1907,18 +1903,6 @@
       if (act === 'open') {
         // opened: the autofill extension fills this job's application form (and "new" moves to "saved")
         api(`/api/matches/${encodeURIComponent(m.id)}`, { method: 'PATCH', body: { opened: true, ...(m.status === 'new' && { status: 'saved' }) } }).catch(() => {});
-      } else if (act === 'copy') {
-        await copy(m.packet.coverLetter);
-      } else if (act === 'packet') {
-        const box = card.querySelector('.packet');
-        if (!box.hidden) { box.hidden = true; return; }
-        const rows = Object.entries(m.packet.fields).filter(([, v]) => v)
-          .map(([label, v]) => `<tr><th>${esc(label)}</th><td>${esc(v)}</td><td><button type="button" class="btn small" data-copy="${esc(v)}">Copy</button></td></tr>`).join('');
-        box.innerHTML = `<table class="site-table packet-table">${rows}</table>
-          <h4>Cover letter <a class="btn small" href="${letterUrl(m, 'pdf')}" download>⤓ PDF</a> <a class="btn small" href="${letterUrl(m, 'docx')}" download>⤓ Word</a></h4><textarea rows="10" readonly>${esc(m.packet.coverLetter)}</textarea>
-          ${m.packet.extra ? `<h4>Other answers</h4><pre>${esc(m.packet.extra)}</pre>` : ''}
-          ${m.resume ? `<h4>Resume tailored for this job</h4><p class="tags"><a class="btn" href="${resumeUrl(m, 'pdf')}" download>⤓ PDF</a><a class="btn" href="${resumeUrl(m, 'docx')}" download>⤓ Word (.docx)</a></p>` : ''}`;
-        box.hidden = false;
       } else if (act === 'tailor') {
         const box = card.querySelector('.tailor-box');
         if (!box.hidden) { box.hidden = true; return; }
@@ -1953,11 +1937,6 @@
     const b = e.target.closest('[data-copy]');
     if (b) copy(b.dataset.copy);
     if (e.target.closest('[data-act="clear-filters"]')) clearFilters();
-  });
-  $('queueList').addEventListener('change', async (e) => {
-    if (e.target.dataset.act !== 'status') return;
-    const id = e.target.closest('.job')?.dataset.id;
-    try { await setStatus(id, e.target.value); } catch (err) { flash(err.message, true); }
   });
 
   $('runNow').onclick = async () => {
@@ -2156,7 +2135,9 @@
     $('xExportProfile').innerHTML = `<option value="">All my profiles</option>${opts}`;
     $('shClear').hidden = me.role !== 'admin';
     const own = sh.profiles.filter((p) => p.userId === me.id);
-    $('slProfile').innerHTML = `<option value="">All my profiles</option>${own.map((p) => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join('')}`;
+    const ownOpts = own.map((p) => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join('');
+    $('slProfile').innerHTML = `<option value="">All my profiles</option>${ownOpts}`;
+    $('syProfile').innerHTML = ownOpts || '<option value="">Create a profile first</option>';
     $('slMade').hidden = true;
     loadShareLinks().catch(() => {});
     sh.page = 1;
@@ -2228,13 +2209,19 @@
   // share links: a web link to my job links for other members
   const shareUrl = (token) => `${location.origin}/app.html#share/${token}`;
   async function loadShareLinks() {
-    const { shares } = await api('/api/shares');
+    const { shares, following } = await api('/api/shares');
     $('slTable').hidden = !shares.length;
     $('slList').innerHTML = shares.map((s) => `<tr class="${s.active ? '' : 'off'}" data-sl="${esc(s.id)}" data-token="${esc(s.token)}">
-      <td><b>${esc(s.title)}</b><div class="c meta">made ${esc(since(s.createdAt))}</div></td>
-      <td class="num">${s.count}</td><td class="num">${s.views}</td><td class="num">${s.adds}</td>
-      <td>${s.active ? esc(new Date(s.expiresAt).toLocaleDateString()) : s.revoked ? 'turned off' : 'expired'}</td>
-      <td>${s.active ? '<button type="button" class="btn" data-slcopy>Copy link</button> <button type="button" class="btn danger" data-sloff>Turn off</button>' : ''}</td></tr>`).join('');
+      <td><b>${esc(s.scope)}</b><div class="c meta">made ${esc(since(s.createdAt))}</div></td>
+      <td class="num">${s.count}</td><td class="num">${s.views}</td><td class="num">${s.followers}</td><td class="num">${s.adds}</td>
+      <td>${s.active ? '<button type="button" class="btn" data-slcopy>Copy link</button> <button type="button" class="btn danger" data-sloff>Turn off</button>' : 'off'}</td></tr>`).join('');
+    $('syHead').hidden = $('syTable').hidden = !following.length;
+    $('syList').innerHTML = following.map((f) => `<tr class="${f.active ? '' : 'off'}" data-token="${esc(f.token)}">
+      <td>${f.active ? `<a href="#share/${esc(f.token)}"><b>${esc(f.title)}</b></a><div class="c meta">from ${esc(f.from)}</div>` : '<b>Turned off by its owner</b>'}</td>
+      <td class="num">${f.count}</td><td class="num">${f.fresh ? `<b>${f.fresh}</b>` : 0}</td>
+      <td>${esc(f.profile || 'profile gone')}</td>
+      <td>${f.lastSyncAt ? `${esc(since(f.lastSyncAt))}<div class="c meta">+${f.lastAdded}</div>` : ''}</td>
+      <td>${f.active ? '<button type="button" class="btn" data-synow>Sync now</button> ' : ''}<button type="button" class="btn danger" data-systop>Stop</button></td></tr>`).join('');
   }
   async function copyText(text) {
     try { await navigator.clipboard.writeText(text); flash('Link copied: paste it to the people you want to share with.', false, 5000); } catch { flash('Copy it from the box: your browser didn\'t allow copying.', true); }
@@ -2242,48 +2229,88 @@
   $('slCreate').onclick = async () => {
     $('slCreate').disabled = true;
     try {
-      const { share } = await api('/api/shares', { method: 'POST', body: {
-        profileId: $('slProfile').value, statuses: $('slWhich').value === 'open' ? ['new', 'saved'] : [],
-        days: Number($('slDays').value), title: $('slTitle').value.trim(), note: $('slNote').value.trim(),
-      } });
+      const { share } = await api('/api/shares', { method: 'POST', body: { profileId: $('slProfile').value } });
       $('slUrl').value = shareUrl(share.token);
       $('slMade').hidden = false;
       $('slNative').hidden = !navigator.share;
       $('slUrl').select();
-      flash(`Share link made: ${plural(share.count, 'job')}.`, false, 5000);
+      flash(`Your link to ${share.scope.toLowerCase() === 'all my profiles' ? 'all your profiles' : share.scope} (${plural(share.count, 'job')} now): copy it and send it.`, false, 6000);
       await loadShareLinks();
     } catch (e) { flash(e.message, true); } finally { $('slCreate').disabled = false; }
   };
   $('slCopy').onclick = () => copyText($('slUrl').value);
-  $('slNative').onclick = () => navigator.share?.({ title: $('slTitle').value.trim() || 'Job links', url: $('slUrl').value }).catch(() => {});
+  $('slNative').onclick = () => navigator.share?.({ title: 'Job links', url: $('slUrl').value }).catch(() => {});
   $('slList').addEventListener('click', async (e) => {
     const row = e.target.closest('tr[data-sl]');
     if (!row) return;
     if (e.target.closest('[data-slcopy]')) copyText(shareUrl(row.dataset.token));
     if (e.target.closest('[data-sloff]')) {
-      if (!confirm('Turn this share link off? People who open it will see that it no longer works. Jobs they already added stay theirs.')) return;
-      try { await api(`/api/shares/${encodeURIComponent(row.dataset.sl)}`, { method: 'DELETE' }); await loadShareLinks(); } catch (err) { flash(err.message, true); }
+      if (!confirm('Turn this share link off? It stops working and stops syncing for everyone. Jobs they already added stay theirs.')) return;
+      try { await api(`/api/shares/${encodeURIComponent(row.dataset.sl)}`, { method: 'DELETE' }); $('slMade').hidden = true; await loadShareLinks(); } catch (err) { flash(err.message, true); }
+    }
+  });
+  const syncedText = (r) => `${plural(r.added || 0, 'new job')} added${r.duplicates ? ` · ${r.duplicates} already yours` : ''}${r.blocked ? ` · ${r.blocked} on sites you blocked` : ''}`;
+  async function startSync(link, profileId, btn) {
+    if (!link) return flash('Paste a share link first.', true);
+    if (!profileId) return flash('Create a profile first: synced jobs go into its queue.', true);
+    btn.disabled = true;
+    try {
+      const r = await api('/api/shares/sync', { method: 'POST', body: { link, profileId } });
+      flash(`Syncing: ${syncedText(r)}. New jobs from this link will keep coming in.`, false, 8000);
+      counts();
+      return r;
+    } catch (e) { flash(e.message, true); } finally { btn.disabled = false; }
+  }
+  $('syGo').onclick = async () => {
+    if (await startSync($('syLink').value.trim(), $('syProfile').value, $('syGo'))) { $('syLink').value = ''; await loadShareLinks(); }
+  };
+  $('syLink').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('syGo').click(); });
+  async function syncNow(body, btn) {
+    btn.disabled = true;
+    try {
+      const r = await api('/api/shares/sync', { method: 'POST', body });
+      const err = r.results.find((x) => x.error);
+      flash(err && !r.added ? err.error : `Synced: ${plural(r.added, 'new job')} added.`, Boolean(err && !r.added), 6000);
+      counts();
+      await loadShareLinks();
+    } catch (e) { flash(e.message, true); } finally { btn.disabled = false; }
+  }
+  $('syAll').onclick = () => syncNow({ all: true }, $('syAll'));
+  $('syList').addEventListener('click', async (e) => {
+    const row = e.target.closest('tr[data-token]');
+    if (!row) return;
+    const b = e.target.closest('button');
+    if (e.target.closest('[data-synow]')) syncNow({ token: row.dataset.token }, b);
+    if (e.target.closest('[data-systop]')) {
+      if (!confirm('Stop syncing this link? Jobs it already added stay in your queue.')) return;
+      try { await api(`/api/shares/sync?token=${encodeURIComponent(row.dataset.token)}`, { method: 'DELETE' }); await loadShareLinks(); } catch (err) { flash(err.message, true); }
     }
   });
   // opening a share link (#share/<token>)
-  const sv = { token: '', links: [] };
+  const sv = { token: '', links: [], following: null };
   async function showShareView(token) {
     sv.token = token || '';
     $('svMsg').textContent = '';
     let d;
     try { d = await api(`/api/shares/view/${encodeURIComponent(sv.token)}`); } catch (e) {
       header('Shared job links', e.message, [['JobLink Shared', '#shared']]);
-      $('svFrom').textContent = ''; $('svList').innerHTML = ''; $('svNote').hidden = true;
+      $('svFrom').textContent = ''; $('svList').innerHTML = ''; $('svSyncBar').hidden = true;
       return;
     }
     sv.links = d.links;
-    header(d.title, `${d.mine ? 'Your share link' : `Shared by ${d.from}`} · ${plural(d.links.length, 'job')} · works until ${new Date(d.expiresAt).toLocaleDateString()}`, [['JobLink Shared', '#shared']]);
-    $('svFrom').textContent = d.mine ? 'This is your own share link: this is what the people you send it to see.' : 'Pick the jobs you want: they go into your profile\'s queue as new. Jobs you already have are marked "yours".';
-    $('svNote').hidden = !d.note;
-    $('svNote').textContent = d.note || '';
+    sv.following = d.following;
+    const fresh = d.links.filter((j) => !j.have).length;
+    header(d.title, `${d.mine ? 'Your share link' : `Shared by ${d.from}`} · ${plural(d.links.length, 'job')}${d.mine ? '' : ` · ${fresh} new for you`}`, [['JobLink Shared', '#shared']]);
     const { profiles } = await api('/api/profiles');
     const own = profiles.filter((p) => p.userId === me.id);
     $('svProfile').innerHTML = own.length ? own.map((p) => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join('') : '<option value="">Create a profile first</option>';
+    if (d.following && own.some((p) => p.id === d.following.profileId)) $('svProfile').value = d.following.profileId;
+    $('svSyncBar').hidden = d.mine;
+    $('svSync').textContent = d.following ? '🔄 Sync now' : `🔄 Sync ${fresh ? `${fresh} new ` : ''}and keep syncing`;
+    const into = d.following ? own.find((p) => p.id === d.following.profileId)?.label : '';
+    $('svFrom').textContent = d.mine ? 'This is your own share link: this is what the people you send it to see. It always shows your current jobs.'
+      : d.following ? `You sync this link into ${into || 'a profile'}: new jobs from it come into that queue by themselves. Jobs you already have are marked "yours".`
+        : 'Sync it to get every job you don\'t have yet into a profile\'s queue, and the ones added later too. Or tick a few and add just those. Jobs you already have are marked "yours".';
     $('svAll').checked = false;
     $('svList').innerHTML = d.links.map((j) => `<tr data-i="${j.i}" class="${j.have ? 'have' : ''}">
       <td><input type="checkbox" data-pick ${j.have ? 'disabled title="Already in your links"' : ''} aria-label="Select ${esc(j.title)}"></td>
@@ -2293,11 +2320,14 @@
       <td><a href="${esc(j.url)}" target="_blank" rel="noopener noreferrer">${esc(j.platform || 'open')} ↗</a>${j.companyUrl ? `<div class="c"><a href="${esc(j.companyUrl)}" target="_blank" rel="noopener noreferrer">company form ↗</a></div>` : ''}</td></tr>`).join('');
     svPicked();
   }
+  $('svSync').onclick = async () => {
+    if (await startSync(sv.token, $('svProfile').value, $('svSync'))) await showShareView(sv.token);
+  };
   const svSelected = () => [...document.querySelectorAll('#svList [data-pick]:checked')].map((b) => Number(b.closest('tr').dataset.i));
   function svPicked() {
     const n = svSelected().length;
     $('svAdd').disabled = !n || !$('svProfile').value;
-    $('svAdd').textContent = n ? `Add ${n} to my queue` : 'Add to my queue';
+    $('svAdd').textContent = n ? `Add ${n} selected once` : 'Add selected once';
   }
   $('svList').addEventListener('change', svPicked);
   $('svAll').onchange = () => { document.querySelectorAll('#svList [data-pick]:not(:disabled)').forEach((b) => { b.checked = $('svAll').checked; }); svPicked(); };
@@ -2307,16 +2337,27 @@
     $('svAdd').disabled = true;
     try {
       const r = await api(`/api/shares/view/${encodeURIComponent(sv.token)}/import`, { method: 'POST', body: { profileId: $('svProfile').value, items } });
-      flash(`Added ${plural(r.added, 'job')} to your queue${r.duplicates ? ` · ${r.duplicates} already yours` : ''}${r.blocked ? ` · ${r.blocked} on sites you blocked` : ''}.`, false, 8000);
+      flash(`${syncedText(r)}.`, false, 8000);
       counts();
       await showShareView(sv.token);
     } catch (e) { flash(e.message, true); svPicked(); }
   };
 
   // export / import
-  const exportUrl = (kind) => `/api/me/links.${kind}${$('xExportProfile').value ? `?profile=${encodeURIComponent($('xExportProfile').value)}` : ''}`;
-  $('xJson').onclick = () => download(exportUrl('json'));
-  $('xCsv').onclick = () => download(exportUrl('csv'));
+  const exportStates = () => [...document.querySelectorAll('.x-status input:checked')].map((b) => b.value);
+  const exportUrl = (kind) => {
+    const q = new URLSearchParams();
+    if ($('xExportProfile').value) q.set('profile', $('xExportProfile').value);
+    q.set('status', exportStates().join(','));
+    return `/api/me/links.${kind}?${q}`;
+  };
+  const doExport = (kind) => {
+    if (!exportStates().length) { $('xMsg').textContent = 'Tick at least one job state to export.'; return; }
+    $('xMsg').textContent = '';
+    download(exportUrl(kind));
+  };
+  $('xJson').onclick = () => doExport('json');
+  $('xCsv').onclick = () => doExport('csv');
   $('xFile').onchange = async () => {
     const file = $('xFile').files[0];
     $('xFile').value = '';

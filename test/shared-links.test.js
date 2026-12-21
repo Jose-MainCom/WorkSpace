@@ -183,44 +183,65 @@ test('import parsing and export cells', () => {
   assert.match(out, /'=cmd\(\),"A, B",https:\/\/x\.test\/1/, 'formulas never run in a spreadsheet');
 });
 
-test('share links: a web link other members open and add from; never statuses or email; can be turned off', async () => {
+test('share links: one live link per scope that other members open and sync; never statuses or email', async () => {
   const p = (await bob.post('/api/profiles', { ...PROFILE, label: 'To share' })).json.profile;
   const csv = 'title,company,url,location\n'
     + 'Vue Developer,Birch,https://jobs.lever.co/birch/11111111-2222-3333-4444-555555555555,Remote\n'
     + 'Go Engineer,Cedar,https://boards.greenhouse.io/cedar/jobs/42,Austin\n';
   assert.equal((await bob.post(`/api/profiles/${p.id}/import`, { text: csv })).json.added, 2);
-  const made = await bob.post('/api/shares', { profileId: p.id, statuses: ['new', 'saved'], days: 7, title: 'For the team', note: 'Good ones' });
+  const made = await bob.post('/api/shares', { profileId: p.id });
   assert.equal(made.status, 201, made.body);
   const { share } = made.json;
-  assert.equal(share.count, 2);
+  assert.deepEqual([share.count, share.title, share.scope], [2, 'To share', 'To share']);
   assert.match(share.token, /^[\w-]{24}$/);
+  assert.equal((await bob.post('/api/shares', { profileId: p.id })).json.share.token, share.token, 'one link per scope');
+  assert.equal((await alice.post('/api/shares', { profileId: p.id })).status, 400, 'not someone else\'s profile');
 
-  // alice opens it
+  // alice opens it, then syncs it into her profile: everything she doesn't have
   const v = await alice.get(`/api/shares/view/${share.token}`);
   assert.equal(v.status, 200);
-  assert.equal(v.json.from, 'bob');
-  assert.equal(v.json.title, 'For the team');
-  assert.equal(v.json.links.length, 2);
+  assert.deepEqual([v.json.from, v.json.links.length, v.json.following], ['bob', 2, null]);
   assert.ok(!/bob@example|bob\.candidate|"status"/.test(v.body), 'no email, no statuses');
-  const ap = (await alice.post('/api/profiles', { ...PROFILE, label: 'From links' })).json.profile;
-  let r = (await alice.post(`/api/shares/view/${share.token}/import`, { profileId: ap.id, items: [0] })).json;
-  assert.equal(r.added, 1);
-  r = (await alice.post(`/api/shares/view/${share.token}/import`, { profileId: ap.id })).json;
-  assert.deepEqual([r.added, r.duplicates], [1, 1], 'all: only the one she doesn\'t have');
-  assert.equal((await alice.get(`/api/shares/view/${share.token}`)).json.links.every((j) => j.have), true);
-  // not into someone else's profile; not without an account
-  assert.equal((await alice.post(`/api/shares/view/${share.token}/import`, { profileId: p.id })).status, 404);
-  const anon = client(`http://127.0.0.1:${server.address().port}`);
-  assert.equal((await anon.get(`/api/shares/view/${share.token}`)).status, 401);
+  const ap = (await alice.post('/api/profiles', { ...PROFILE, label: 'Synced' })).json.profile;
+  assert.equal((await alice.post(`/api/shares/view/${share.token}/import`, { profileId: ap.id, items: [1] })).json.added, 1, 'or just picked ones');
+  let r = (await alice.post('/api/shares/sync', { link: `http://x.test/app.html#share/${share.token}`, profileId: ap.id })).json;
+  assert.deepEqual([r.added, r.duplicates], [1, 1], 'a pasted link works; only what she lacks');
+  assert.equal((await bob.post('/api/shares/sync', { link: share.token, profileId: p.id })).status, 400, 'not your own link');
 
-  // bob sees how it went; only he turns it off
-  const mine = (await bob.get('/api/shares')).json.shares.find((s) => s.id === share.id);
-  assert.deepEqual([mine.views, mine.adds, mine.active], [2, 2, true], 'opened twice by alice, 2 jobs added');
+  // bob finds another job: it shows on the link, and her next sync (or her profile's autopilot run) brings it
+  await bob.post(`/api/profiles/${p.id}/import`, { text: 'title,company,url\nRust Engineer,Dune,https://jobs.ashbyhq.com/dune/11111111-2222-3333-4444-666666666666\n' });
+  let mine = (await alice.get('/api/shares')).json.following[0];
+  assert.deepEqual([mine.count, mine.fresh, mine.profile], [3, 1, 'Synced']);
+  r = (await alice.post('/api/shares/sync', { all: true })).json;
+  assert.equal(r.added, 1);
+  await bob.post(`/api/profiles/${p.id}/import`, { text: 'title,company,url\nZig Engineer,Elm,https://jobs.ashbyhq.com/elm/11111111-2222-3333-4444-777777777777\n' });
+  const { runProfile } = await import('../src/autopilot.js');
+  const run = await runProfile(ap.id, { reason: 'manual', waitMs: 5000 });
+  assert.equal(run.synced, 1, 'autopilot syncs it too');
+
+  // bob sees opens, followers and adds; only he turns it off; then syncing says so
+  const own = (await bob.get('/api/shares')).json.shares.find((x) => x.id === share.id);
+  assert.deepEqual([own.views, own.followers, own.adds, own.count], [1, 1, 4, 4]);
   assert.equal((await alice.del(`/api/shares/${share.id}`)).status, 404);
   assert.equal((await bob.del(`/api/shares/${share.id}`)).status, 200);
   assert.equal((await alice.get(`/api/shares/view/${share.token}`)).status, 404);
-  assert.equal((await alice.get('/api/shares/view/not-a-real-token-at-all-xx')).status, 404);
-  // nothing to share
-  const empty = (await bob.post('/api/profiles', { ...PROFILE, label: 'Empty' })).json.profile;
-  assert.equal((await bob.post('/api/shares', { profileId: empty.id })).status, 400);
+  r = (await alice.post('/api/shares/sync', { all: true })).json;
+  assert.match(r.results[0].error, /turned off/);
+  assert.equal((await alice.del(`/api/shares/sync?token=${share.token}`)).status, 200);
+  assert.equal((await alice.get('/api/shares')).json.following.length, 0);
+  const anon = client(`http://127.0.0.1:${server.address().port}`);
+  assert.equal((await anon.get(`/api/shares/view/${share.token}`)).status, 401);
+});
+
+test('export by job state', async () => {
+  const p = (await bob.post('/api/profiles', { ...PROFILE, label: 'States' })).json.profile;
+  await bob.post(`/api/profiles/${p.id}/import`, { text: 'title,company,url\nA Dev,Ash,https://example.com/a\nB Dev,Bay,https://example.com/b\n' });
+  const { getDb } = await import('../src/store.js');
+  const b = getDb().matches.find((m) => m.profileId === p.id && m.job.company === 'Bay');
+  getDb().matches.update(b.id, { status: 'interview' });
+  const only = JSON.parse((await bob.get(`/api/me/links.json?profile=${p.id}&status=interview,offer`)).body);
+  assert.deepEqual(only.links.map((l) => l.company), ['Bay']);
+  const both = JSON.parse((await bob.get(`/api/me/links.json?profile=${p.id}&status=new,interview`)).body);
+  assert.equal(both.links.length, 2);
+  assert.equal(JSON.parse((await bob.get(`/api/me/links.json?profile=${p.id}`)).body).links.length, 2, 'no states = every job');
 });

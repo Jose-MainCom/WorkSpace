@@ -593,31 +593,44 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
         <div class="pager" id="shPager"></div>
       </div>
       <div class="panel feature wide" id="sharePanel">
-        <h3>🌐 Share a link with other members</h3>
-        <p class="hint">Make a web link to your job links and send it to anyone with an account on this service. They open it in
-          their browser, see the jobs and add the ones they want to their own queue (never one they already have). The link
-          holds a copy of the listings (title, company, links, place, pay) as they are now: never your statuses, notes,
-          letters or email; it shows your first name. Turn it off any time.</p>
+        <h3>🌐 Share your job links</h3>
+        <p class="hint">Get a link and send it to other members of this service. They open it in their browser, or paste it under
+          <b>Sync a link</b>: your jobs go into their queue (never one they already have), and the jobs you find later reach
+          them too. The link shows listings only (title, company, links, place, pay) and your first name: never your statuses,
+          notes, letters or email. Turn it off any time.</p>
         <div class="row">
-          <div class="field"><label for="slProfile">Jobs from</label><select id="slProfile"></select></div>
-          <div class="field"><label for="slWhich">Which jobs</label>
-            <select id="slWhich"><option value="open">Not applied yet (new and saved)</option><option value="all">Every job found</option></select></div>
-          <div class="field small"><label for="slDays">Works for</label>
-            <select id="slDays"><option value="1">1 day</option><option value="7">7 days</option><option value="30" selected>30 days</option><option value="90">90 days</option></select></div>
+          <div class="field"><label for="slProfile">Jobs from</label>
+            <div class="inline"><select id="slProfile"></select>
+              <button type="button" class="primary" id="slCreate">Get share link</button></div></div>
         </div>
-        <div class="row">
-          <div class="field"><label for="slTitle">Title <span class="opt">what they see</span></label><input id="slTitle" maxlength="100" placeholder="e.g. Remote React jobs, December"></div>
-          <div class="field"><label for="slNote">Note <span class="opt">optional</span></label><input id="slNote" maxlength="500" placeholder="e.g. These fit our team's stack"></div>
-        </div>
-        <div class="actions"><button type="button" class="primary" id="slCreate">Create share link</button></div>
         <div class="sl-made" id="slMade" hidden>
           <input id="slUrl" readonly aria-label="Share link">
           <button type="button" class="btn" id="slCopy">Copy link</button>
           <button type="button" class="btn" id="slNative" hidden>Share…</button>
         </div>
         <div class="site-table-wrap"><table class="site-table" id="slTable" hidden>
-          <thead><tr><th>Your share links</th><th class="num">Jobs</th><th class="num">Opened</th><th class="num">Added</th><th>Works until</th><th></th></tr></thead>
+          <thead><tr><th>Your share links</th><th class="num">Jobs</th><th class="num">Opened</th><th class="num">Syncing</th><th class="num">Added</th><th></th></tr></thead>
           <tbody id="slList"></tbody>
+        </table></div>
+      </div>
+      <div class="panel feature wide" id="syncPanel">
+        <h3>🔄 Sync a link</h3>
+        <p class="hint">Paste a share link another member sent you. Its jobs go into the profile you pick, as new, and it keeps
+          syncing: whenever they find more, your profile's autopilot brings them in (or press <b>Sync now</b>). Jobs you
+          already have in any profile are never added again.</p>
+        <div class="row">
+          <div class="field"><label for="syLink">Share link</label><input id="syLink" placeholder="https://…/app.html#share/…" autocomplete="off"></div>
+          <div class="field"><label for="syProfile">Into</label>
+            <div class="inline"><select id="syProfile"></select>
+              <button type="button" class="primary" id="syGo">Sync</button></div></div>
+        </div>
+        <div class="sh-actions" id="syHead" hidden>
+          <b>Links you sync</b>
+          <button type="button" class="btn" id="syAll">Sync all now</button>
+        </div>
+        <div class="site-table-wrap"><table class="site-table" id="syTable" hidden>
+          <thead><tr><th>Link</th><th class="num">Jobs</th><th class="num">New for you</th><th>Into</th><th>Last synced</th><th></th></tr></thead>
+          <tbody id="syList"></tbody>
         </table></div>
       </div>
       <div class="panel feature wide" id="xferPanel">
@@ -628,7 +641,17 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
         <div class="row">
           <div class="field"><label for="xExportProfile">Export</label>
             <div class="inline"><select id="xExportProfile"></select>
-              <button type="button" class="btn" id="xJson">⤓ JSON</button><button type="button" class="btn" id="xCsv">⤓ CSV</button></div></div>
+              <button type="button" class="btn" id="xJson">⤓ JSON</button><button type="button" class="btn" id="xCsv">⤓ CSV</button></div>
+            <div class="x-status" role="group" aria-label="Job states to export">
+              <span class="meta">States:</span>
+              <label class="check"><input type="checkbox" value="new" checked> New</label>
+              <label class="check"><input type="checkbox" value="saved" checked> Saved</label>
+              <label class="check"><input type="checkbox" value="applied" checked> Applied</label>
+              <label class="check"><input type="checkbox" value="interview" checked> Interview</label>
+              <label class="check"><input type="checkbox" value="offer" checked> Offer</label>
+              <label class="check"><input type="checkbox" value="rejected"> Rejected</label>
+              <label class="check"><input type="checkbox" value="skipped"> Skipped</label>
+            </div></div>
           <div class="field"><label for="xImportProfile">Import into</label>
             <div class="inline"><select id="xImportProfile"></select>
               <label class="btn" for="xFile">Choose file…</label><input type="file" id="xFile" accept=".json,.csv,application/json,text/csv" hidden></div></div>
@@ -641,12 +664,14 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
   <section id="view-share" class="view" hidden>
     <div class="panel feature wide" id="svPanel">
       <p class="meta" id="svFrom"></p>
-      <p id="svNote" class="sv-note" hidden></p>
+      <div class="sh-actions" id="svSyncBar">
+        <label for="svProfile" class="meta">Into</label> <select id="svProfile"></select>
+        <button type="button" class="primary" id="svSync">🔄 Sync</button>
+        <span class="meta" id="svMsg" aria-live="polite"></span>
+      </div>
       <div class="sh-actions">
         <label class="check"><input type="checkbox" id="svAll"> Select all</label>
-        <label for="svProfile" class="meta">Add to</label> <select id="svProfile"></select>
-        <button type="button" class="primary" id="svAdd" disabled>Add to my queue</button>
-        <span class="meta" id="svMsg" aria-live="polite"></span>
+        <button type="button" class="btn" id="svAdd" disabled>Add selected once</button>
       </div>
       <div class="site-table-wrap"><table class="site-table sh-table">
         <thead><tr><th></th><th>Job</th><th>Where</th><th>Pay</th><th>Link</th></tr></thead>

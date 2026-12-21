@@ -75,21 +75,30 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   page; items have `have`/`fits`/`isNew`), `GET /api/shared/summary` {fresh, fitting} (nav badge, Overview
   `#sharedAlert`), `POST /api/shared/seen`, `PUT /api/me/shared`, `DELETE /api/shared` (admin), import picked ones via
   `POST /api/profiles/:id/import {sharedIds}`. UI: Settings → JobLink Shared (`#shared`, dashboard `showShared`)
-- `src/link-transfer.js` — export/import of a member's links: `GET /api/me/links.json|csv[?profile=]` (exportRows: no
+- `src/link-transfer.js` — export/import of a member's links: `GET /api/me/links.json|csv[?profile=&status=new,applied…]`
+  (status = comma list of MATCH_STATUSES, empty = all; UI state checkboxes `.x-status`) (exportRows: no
   notes/letters/descriptions; CSV formula cells prefixed with '), `POST /api/profiles/:id/import {text}` (parseLinks:
   our JSON, a JSON array or CSV with title + url headers; ≤ MAX_IMPORT 1000; http(s) links only) -> `importJobs`: skips
   any job the profile OWNER has in any profile (urlKey/titleKey) and repeats in the file, refits, queueJobs (blocked
   sites dropped). Returns {added, duplicates, blocked, invalid}
-- `src/share-links.js` — share links (2026-12-20 user request "share online in the web browser to other users of this
-  service"): collection `shares` {token (18 random bytes base64url), ownerId, ownerName (first name only), title, note,
-  links (a COPY of ≤ MAX_SHARE_LINKS 500 listings: no status/notes/letters/descriptions/email), expiresAt (SHARE_DAYS
-  1/7/30/90), views, adds, revoked}; ≤ MAX_ACTIVE_SHARES 20 working ones per member. Routes: `GET|POST /api/shares`
-  ({profileId?, statuses?, matchIds?, title, note, days}), `DELETE /api/shares/:id` (owner/admin: revoke),
-  `GET /api/shares/view/:token` (any approved member; links with `have`; views counted when not the owner),
-  `POST /api/shares/view/:token/import {profileId, items?}` (importedJob + importJobs: never one they have). URL =
-  `/app.html#share/<token>` (signed-out visitors go through login `?next=` and come back). UI: JobLink Shared →
-  "Share a link with other members" (create, Copy link, navigator.share, list with Opened/Added, Turn off);
-  `#share/<token>` view (dashboard `showShareView`)
+- `src/share-links.js` — share links (2026-12-20 user requests "share online in the web browser to other users of this
+  service", then "make it simple … others can sync it"): LIVE links. Collection `shares` {token (18 random bytes
+  base64url), ownerId, ownerName (first name only), profileId ('' = all the owner's profiles), title, views, adds,
+  revoked}; no expiry; `createShare` returns the existing working link for the same scope (one per scope, ≤
+  MAX_ACTIVE_SHARES 20). `shareJobs(s)` = the owner's CURRENT jobs in scope with status new/saved/applied/interview/
+  offer, listing fields only (no status/notes/letters/descriptions/email), newest first, ≤ MAX_SHARE_LINKS 500 (old
+  snapshot shares with `links` still served). Sync: `user.syncs` [{token, profileId, since, lastSyncAt, lastAdded}]
+  (≤ MAX_SYNCS 20; not your own link); `followShare` (accepts a whole pasted URL) + `syncFollowed` -> `syncShare` =
+  importedJob + importJobs (never one they have; adds counted on the link). Autopilot `runProfile` syncs the links
+  going into that profile (summary `synced`). Routes: `GET /api/shares` {shares (scope, count, views, followers,
+  adds), following (title, from, count, fresh, profile, lastSyncAt)}, `POST /api/shares {profileId}`,
+  `DELETE /api/shares/:id` (owner/admin: off), `POST /api/shares/sync` ({link|token, profileId} = start; {token} or
+  {all:true} = sync now), `DELETE /api/shares/sync?token=` (stop), `GET /api/shares/view/:token` (any approved member;
+  links with `have`, `following`; views counted when not the owner), `POST /api/shares/view/:token/import {profileId,
+  items}` (add picked ones once). URL = `/app.html#share/<token>` (signed-out visitors go through login `?next=`).
+  UI: JobLink Shared → "Share your job links" (Jobs from + Get share link, Copy, navigator.share, table Jobs/Opened/
+  Syncing/Added, Turn off) and "Sync a link" (paste + Into profile, Links you sync: Sync now / Stop / Sync all now);
+  `#share/<token>` view (dashboard `showShareView`: 🔄 Sync into a profile, or tick and "Add selected once")
 - `src/resume-text.js` — PDF (objects, ObjStm, Flate/ASCII85, ToUnicode CMaps) / DOCX (mini zip) / txt → text; all inflates capped
 - `src/skills.js` + `src/skills-data.js` — skills catalog, `readResume`, `jobFit` (title 3 / tags 2 / description 1;
   "strict" aliases like Go/Express/REST only count when written that way, never from descriptions; description skills
@@ -356,7 +365,9 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
 - `public/` — vanilla JS UI as a workflow: `nav.js` builds the sidebar shell (Overview · 1 Profiles & resume · 2 Find jobs ·
   3 Review & apply · 4 Track · Settings). `app.html`+`dashboard.js` hash views `#overview` (default) `#profiles` `#edit/<id>`
   `#queue[/<id>]` `#pipeline` (drag-and-drop board) `#account` `#admin`; `index.html`+`app.js` = Find jobs; `login.html` split layout;
-  `favicon.svg` (light bulb) linked from all three pages. No CSV/"+ Add job" buttons in Review & apply (endpoints remain)
+  `favicon.svg` (light bulb) linked from all three pages. No CSV/"+ Add job" buttons in Review & apply (endpoints remain);
+  queue cards have no Copy cover letter / Application details / status dropdown (2026-12-20 user request): status via
+  ✓ Mark applied / Skip and the Track board
 - `dev/mock-fetch.js` — canned API responses used by tests and the demo
 
 ## Status / next steps

@@ -15,6 +15,7 @@ import { isBlockedJob, blockedSites, withUserBlocks } from './blocked-sites.js';
 import { nextRun } from './schedule.js';
 import { ALL_SOURCES } from './sources/index.js';
 import { shareJobs, withSharedPrefs, sharedPrefs } from './shared-links.js';
+import { syncFollowed } from './share-links.js';
 
 export const MATCH_STATUSES = ['new', 'saved', 'applied', 'interview', 'offer', 'rejected', 'skipped'];
 const KEEP_PER_PROFILE = 1000;
@@ -51,12 +52,16 @@ export async function runProfile(profileId, { cache = null, waitMs = 60_000, rea
     try { shareJobs(found, owner); } catch (e) { console.warn(`[shared] ${e.message}`); }
 
     const { added, fresh } = queueJobs(profile, found, { runAt: startedAt, reason, limit: profile.auto?.maxPerRun || 25 });
+    // share links the owner syncs into this profile: their new jobs too
+    let synced = 0;
+    try { if (owner?.syncs?.length) synced = syncFollowed(owner, { profileId }).reduce((n, r) => n + (r.added || 0), 0); } catch (e) { console.warn(`[sync] ${e.message}`); }
 
     const summary = {
       at: startedAt,
       reason,
       found: found.length,
       added: added.length,
+      synced,
       skippedKnown: found.length - fresh.length,
       wide: opts.wide,
       depth: opts.depth,

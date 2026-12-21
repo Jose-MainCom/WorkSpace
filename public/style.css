@@ -833,6 +833,8 @@ button.aa-tile:hover { border-color: var(--line-2); }
 .sh-bar select, .sh-actions select, .inline select { width: auto; min-width: 180px; flex: 0 0 auto; }
 .sl-made { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; padding: 10px 12px; background: var(--ok-soft); border-radius: var(--radius-sm); }
 .sl-made input { flex: 1 1 320px; width: auto; font-family: ui-monospace, monospace; font-size: 13px; }
-#slTable { margin-top: 14px; }
-#slTable tr.off { opacity: .5; }
-.sv-note { padding: 10px 12px; background: var(--accent-soft); border-radius: var(--radius-sm); margin: 8px 0; }
+#slTable, #syTable { margin-top: 14px; }
+#syHead { margin-top: 14px; justify-content: space-between; }
+#slTable tr.off, #syTable tr.off { opacity: .5; }
+.x-status { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; margin-top: 10px; }
+.x-status .check { font-size: 13px; }

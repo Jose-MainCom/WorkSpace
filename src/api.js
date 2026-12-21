@@ -80,7 +80,7 @@ import { UserError } from './options.js';
 import { validateProfile, profilesFor, canAccess, MAX_PROFILES, resumeFileName, coverLetterFileName, searchOptions } from './profiles.js';
 import { sharedLinks, sharedAsJob, sharedPrefs, SHARED_DAYS } from './shared-links.js';
 import { exportRows, exportJson, exportCsv, parseLinks, importJobs, importedJob } from './link-transfer.js';
-import { createShare, ownShares, shareByToken, pruneShares } from './share-links.js';
+import { createShare, ownShares, shareByToken, pruneShares, shareJobs, followShare, syncFollowed, followedShares } from './share-links.js';
 import { filterJobs } from './collect.js';
 import { withUserBlocks } from './blocked-sites.js';
 import { applyCheck, withConfirmed } from './apply-check.js';
@@ -238,53 +238,60 @@ export async function handleApi(req, res, url, ctx) {
       return json(res, 200, { removed: n }), true;
     }
 
-    // ------------------------------------------------------------ share links: a web link to some of my job links
+    // ------------------------------------------------------------ share links: one live link others open and sync
+    const keyOf = (known) => (j) => known.has(normalizeUrl(j.url)) || known.has(`${j.title}|${j.company || ''}`.toLowerCase().replace(/\s+/g, ' '));
     if (pathname === '/api/shares' && m === 'GET') {
-      return json(res, 200, { shares: ownShares(user) }), true;
+      return json(res, 200, { shares: ownShares(user), following: followedShares(user, keyOf(knownKeys(user))) }), true;
     }
     if (pathname === '/api/shares' && m === 'POST') {
       if (ctx.rateLimited(`share:${user.id}`, 20)) return json(res, 429, { error: 'Too many share links: wait a minute.' }), true;
       const b = await readJson(req);
-      const own = profilesFor(user).filter((p) => p.userId === user.id);
-      const pid = String(b.profileId || '');
-      const chosen = pid ? own.filter((p) => p.id === pid) : own;
-      if (pid && !chosen.length) return json(res, 404, { error: 'No such profile.' }), true;
-      const ids = new Set(chosen.map((p) => p.id));
-      const statuses = Array.isArray(b.statuses) && b.statuses.length ? new Set(b.statuses.map(String)) : null;
-      const pick = Array.isArray(b.matchIds) ? new Set(b.matchIds.map(String)) : null;
-      const list = getDb().matches.filter((x) => ids.has(x.profileId) && (!statuses || statuses.has(x.status)) && (!pick || pick.has(x.id)))
-        .sort((a, c) => (c.job?.fit || 0) - (a.job?.fit || 0) || (c.createdAt || '').localeCompare(a.createdAt || ''));
       pruneShares();
-      const s = createShare(user, list, { title: b.title, days: b.days, note: b.note });
+      const s = createShare(user, { profileId: b.profileId });
       return json(res, 201, { share: ownShares(user).find((x) => x.id === s.id) }), true;
     }
-    if (seg[1] === 'shares' && seg[2] && seg.length === 3 && m === 'DELETE') {
+    if (seg[1] === 'shares' && seg[2] && seg[2] !== 'sync' && seg.length === 3 && m === 'DELETE') {
       const s = getDb().shares.get(seg[2]);
       if (!s || (s.ownerId !== user.id && user.role !== 'admin')) return json(res, 404, { error: 'No such share link.' }), true;
       getDb().shares.update(s.id, { revoked: true });
       return json(res, 200, { ok: true }), true;
     }
-    // opening a share link (any approved member): the jobs, each marked when it's already theirs
+    // sync: follow a link into one of my profiles (and add its new jobs now); sync again; stop
+    if (pathname === '/api/shares/sync' && m === 'POST') {
+      if (ctx.rateLimited(`import:${user.id}`, 20)) return json(res, 429, { error: 'Too many syncs: wait a minute.' }), true;
+      const b = await readJson(req);
+      if (b.all === true || b.token && !b.profileId) {
+        const results = syncFollowed(getDb().users.get(user.id), { token: b.all ? '' : String(b.token || '') });
+        return json(res, 200, { results, added: results.reduce((n, r) => n + (r.added || 0), 0) }), true;
+      }
+      const r = followShare(user, b.link || b.token, b.profileId);
+      return json(res, 200, r), true;
+    }
+    if (pathname === '/api/shares/sync' && m === 'DELETE') {
+      const token = String(url.searchParams.get('token') || '');
+      getDb().users.update(user.id, { syncs: (user.syncs || []).filter((f) => f.token !== token) });
+      return json(res, 200, { ok: true }), true;
+    }
+    // opening a share link (any approved member): the owner's current jobs, each marked when it's already theirs
     if (seg[1] === 'shares' && seg[2] === 'view' && seg[3] && seg.length === 4 && m === 'GET') {
       const s = shareByToken(seg[3]);
-      if (!s) return json(res, 404, { error: 'This share link doesn\'t work any more: it expired or its owner turned it off.' }), true;
+      if (!s) return json(res, 404, { error: 'This share link doesn\'t work any more: its owner turned it off.' }), true;
       if (s.ownerId !== user.id) getDb().shares.update(s.id, { views: (s.views || 0) + 1 });
-      const known = knownKeys(user);
-      const links = s.links.map((j, i) => {
-        const tk = `${j.title}|${j.company || ''}`.toLowerCase().replace(/\s+/g, ' ');
-        return { i, ...j, have: known.has(normalizeUrl(j.url)) || known.has(tk) };
-      });
-      return json(res, 200, { title: s.title, note: s.note, from: s.ownerName, mine: s.ownerId === user.id, createdAt: s.createdAt, expiresAt: s.expiresAt, links }), true;
+      const have = keyOf(knownKeys(user));
+      const links = shareJobs(s).map((j, i) => ({ i, ...j, have: have(j) }));
+      const following = (user.syncs || []).find((f) => f.token === s.token) || null;
+      return json(res, 200, { title: s.title, from: s.ownerName, mine: s.ownerId === user.id, createdAt: s.createdAt, links, following }), true;
     }
+    // add only some of a link's jobs (picked on its page)
     if (seg[1] === 'shares' && seg[2] === 'view' && seg[3] && seg[4] === 'import' && m === 'POST') {
       if (ctx.rateLimited(`import:${user.id}`, 20)) return json(res, 429, { error: 'Too many imports: wait a minute.' }), true;
       const s = shareByToken(seg[3]);
-      if (!s) return json(res, 404, { error: 'This share link doesn\'t work any more: it expired or its owner turned it off.' }), true;
+      if (!s) return json(res, 404, { error: 'This share link doesn\'t work any more: its owner turned it off.' }), true;
       const b = await readJson(req);
       const p = getDb().profiles.get(String(b.profileId || ''));
       if (!p || !canAccess(user, p)) return json(res, 404, { error: 'No such profile.' }), true;
       const want = Array.isArray(b.items) ? new Set(b.items.map(Number)) : null;
-      const jobs = s.links.filter((_, i) => !want || want.has(i)).map((j) => importedJob(j)).filter(Boolean)
+      const jobs = shareJobs(s).filter((_, i) => !want || want.has(i)).map((j) => importedJob(j)).filter(Boolean)
         .map((j) => ({ ...j, source: 'share', id: `share:${s.id}:${j.id}` }));
       const r = importJobs(user, p, jobs, { reason: 'share' });
       if (r.added && s.ownerId !== user.id) getDb().shares.update(s.id, { adds: (s.adds || 0) + r.added });
@@ -300,7 +307,9 @@ export async function handleApi(req, res, url, ctx) {
       const chosen = pid ? own.filter((p) => p.id === pid) : own;
       if (pid && !chosen.length) return json(res, 404, { error: 'No such profile.' }), true;
       const ids = new Set(chosen.map((p) => p.id));
-      const rows = exportRows(matches.filter((x) => ids.has(x.profileId)), new Map(chosen.map((p) => [p.id, p])));
+      // ?status=new,applied,interview (any of them; none = every job)
+      const want = new Set(String(url.searchParams.get('status') || '').split(',').map((x) => x.trim()).filter((x) => MATCH_STATUSES.includes(x)));
+      const rows = exportRows(matches.filter((x) => ids.has(x.profileId) && (!want.size || want.has(x.status))), new Map(chosen.map((p) => [p.id, p])));
       const body = Buffer.from(exp[1] === 'json' ? exportJson(rows) : `\uFEFF${exportCsv(rows)}`);
       const name = `job-links${pid ? `-${String(profiles.get(pid)?.label || 'profile').replace(/[^\w-]+/g, '-').slice(0, 40)}` : ''}-${new Date().toISOString().slice(0, 10)}.${exp[1]}`;
       res.writeHead(200, {

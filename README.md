@@ -133,15 +133,18 @@ What "Testing" means:
   profiles. Each member chooses whether to share, whether their searches use the shared links (a free `shared`
   source), and whether scheduled runs skip the paid APIs when shared links and free sources already fill a run
   ("Save credits"). The Overview shows how many new shared links fit your profiles; pick them and add them to a
-  queue. **Share a link**: make a web link to your job links (all profiles or one, not-applied-yet or all, for 1–90
-  days) and send it to other members; they open it in their browser (signed in), see the jobs and add the ones they
-  want to their own queue. The link holds a copy of the listings only (no statuses, notes, letters or email; it shows
-  your first name), counts opens and adds, and can be turned off any time. The same page **exports** your job links (JSON or CSV) and **imports** them (JSON from Job Collector, or any
+  queue. **Share your job links**: get one web link to your job links (all profiles or one) and send it to other
+  members. They open it in their browser (signed in), or paste it under **Sync a link**: the jobs go into one of their
+  profiles (never one they already have) and it keeps syncing, so jobs you find later reach them too (their autopilot
+  syncs, or they press Sync now). The link shows the listings only (no statuses, notes, letters or email; it shows your
+  first name), counts opens, members syncing and jobs added, and can be turned off any time. The same page **exports**
+  your job links (JSON or CSV; tick the states you want: New, Saved, Applied, Interview, Offer, Rejected, Skipped) and
+  **imports** them (JSON from Job Collector, or any
   CSV with title and url columns): a job you already have in any profile is never imported again.
 - **Apply queue:**
   1. Open the job.
-  2. Copy the cover letter and answers into the application form.
-  3. Mark the job **Applied**, then later Interview, Offer or Rejected (or Skip it).
+  2. Fill the form (the autofill extension does most of it; ⤓ Resume and ⤓ Cover letter download the files).
+  3. Mark the job **Applied** (or Skip it), then move it to Interview, Offer or Rejected on **Track applications**.
   The queue keeps the history.
 - **Tailor:** on any queued job in **Review & apply**, **✨ Tailor** reads its description:
   paste the full one if the listing had only a snippet. It then writes a cover letter for that job and lists
