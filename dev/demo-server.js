@@ -1,18 +1,13 @@
 // Runs the web service with fake job data — no internet needed. `npm run demo`
 import { installMockFetch } from './mock-fetch.js';
 installMockFetch();
-// Fake keys so the demo also shows the Google-for-Jobs sources (Indeed / ZipRecruiter links).
-process.env.JSEARCH_API_KEY ||= 'demo';
+// Fake keys so the demo also shows the Google-for-Jobs source (Indeed / ZipRecruiter links).
 process.env.SERPAPI_KEY ||= 'demo';
-process.env.SERPER_API_KEY ||= 'demo'; // Google web search for wider searches (canned results)
-process.env.ZIPRECRUITER_API_KEY ||= 'demo';
-// key APIs (canned results): Active Jobs DB, USAJOBS, Jooble, Findwork
+process.env.BRAVE_API_KEY ||= 'demo'; // Google web search for wider searches (canned results)
+// key APIs (canned results): Active Jobs DB, Jooble, Apify
 process.env.FANTASTIC_JOBS_API_KEY ||= 'demo';
 process.env.APIFY_TOKEN ||= 'demo';
-process.env.USAJOBS_API_KEY ||= 'demo';
-process.env.USAJOBS_EMAIL ||= 'demo@example.com';
 process.env.JOOBLE_API_KEY ||= 'demo';
-process.env.FINDWORK_API_KEY ||= 'demo';
 // Demo site list + a throwaway DB, so the demo never touches data/sites.json.
 const here = new URL('.', import.meta.url).pathname;
 process.env.SITES_SEED = `${here}sites.demo.json`;

@@ -6,41 +6,27 @@ const ago = (d) => new Date(Date.now() - d * day).toISOString();
 const unix = (d) => Math.floor((Date.now() - d * day) / 1000);
 
 const FIXTURES = {
-  // Google for Jobs aggregators: listings whose apply links point at Indeed / ZipRecruiter.
-  'jsearch.p.rapidapi.com': (u) => (u.pathname === '/job-details' ? JSEARCH_DETAILS(u.searchParams.get('job_id'))
-    : /orbit freight/i.test(u.searchParams.get('query') || '') ? JSEARCH_ORBIT() : { status: 'OK', data: [
-    { job_id: 'js1', job_title: 'React Developer', employer_name: 'Lumen Retail', job_publisher: 'LinkedIn', job_apply_link: 'https://www.linkedin.com/jobs/view/4001', apply_options: [{ publisher: 'LinkedIn', apply_link: 'https://www.linkedin.com/jobs/view/4001', is_direct: false }, { publisher: 'Indeed', apply_link: 'https://www.indeed.com/viewjob?jk=a1b2c3', is_direct: false }, { publisher: 'Jobright.ai', apply_link: 'https://jobright.ai/jobs/info/66f0a1b2c3d4e5f6a7b8c9d0', is_direct: false }], job_is_remote: false, job_city: 'Chicago', job_state: 'IL', job_country: 'US', job_min_salary: 115000, job_max_salary: 140000, job_salary_period: 'YEAR', job_posted_at_datetime_utc: ago(1), job_employment_type: 'FULLTIME', job_description: 'Hybrid schedule, 3 days in the office. React, TypeScript.' },
-    { job_id: 'js2', job_title: 'Node.js Engineer', employer_name: 'Harbor Logistics', job_publisher: 'ZipRecruiter', job_apply_link: 'https://www.ziprecruiter.com/c/Harbor-Logistics/Job/Node.js-Engineer/-in-Dallas,TX?jid=z9', apply_options: [{ publisher: 'ZipRecruiter', apply_link: 'https://www.ziprecruiter.com/c/Harbor-Logistics/Job/Node.js-Engineer/-in-Dallas,TX?jid=z9', is_direct: false }], job_is_remote: false, job_city: 'Dallas', job_state: 'TX', job_country: 'US', job_min_salary: 55, job_max_salary: 65, job_salary_period: 'HOUR', job_posted_at_datetime_utc: ago(2), job_employment_type: 'FULLTIME', job_description: 'On-site role. Node.js and AWS.' },
-    { job_id: 'js3', job_title: 'Full Stack Engineer (React / Node)', employer_name: 'Quill Analytics', job_publisher: 'Greenhouse', job_apply_link: 'https://boards.greenhouse.io/quill/jobs/77', apply_options: [{ publisher: 'Greenhouse', apply_link: 'https://boards.greenhouse.io/quill/jobs/77', is_direct: true }, { publisher: 'ZipRecruiter', apply_link: 'https://www.ziprecruiter.com/c/Quill/Job/Full-Stack?jid=q7', is_direct: false }], job_is_remote: true, job_country: 'US', job_posted_at_datetime_utc: ago(3), job_employment_type: 'FULLTIME', job_description: 'Fully remote. React, Node.js, Postgres.' },
-  ] }),
-  // ZipRecruiter publisher API (partner key)
-  'api.ziprecruiter.com': () => ({ success: true, total_jobs: 2, jobs: [
-    { id: 'zr-1', name: 'React Frontend Developer', hiring_company: { name: 'Pinecrest Media' }, url: 'https://www.ziprecruiter.com/ojob/pinecrest-media/react-frontend-developer?lvk=zr1', location: 'Remote, US', city: '', state: '', posted_time: ago(1), salary_min_annual: 105000, salary_max_annual: 130000, snippet: 'Fully remote. React, TypeScript, Node.js.', industry_name: 'Media' },
-    { id: 'zr-2', name: 'TypeScript Engineer (Hybrid)', hiring_company: { name: 'Granite Health' }, url: 'https://www.ziprecruiter.com/ojob/granite-health/typescript-engineer?lvk=zr2', location: 'Denver, CO', city: 'Denver', state: 'CO', posted_time: ago(2), salary_min_annual: null, salary_max_annual: null, snippet: 'TypeScript and React. Hybrid, 2 days in office.', industry_name: 'Healthcare' },
-  ] }),
-  // Google web results (wider searches): Serper, Brave and SerpApi engine=google
-  'google.serper.dev': () => ({ organic: WEB_RESULTS.map((r) => ({ title: r.title, link: r.link, snippet: r.snippet, date: r.date })) }),
+  // Google web results (wider searches): Brave and SerpApi engine=google
   'api.search.brave.com': () => ({ web: { results: WEB_RESULTS.map((r) => ({ title: r.title, url: r.link, description: `<strong>${r.snippet}</strong>`, age: r.date })) } }),
   'serpapi.com': (u) => (u.pathname === '/account.json'
     ? { plan_searches_left: 240, total_searches_left: 240, searches_per_month: 250, this_month_usage: 10, extra_credits: 0 }
     : u.searchParams.get('engine') === 'google'
     ? { organic_results: WEB_RESULTS.map((r) => ({ title: r.title, link: r.link, snippet: r.snippet, date: r.date })) }
-    : SERP_JOBS()),
+    : /orbit freight/i.test(u.searchParams.get('q') || '') ? SERP_ORBIT() : SERP_JOBS()),
 };
-// JSearch job-details (one job by id) and a "title company" search (finding a LinkedIn / Indeed job's description)
+// Google for Jobs (SerpApi) "title company" search: finding a LinkedIn / Indeed job's description and its company form
 const LONG_DESC = (what) => `${what}\n\nAbout the role\nYou will build and run the services our customers rely on. ${'You will work with React, TypeScript and Node.js on AWS, review code and mentor engineers. '.repeat(5)}\n\nRequirements\n- 5+ years of software engineering\n- Experience with PostgreSQL\n\nWe are unable to sponsor visas for this role.`;
-const JSEARCH_DETAILS = (id) => ({ status: 'OK', data: id === 'js1'
-  ? [{ job_id: 'js1', job_title: 'React Developer', employer_name: 'Lumen Retail', job_description: LONG_DESC('Lumen Retail is hiring a React Developer in Chicago (hybrid).'), apply_options: [{ publisher: 'LinkedIn', apply_link: 'https://www.linkedin.com/jobs/view/4001', is_direct: false }] }]
-  : [] });
-const JSEARCH_ORBIT = () => ({ status: 'OK', data: [
-  { job_id: 'of1', job_title: 'Platform Engineer II', employer_name: 'Orbit Freight', job_city: 'Denver', job_state: 'CO', job_description: 'Another job.', apply_options: [] },
-  { job_id: 'of2', job_title: 'Platform Engineer', employer_name: 'Orbit Freight Inc.', job_city: 'Denver', job_state: 'CO', job_description: LONG_DESC('Orbit Freight is hiring a Platform Engineer in Denver.'),
-    apply_options: [{ publisher: 'Indeed', apply_link: 'https://www.indeed.com/viewjob?jk=of2', is_direct: false }, { publisher: 'Orbit Freight Careers', apply_link: 'https://boards.greenhouse.io/orbitfreight/jobs/6600123', is_direct: true }] },
-  { job_id: 'of3', job_title: 'Platform Engineer', employer_name: 'Orbit Freightways Logistics', job_description: 'Different company.', apply_options: [] },
+const SERP_ORBIT = () => ({ jobs_results: [
+  { job_id: 'of1', title: 'Platform Engineer II', company_name: 'Orbit Freight', location: 'Denver, CO', description: 'Another job.', apply_options: [] },
+  { job_id: 'of2', title: 'Platform Engineer', company_name: 'Orbit Freight Inc.', location: 'Denver, CO', description: LONG_DESC('Orbit Freight is hiring a Platform Engineer in Denver.'),
+    apply_options: [{ title: 'Indeed', link: 'https://www.indeed.com/viewjob?jk=of2' }, { title: 'Orbit Freight Careers', link: 'https://boards.greenhouse.io/orbitfreight/jobs/6600123' }] },
+  { job_id: 'of3', title: 'Platform Engineer', company_name: 'Orbit Freightways Logistics', description: 'Different company.', apply_options: [] },
 ] });
 const SERP_JOBS = () => ({ jobs_results: [
-    { job_id: 'sp1', title: 'React Developer', company_name: 'Lumen Retail', location: 'Chicago, IL', via: 'Indeed', apply_options: [{ title: 'Indeed', link: 'https://www.indeed.com/viewjob?jk=a1b2c3&utm_campaign=google_jobs_apply' }], detected_extensions: { posted_at: '1 day ago', schedule_type: 'Full-time', salary: '115K–140K a year' }, description: 'Hybrid schedule, 3 days in the office. React, TypeScript.' },
+    { job_id: 'sp1', title: 'React Developer', company_name: 'Lumen Retail', location: 'Chicago, IL', via: 'Indeed', apply_options: [{ title: 'LinkedIn', link: 'https://www.linkedin.com/jobs/view/4001' }, { title: 'Indeed', link: 'https://www.indeed.com/viewjob?jk=a1b2c3&utm_campaign=google_jobs_apply' }, { title: 'Jobright.ai', link: 'https://jobright.ai/jobs/info/66f0a1b2c3d4e5f6a7b8c9d0' }], detected_extensions: { posted_at: '1 day ago', schedule_type: 'Full-time', salary: '115K–140K a year' }, description: 'Hybrid schedule, 3 days in the office. React, TypeScript.' },
     { job_id: 'sp2', title: 'Frontend Engineer, React', company_name: 'Coral Bank', location: 'Anywhere', via: 'Indeed', apply_options: [{ title: 'Indeed', link: 'https://www.indeed.com/viewjob?jk=d4e5f6' }, { title: 'Glassdoor', link: 'https://www.glassdoor.com/job-listing/123' }], extensions: ['2 days ago', 'Work from home', 'Full-time'], detected_extensions: { posted_at: '2 days ago', work_from_home: true, schedule_type: 'Full-time', salary: '120K–150K a year' }, description: 'React and TypeScript.' },
+    { job_id: 'sp3', title: 'Node.js Engineer', company_name: 'Harbor Logistics', location: 'Dallas, TX', via: 'ZipRecruiter', apply_options: [{ title: 'ZipRecruiter', link: 'https://www.ziprecruiter.com/c/Harbor-Logistics/Job/Node.js-Engineer/-in-Dallas,TX?jid=z9' }], detected_extensions: { posted_at: '2 days ago', schedule_type: 'Full-time', salary: '$55–$65 an hour' }, description: 'On-site role. Node.js and AWS.' },
+    { job_id: 'sp4', title: 'Full Stack Engineer (React / Node)', company_name: 'Quill Analytics', location: 'Anywhere', via: 'Greenhouse', apply_options: [{ title: 'Greenhouse', link: 'https://boards.greenhouse.io/quill/jobs/77' }, { title: 'ZipRecruiter', link: 'https://www.ziprecruiter.com/c/Quill/Job/Full-Stack?jid=q7' }], detected_extensions: { posted_at: '3 days ago', work_from_home: true, schedule_type: 'Full-time' }, description: 'Fully remote. React, Node.js, Postgres.' },
   ] });
 const FIXTURES_MORE = {
   'remotive.com': () => ({ jobs: [
@@ -173,7 +159,6 @@ const json = (body, status = 200, headers = {}) =>
 
 // Quota headers the real APIs send (RapidAPI; Brave "per-second, per-month").
 const QUOTA_HEADERS = {
-  'jsearch.p.rapidapi.com': { 'x-ratelimit-requests-limit': '200', 'x-ratelimit-requests-remaining': '187' },
   'api.search.brave.com': { 'X-RateLimit-Limit': '1, 2000', 'X-RateLimit-Remaining': '0, 1890' },
   'api.groq.com': { 'x-ratelimit-limit-requests': '1000', 'x-ratelimit-remaining-requests': '996' },
   'data.fantastic.jobs': { 'x-api-jobs-limit': '500', 'x-api-jobs-remaining': '448', 'x-api-requests-limit': '100', 'x-api-requests-remaining': '97' },
@@ -248,6 +233,7 @@ const CHAT_MODELS = {
   'api.groq.com': ['openai/gpt-oss-mock', 'whisper-mock'],
   'api.openai.com': ['gpt-mock-mini', 'gpt-mock', 'dall-e-mock'],
   'api.x.ai': ['grok-mock-fast'], 'api.mistral.ai': ['mistral-small-mock'], 'api.deepseek.com': ['deepseek-chat'],
+  'api.apikey.fan': ['claude-sonnet-mock', 'gpt-mock-sol', 'text-embedding-mock'],
 };
 function tailorAnswer(props) {
   return props.experience ? CLAUDE_RESUME : props.coverLetter
@@ -310,7 +296,7 @@ function customAiFixture(u, init) {
     usage: { input_tokens: 900, output_tokens: 300 },
   };
 }
-const CHAT_HOSTS = ['generativelanguage.googleapis.com', 'api.groq.com', 'openrouter.ai', 'api.openai.com', 'api.x.ai', 'api.mistral.ai', 'api.deepseek.com'];
+const CHAT_HOSTS = ['generativelanguage.googleapis.com', 'api.groq.com', 'openrouter.ai', 'api.openai.com', 'api.x.ai', 'api.mistral.ai', 'api.deepseek.com', 'api.apikey.fan'];
 
 // Key APIs (src/sources/key-apis.js), shaped like their docs
 const KEY_API_FIXTURES = {
@@ -319,10 +305,6 @@ const KEY_API_FIXTURES = {
     { id: 2506058001, title: 'Senior React Engineer', organization: 'Northwind Health', url: 'https://job-boards.greenhouse.io/northwind/jobs/5501', date_posted: ago(1).slice(0, 23), locations_normalized: ['Boston, Massachusetts, United States'], location_type: null, source: 'greenhouse', source_type: 'ats', ai_work_arrangement: 'Hybrid', ai_salary_min_value: 150000, ai_salary_max_value: 175000, ai_salary_unit_text: 'YEAR', ai_key_skills: ['React', 'TypeScript', 'GraphQL'], ai_employment_type: ['FULL_TIME'], description_text: 'Hybrid, 2 days in our Boston office. React and TypeScript.' },
     { id: 2506058002, title: 'Node.js Backend Developer', organization: 'Tidewater Payments', url: 'https://jobs.lever.co/tidewater/8c1d2e3f', date_posted: ago(2).slice(0, 23), locations_normalized: ['United States'], location_type: 'TELECOMMUTE', source: 'lever.co', source_type: 'ats', ai_work_arrangement: 'Remote Solely', ai_salary_value: 70, ai_salary_unit_text: 'HOUR', ai_key_skills: ['Node.js', 'PostgreSQL'], ai_employment_type: ['CONTRACTOR'], description_text: 'Fully remote contract. Node.js services on AWS.' },
   ]),
-  // USAJOBS search
-  'data.usajobs.gov': () => ({ LanguageCode: 'EN-US', SearchResult: { SearchResultCount: 1, SearchResultCountAll: 1, SearchResultItems: [
-    { MatchedObjectId: '812345600', MatchedObjectDescriptor: { PositionID: 'GSA-26-0042', PositionTitle: 'IT Specialist (Application Software) - React', PositionURI: 'https://www.usajobs.gov:443/job/812345600', ApplyURI: ['https://www.usajobs.gov:443/job/812345600/apply'], PositionLocationDisplay: 'Anywhere in the U.S. (remote job)', PositionLocation: [{ LocationName: 'Anywhere in the U.S. (remote job)', CountryCode: 'United States' }], OrganizationName: 'Technology Transformation Services', DepartmentName: 'General Services Administration', JobCategory: [{ Name: 'Information Technology Management', Code: '2210' }], PositionSchedule: [{ Name: 'Full-time', Code: '1' }], QualificationSummary: 'Experience building web applications with React and Node.js.', PositionRemuneration: [{ MinimumRange: '117962', MaximumRange: '153354', RateIntervalCode: 'PA', Description: 'Per Year' }], PublicationStartDate: ago(3).slice(0, 19), UserArea: { Details: { JobSummary: 'Build digital services for the public with React and TypeScript.', RemoteIndicator: true } } } },
-  ], UserArea: { NumberOfPages: '1', IsRadialSearch: false } } }),
   // Jooble: POST /api/<key>
   'jooble.org': (u, init) => (/bad/.test(u.pathname) ? { __status: 403 } : { totalCount: 2, jobs: [
     { id: 7120000001, title: '<b>React</b> Developer', location: 'Phoenix, AZ', snippet: '&nbsp;...build <b>React</b> apps for our clinics. On-site in Phoenix...', salary: '$95k - $115k', source: 'careers.desertmed.com', type: 'Full-time', link: 'https://jooble.org/desc/7120000001', company: 'Desert Medical Group', updated: ago(1).slice(0, 19) },
@@ -343,10 +325,6 @@ const KEY_API_FIXTURES = {
       { id: 2507111002, title: 'Platform Engineer (Node.js)', organization: 'Bluefin Logistics', url: 'https://jobs.ashbyhq.com/bluefin/3f2e1d0c', date_posted: ago(3).slice(0, 23), locations_normalized: ['Atlanta, Georgia, United States'], location_type: null, source: 'ashby', source_type: 'ats', ai_work_arrangement: 'On-site', ai_salary_value: 60, ai_salary_unit_text: 'HOUR', ai_key_skills: ['Node.js', 'Kubernetes'], ai_employment_type: ['FULL_TIME'], description_text: 'On-site in Atlanta. Node.js services.' },
     ];
   },
-  // Findwork.dev
-  'findwork.dev': () => ({ count: 1, next: null, previous: null, results: [
-    { id: 'fw-81234', role: 'Frontend Engineer (React)', company_name: 'Lattice Robotics', company_num_employees: '51-200', employment_type: 'full time', location: 'Seattle, WA', remote: true, logo: null, url: 'https://findwork.dev/81234/frontend-engineer-react-at-lattice-robotics', text: '<p>Remote-friendly. React, TypeScript and WebGL.</p>', date_posted: ago(2), keywords: ['react', 'typescript'], source: 'Hackernews' },
-  ] }),
 };
 
 const FIXTURES_ALL = { ...FIXTURES, ...FIXTURES_MORE, ...KEY_API_FIXTURES, 'api.anthropic.com': claudeFixture, ...Object.fromEntries(CHAT_HOSTS.map((h) => [h, chatFixture])), 'ai.example.test': customAiFixture };

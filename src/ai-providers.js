@@ -9,6 +9,7 @@
 //   serial     tailor the resume after the letter, not at the same time (tight tokens-per-minute free limits)
 //   free       what is free, as of December 2026 (check the provider: these change often)
 //   serverOnly the administrator sets it up in .env; customers can't add their own key for it
+//   listed     also shown in Settings → Gmail & account → Job-search API keys (not only on the Tailor page)
 //
 // `custom` is any OpenAI-compatible endpoint the ADMINISTRATOR names in .env (a company gateway, a proxy, a local
 // model server). Only the server's environment can set its URL, so customers still can't point the server at other
@@ -42,6 +43,14 @@ export const AI_PROVIDERS = {
     label: 'OpenRouter', short: 'OpenRouter', env: 'OPENROUTER_API_KEY', modelEnv: 'OPENROUTER_MODEL', kind: 'openai', format: 'object',
     base: 'https://openrouter.ai/api/v1', url: 'https://openrouter.ai/keys', suggest: /:free$/i, freeList: true,
     free: 'One key for hundreds of models (GPT, Grok, Gemini, Llama…). Models ending in ":free" cost nothing: 50 requests a day, 1,000 after buying $10 of credits. Some free models keep prompts for training.',
+  },
+  // APIKey.fan (2026-12-21 user request "add apikey.fan/keys -> api key in job search api keys"): an AI API relay,
+  // one key for Claude, GPT, Gemini, DeepSeek and Grok models; OpenAI-compatible at api.apikey.fan/v1. Its key page
+  // is apikey.fan/keys. Format from its home page (endpoints + /v1/chat/completions); NOT tested with a live key.
+  apikeyfan: {
+    label: 'APIKey.fan', short: 'APIKey.fan', env: 'APIKEYFAN_API_KEY', modelEnv: 'APIKEYFAN_MODEL', kind: 'openai', format: 'schema',
+    maxTokens: 16000, base: 'https://api.apikey.fan/v1', url: 'https://apikey.fan/keys', suggest: /sonnet|flash|mini|sol/i, listed: true,
+    free: 'Pay as you go: prepaid credits that don\'t expire. One key for Claude, GPT, Gemini, DeepSeek and Grok models.',
   },
   openai: {
     label: 'ChatGPT (OpenAI)', short: 'ChatGPT', env: 'OPENAI_API_KEY', modelEnv: 'OPENAI_MODEL', kind: 'openai', format: 'schema',

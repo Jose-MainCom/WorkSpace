@@ -24,7 +24,7 @@ before(async () => {
     DATA_DIR: tmp, SITES_DB: path.join(tmp, 'sites.json'),
     SITES_SEED: new URL('../dev/sites.demo.json', import.meta.url).pathname,
     ADMIN_EMAIL: 'owner@example.com', ADMIN_PASSWORD: 'owner-password-1',
-    DISCOVER: '0', RATE_LIMIT_PER_MIN: '1000', JSEARCH_API_KEY: 'test', SERPAPI_KEY: 'test',
+    DISCOVER: '0', RATE_LIMIT_PER_MIN: '1000', SERPAPI_KEY: 'test',
   });
   const { createServer } = await import('../src/server.js');
   server = createServer();

@@ -473,6 +473,11 @@ a.kpi:hover { border-color: var(--accent-line); }
 .qf-sort { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
 .qf-status { display: flex; align-items: center; gap: 10px; margin-top: 8px; min-height: 26px; }
 .qf-status .meta b { color: var(--text); }
+.qf-status .qf-clearjobs { margin-left: auto; }
+.cj-dialog { width: min(560px, 94vw); }
+.cj-scope { border: 0; padding: 0; margin: 12px 0; display: grid; gap: 8px; }
+.cj-dialog > .check { margin-top: 12px; }
+.cj-note { margin: 4px 0 0 26px; }
 mark.hl { background: var(--warn-line); color: inherit; padding: 0 1px; border-radius: 2px; }
 @media (max-width: 700px) { .qf-sort { margin-left: 0; } }
 

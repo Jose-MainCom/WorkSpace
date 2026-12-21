@@ -416,7 +416,9 @@
         </label>
       </div>
       <div class="qf-status"><span id="qfCount" class="meta" aria-live="polite"></span>
-        <button type="button" class="btn ghost small" id="qfClear" hidden>Clear filters</button></div>
+        <button type="button" class="btn ghost small" id="qfClear" hidden>Clear filters</button>
+        <button type="button" class="btn small danger qf-clearjobs" id="clearJobsBtn" hidden
+          title="Remove the jobs listed in this stage from the queue (never applied ones)">🗑 Clear jobs</button></div>
     </form>
     <div id="queueList"></div>
     <nav id="queuePager" class="pager" aria-label="Pages of jobs" hidden></nav>
@@ -433,6 +435,25 @@
     <div class="aa-cta end">
       <button type="button" class="btn" id="aacCancel">Cancel</button>
       <button type="button" class="primary" id="aacGo" disabled>Confirm</button>
+    </div>
+  </dialog>
+
+  <!-- Review & apply → 🗑 Clear jobs: remove found job links still to apply to -->
+  <dialog class="aa-dialog cj-dialog" id="clearJobs" aria-labelledby="cjHead">
+    <h3 id="cjHead">🗑 Clear job links</h3>
+    <p class="hint" id="cjLead"></p>
+    <fieldset class="cj-scope" id="cjScope" hidden>
+      <legend class="sr-only">Which jobs</legend>
+      <label class="check"><input type="radio" name="cjScope" value="filtered" checked> <span id="cjFiltered"></span></label>
+      <label class="check"><input type="radio" name="cjScope" value="all"> <span id="cjAll"></span></label>
+    </fieldset>
+    <label class="check"><input type="checkbox" id="cjKeepOut" checked> Keep them out of later searches</label>
+    <p class="meta cj-note">Otherwise the next search can find and add the same jobs again.</p>
+    <p class="meta cj-note" id="cjSaved" hidden>Saved jobs lose their cover letters and tailored resumes.</p>
+    <p class="meta cj-note" id="cjEarlier" hidden></p>
+    <div class="aa-cta end">
+      <button type="button" class="btn" id="cjCancel">Cancel</button>
+      <button type="button" class="btn danger" id="cjGo">Clear</button>
     </div>
   </dialog>
 
@@ -582,7 +603,7 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
     <div class="settings-grid" data-tabs="shared">
       <div class="panel feature wide" id="shPanel" data-tab="Shared jobs">
         <h3>🔗 Shared job links</h3>
-        <p class="hint">Jobs that members' paid job-search APIs found (JSearch, SerpApi, Google, Adzuna…) are shared here for
+        <p class="hint">Jobs that members' paid job-search APIs found (SerpApi, Google, Adzuna, Active Jobs DB…) are shared here for
           <span data-shdays>14</span> days, so nobody pays twice for the same job. Only the public listing is shared: title, company,
           link, place and pay. Never who found it, nor anyone's profiles, resumes, statuses or letters.</p>
         <div class="sh-settings">
@@ -703,7 +724,7 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
         <h3>Job-search API keys</h3>
         <p class="hint">Your own keys for the job-search services. Your searches and your profiles' autopilot use them first
           (your free credits, not the service's). Keys are stored encrypted, used only for your account, and never shown
-          again in full. <b>Serper</b> is the best start for LinkedIn, Indeed and ZipRecruiter links.</p>
+          again in full. <b>SerpApi</b> or <b>Brave</b> brings LinkedIn, Indeed and ZipRecruiter links (through Google).</p>
         <div class="key-list" id="keyList" role="table" aria-label="Job-search API keys"></div>
       </div>
       <form class="panel feature wide" id="blockPanel" autocomplete="off" data-tab="Job search">

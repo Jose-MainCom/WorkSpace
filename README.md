@@ -130,7 +130,7 @@ What "Testing" means:
 - **Look:** light or dark (sidebar → Theme: System, Light or Dark). The Overview shows jobs found and applications
   sent per week and where the jobs came from; busy settings pages are split into tabs; long explanations show two lines
   with **More**.
-- **JobLink Shared** (Settings): jobs that members' paid job APIs found (JSearch, SerpApi, Google, Adzuna…) are
+- **JobLink Shared** (Settings): jobs that members' paid job APIs found (SerpApi, Google, Adzuna, Active Jobs DB…) are
   shared for 14 days (`SHARED_LINK_DAYS`, at most `SHARED_LINK_MAX` 2000), so nobody pays twice for the same job.
   Only the public listing is shared (title, company, link, place, pay), never who found it or anything from their
   profiles. Each member chooses whether to share, whether their searches use the shared links (a free `shared`
@@ -157,8 +157,11 @@ What "Testing" means:
   - **Settings → Tailor (AI)** is where each customer sets it up:
     - **Mode:** *Automatic* (AI when there's a key, else the built-in rules; a failed AI call falls back
       to the rules), *AI only* (no key or a failed call is an error), or *Built-in rules only* (free, no AI).
-    - **AI service:** Claude, **Gemini**, **Groq**, **OpenRouter** (free plans, no card), ChatGPT (OpenAI),
-      Grok (xAI), Mistral or DeepSeek, each with the customer's own API key. They can also choose not to use the
+    - **AI service:** Claude, **Gemini**, **Groq**, **OpenRouter** (free plans, no card), **APIKey.fan** (an AI
+      relay: one prepaid key from [apikey.fan/keys](https://apikey.fan/keys) for Claude, GPT, Gemini, DeepSeek and
+      Grok models, at `api.apikey.fan/v1`; its key is also listed with the job-search keys in Settings → Gmail &
+      account), ChatGPT (OpenAI), Grok (xAI), Mistral or DeepSeek, each with the customer's own API key
+      (APIKey.fan: `APIKEYFAN_API_KEY` / `APIKEYFAN_MODEL` for the server's; not tested with a live key yet). They can also choose not to use the
       service's key. Free plans may use what is sent (job descriptions, resumes) for training; the page says so.
     - **Model:** Claude: the service default (`ANTHROPIC_MODEL`, else `claude-opus-5-5`), Opus 5.5, Sonnet 5.5,
       Haiku 5.5, Fable 5.2, or any Claude model ID. Other services: picked from the service's own live model list
@@ -175,12 +178,12 @@ What "Testing" means:
     Customers can't add a key for it or change its URL. Everything Tailor sends (resumes, profiles, job
     descriptions) goes to that service.
   - **Full job description:** loaded by itself when the Tailor box opens and by ⚡ Auto apply. In order:
-    1. the text the listing gave (company boards, JSearch, SerpApi, Remotive…);
+    1. the text the listing gave (company boards, SerpApi, Remotive…);
     2. the company board's public API, for Greenhouse / Lever / Ashby / Workable / SmartRecruiters / Recruitee links;
     3. for LinkedIn, Indeed, ZipRecruiter and other links: **the same job on the company's own job board**, found
        by the company's name and the exact job title (free). Its address shows as **Company site ↗**: applying
        there also works with the autofill extension;
-    4. **Google for Jobs** with a JSearch or SerpApi key (yours in Settings → Gmail & account, else the server's):
+    4. **Google for Jobs** with a SerpApi key (yours in Settings → Gmail & account, else the server's):
        one request per job, never repeated within a week for a job it didn't find.
 
     LinkedIn, Indeed and ZipRecruiter pages themselves are never read (their terms forbid it, browser add-ons
@@ -294,6 +297,7 @@ In the page: add your stack (type + Enter, or click a suggestion), pick work typ
 | `POST /api/auth/register`, `/login`, `/logout` | Accounts (see "Accounts" above) |
 | `GET/POST /api/profiles`, `GET/PUT/DELETE /api/profiles/<id>` | Profiles |
 | `POST /api/profiles/<id>/run` | Run a profile's search now |
+| `POST /api/profiles/<id>/clear` `{"status":"new","q":"react","keepOut":true}` | **🗑 Clear jobs** in Review & apply: removes the jobs of a stage still to apply to (`new`, `saved`, `skipped`, `""` = all three) that match the same filters as the list. Applied jobs are never removed. `keepOut` (default `true`) keeps them out of later searches; `dryRun` only counts. `DELETE /api/profiles/<id>/cleared` lets them come back |
 | `GET /api/profiles/<id>/matches?status=new` | Its apply queue. Search and filters: `q` (all words; `"exact phrase"`, `-exclude`), `platform` (indeed,ziprecruiter…), `work` (remote,hybrid,onsite), `minFit`, `salary` (`listed` or a yearly minimum), `since` (days), `sort` (best, found, posted, fit, salary, company), `page` + `perPage` (5–100, default 20). Returns `matched`, `total`, `facets` (and `page`, `pages`, `perPage` when paged) |
 | `GET /api/profiles/<id>/matches.csv?status=new` | The same queue as a CSV download, with the same filters (status may be a list, e.g. `applied,interview`; none = everything) |
 | `PATCH /api/matches/<id>` `{"status":"applied"}` | Update a queued job (also `note`, `coverLetter`) |
@@ -302,7 +306,7 @@ In the page: add your stack (type + Enter, or click a suggestion), pick work typ
 | `POST /api/matches/<id>/prepare` `{"resume":true}` | ⚡ Auto apply for one job: description, letter, resume and the "before you apply" check (`check.level`: ready / review / blocked) |
 | `GET /api/me/autofill?url=<page address>` | For the autofill extension: the queued job for that page and the form answers (404 when no job matches) |
 | `POST /api/me/autofill/learn` `{"matchId":"…","answers":[{"label":"…","kind":"text","value":"…"}]}` | Remember answers typed on that job's form (kept on the profile as `learnedAnswers`, newest per question, max 200) |
-| `POST /api/matches/<id>/description` | The job's full description: stored, its board's API, the same job on the company's own board, or Google for Jobs with a JSearch / SerpApi key (`from`, `via`, `why` when it has to be pasted) |
+| `POST /api/matches/<id>/description` | The job's full description: stored, its board's API, the same job on the company's own board, or Google for Jobs with a SerpApi key (`from`, `via`, `why` when it has to be pasted) |
 | `POST /api/matches/<id>/tailor` `{"description":"…","resume":true}` | Tailor the application for a queued job: cover letter, highlights, matched/missing skills, missing fields, and the resume |
 | `GET /api/matches/<id>/resume.pdf` (`.docx`, `.txt`) | The resume tailored for that job, as a file |
 | `GET /api/me/tailor`, `PUT /api/me/tailor` `{"mode":"auto"\|"ai"\|"rules","provider","model","effort","length","tone","instructions","serverKey","autoTailor","resume"}` | Settings → Tailor: your settings, the engine, AI service and model Tailor will use, the services, the Claude presets |
@@ -331,11 +335,11 @@ Search parameters:
 | `days` | Only jobs posted in the last N days |
 | `exclude` | Skip titles containing these words, e.g. `senior,intern` |
 | `sources` | Limit to some sources |
-| `country` | Default `us`. Keeps jobs located in that country, or whose location doesn't say ("Remote", "Worldwide"). Also passed to Adzuna / JSearch / SerpApi. `any` = no filter |
+| `country` | Default `us`. Keeps jobs located in that country, or whose location doesn't say ("Remote", "Worldwide"). Also passed to Adzuna / SerpApi. `any` = no filter |
 | `wide` | `1` = wider search: Google too (LinkedIn, Indeed, ZipRecruiter… job pages, career sites) and 5 pages per paid API. Uses search-API credits |
 | `platforms` | Job sites whose links rank first, in order (default `ziprecruiter,indeed,jobright,linkedin,lensa`, or env `PREFERRED_PLATFORMS`; `none` = no preference). Any site name works: `linkedin`, `glassdoor`, `greenhouse`, … |
 | `platformsOnly` | `1` = only jobs that have a link on one of those sites |
-| `pages` | Pages per source, 1–5 (default 3). Lower it to save JSearch / SerpApi quota |
+| `pages` | Pages per source, 1–5 (default 3). Lower it to save SerpApi quota |
 | `known` | Other skills you have (up to 60), e.g. from `/api/resume/parse`. Turns on fit ranking |
 | `years` | Your years of experience, 0–50. Jobs asking for much more rank lower |
 | `minFit` | Drop jobs that fit less than this % (0–100) |
@@ -358,7 +362,7 @@ All public JSON APIs. No HTML scraping, so nothing breaks when a site's layout c
 
 **Never collected: Jobgether.** Its reposts of other companies' jobs are dropped from every source: jobs whose
 company or publisher is Jobgether (LinkedIn reposts too), "posted by Jobgether" descriptions and jobgether.com links
-(a job keeps its other links). JSearch is asked to leave Jobgether out and Google searches on LinkedIn add
+(a job keeps its other links). Google searches on LinkedIn add
 `-jobgether`. Jobs already queued from it are hidden from New and Saved. Add more sites with `BLOCKED_SITES`
 (comma-separated domains, e.g. `BLOCKED_SITES=example-jobs.com`).
 
@@ -417,20 +421,16 @@ Indeed's terms say so explicitly; Jobright blocks bots). This project doesn't sc
 through these legitimate routes:
 
 - **Google for Jobs**, which indexes ZipRecruiter, Indeed, Jobright, LinkedIn and Glassdoor postings.
-  JSearch and SerpApi return those results as JSON, including every apply link Google knows for a job.
+  SerpApi returns those results as JSON, including every apply link Google knows for a job.
   The service then picks the link on your preferred site.
-- **ZipRecruiter's own API** (`ZIPRECRUITER_API_KEY`). It's only available to approved ZipRecruiter
-  partners (publisher program); apply through ZipRecruiter's partner pages. It covers the US and
-  Canada. The adapter follows ZipRecruiter's publisher docs but hasn't been tested with a live key.
+- **Google web search** (Brave or SerpApi, wider and deep searches, below): single job pages on those sites.
 
 More US job APIs, all official (each adds jobs; none resells scraped LinkedIn / Indeed / Glassdoor data):
 
 | Service | Key | What it adds | Free |
 |---|---|---|---|
 | Active Jobs DB (Fantastic.jobs) | `FANTASTIC_JOBS_API_KEY` | New jobs from company career sites and hiring systems (Workday, Greenhouse, Lever…): many forms the extension can fill | 14-day trial (500 jobs); from $45/month |
-| USAJOBS | `USAJOBS_API_KEY` + `USAJOBS_EMAIL` | US federal government jobs | Free key |
 | Jooble | `JOOBLE_API_KEY` | US jobs from many sites (links open on Jooble) | 100 requests a day |
-| Findwork | `FINDWORK_API_KEY` | Software developer jobs | Free key |
 | Apify | `APIFY_TOKEN` | Jobs from company career sites and hiring systems (Greenhouse, Lever, Workday, Ashby…) through Fantastic.jobs' Career Site Job Listing actor; one run per search, up to `APIFY_JOBS_LIMIT` jobs (50) | $5 of credit a month on the free plan (about $4 per 1,000 jobs) |
 
 Customers can add their own keys for all of them in Settings → Gmail & account. These adapters follow each
@@ -443,11 +443,10 @@ Settings shows the Apify credit left this month (Apify's free limits API; "Check
 Without any of these keys, you still get company career sites (the job-site DB) and the remote job
 boards. The page shows a notice when a site you prefer has no key behind it.
 
-Set at least one key in `.env`:
+Set the key in `.env`:
 
 | Env var | Service | Free tier | Cost per search |
 |---|---|---|---|
-| `JSEARCH_API_KEY` | [JSearch on RapidAPI](https://rapidapi.com/letscrape-6bRBa3QguO5/api/jsearch) | ~200 requests/month | 1 request per stack item |
 | `SERPAPI_KEY` | [SerpApi Google Jobs](https://serpapi.com/google-jobs-api) | ~100–250 searches/month | 1 search per stack item per page |
 
 For every job, the service picks the link on the most preferred site (`platforms`, default ZipRecruiter,
@@ -466,7 +465,7 @@ Pick the **Search depth** next to **Find jobs** (`depth=standard|wide|deep` in t
 |---|---|---|
 | Standard | job APIs, company career boards | none |
 | Wider | + Google (below), 5 pages from the paid APIs | up to 10 |
-| **Deep** | + every skill on ZipRecruiter, Indeed and LinkedIn **one by one**, more Google pages, JSearch "developer" and "engineer" titles | up to `WEB_SEARCH_MAX_QUERIES` (40) |
+| **Deep** | + every skill on ZipRecruiter, Indeed and LinkedIn **one by one**, more Google pages | up to `WEB_SEARCH_MAX_QUERIES` (40) |
 
 A deep search finds many more ZipRecruiter links: a wider search asks Google once per site for all your skills
 together and gets its ten best answers; a deep search asks per skill and per ZipRecruiter link type
@@ -475,7 +474,7 @@ reading pages when a page brings no new job link, and nothing new starts past th
 
 A **wider search** also searches Google for single job pages on **LinkedIn, Indeed, ZipRecruiter, Dice,
 Built In and Wellfound**, and on company career sites (**Greenhouse, Lever, Ashby, Workable**). It also
-reads 5 pages instead of 3 from JSearch / SerpApi / ZipRecruiter. It runs when you:
+reads 5 pages instead of 3 from SerpApi. It runs when you:
 
 - click **Search now** in a profile's apply queue (always **deep**);
 - pick **Wider** or **Deep** next to **Find jobs** on the search page;
@@ -493,27 +492,26 @@ Google is reached through a search API. Set one key in `.env`:
 
 | Env var | Service | Free | Then |
 |---|---|---|---|
-| `SERPER_API_KEY` (recommended) | [Serper](https://serper.dev) | 2,500 queries | about $1 per 1,000 |
 | `BRAVE_API_KEY` | [Brave Search API](https://brave.com/search/api/) | about $5 credit a month (~1,000) | about $5 per 1,000 |
 | `SERPAPI_KEY` | [SerpApi](https://serpapi.com) `engine=google` | 250 searches a month, shared with Google Jobs | paid plans |
 
 Cost: one query per site group per page: 5 groups × `WEB_SEARCH_PAGES` (default 2) = **up to 10 queries
 per wider search** (fewer when Google has few results), and up to `WEB_SEARCH_MAX_QUERIES` (default 40; 15 with
-SerpApi) per deep search, about 60 deep searches from Serper's free 2,500. Results are cached for `CACHE_MINUTES`. Choose the
+SerpApi) per deep search. Results are cached for `CACHE_MINUTES`. Choose the
 groups with `WEB_SEARCH_SITES` (`linkedin,indeed,ziprecruiter,boards,more`). Google's own Custom Search
 JSON API is not used: it is closed to new users and shuts down on 2027-01-01.
 
-**Customers' own keys.** Each customer can add their own keys for every job-search service (Serper, SerpApi,
-JSearch, Adzuna, Brave, ZipRecruiter) in **Settings → Gmail & account → Job-search API keys**: a list with each
+**Customers' own keys.** Each customer can add their own keys for every job-search service (SerpApi, Brave,
+Adzuna, Active Jobs DB, Jooble, Apify) in **Settings → Gmail & account → Job-search API keys**: a list with each
 key's state and the **free credits left** where the service reports it (SerpApi: its free Account API, refreshed when
-Settings opens; JSearch: RapidAPI's `x-ratelimit-requests-*` headers; Brave: `X-RateLimit-*` on plans with a
-monthly quota). Serper, Adzuna and ZipRecruiter don't report it, so the list shows how many requests the service
+Settings opens; Brave: `X-RateLimit-*` on plans with a monthly quota; Active Jobs DB: its jobs-left headers;
+Apify: its free limits API). Adzuna and Jooble don't report it, so the list shows how many requests the service
 made with the key. **Check** tests a key with one small request. Their searches and their profiles' autopilot runs
 use their own keys first (their credits, not the service's), and the server's keys only when they have none. Keys are stored encrypted (AES-GCM, from the session secret; changing
 `SESSION_SECRET` means they have to be entered again) and never sent back, only their last 4 characters.
-API: `GET|PUT /api/me/keys` (`{"serper":{"key":"…"},"adzuna":{"appId":"…","appKey":"…"}}`, `""` removes),
-`POST /api/me/keys/test {"service":"serper"|"serpapi"|"jsearch"|"adzuna"|"brave"|"ziprecruiter"}` (free for SerpApi;
-1 credit for Serper, Brave and JSearch).
+API: `GET|PUT /api/me/keys` (`{"serpapi":{"key":"…"},"adzuna":{"appId":"…","appKey":"…"}}`, `""` removes),
+`POST /api/me/keys/test {"service":"serpapi"|"brave"|"adzuna"|"fantastic"|"jooble"|"apify"}` (free for SerpApi and
+Apify; 1 credit for Brave).
 
 Web results are thinner than API results: no full description, and the salary only when the snippet
 shows it. A job Google still lists may have been filled already.
@@ -523,9 +521,7 @@ shows it. A job Google still lists may have been filled already.
 | Source | Coverage | Work types | Salary |
 |---|---|---|---|
 | **Company boards** (DB) | ~200+ companies on Greenhouse / Lever / Ashby / Workable / SmartRecruiters / Recruitee | All | Often (US pay ranges) |
-| **JSearch** (key) | Google for Jobs: Indeed, ZipRecruiter, LinkedIn, … | All | Sometimes |
 | **SerpApi** (key) | Google for Jobs: Indeed, ZipRecruiter, LinkedIn, … | All | Sometimes |
-| **ZipRecruiter** (partner key) | US, Canada | All | Often |
 | **Google search** (key, wider searches) | LinkedIn, Indeed, ZipRecruiter, Dice, Built In, Wellfound, career sites | All | When the snippet shows it |
 | Remotive | Global | Remote | Sometimes |
 | RemoteOK | Global | Remote | Often |
@@ -560,7 +556,7 @@ Steps:
 1. Vercel → your project → **Storage** → **Upstash for Redis** (free) → connect it to the project.
    This adds `KV_REST_API_URL` and `KV_REST_API_TOKEN`.
 2. **Settings → Environment Variables**: `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `CRON_SECRET` (any long random
-   text), and any search keys (`SERPER_API_KEY`, `JSEARCH_API_KEY` …). Google sign-in stays off while
+   text), and any search keys (`SERPAPI_KEY`, `BRAVE_API_KEY` …). Google sign-in stays off while
    `GOOGLE_CLIENT_ID` is not set.
 3. **Redeploy** (Deployments → … → Redeploy), open the site and log in with the admin email.
 

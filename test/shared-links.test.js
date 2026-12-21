@@ -24,7 +24,7 @@ before(async () => {
     ADMIN_EMAIL: 'owner@example.com', ADMIN_PASSWORD: 'owner-password-1',
     DISCOVER: '0', RATE_LIMIT_PER_MIN: '1000', AUTOPILOT: '0', MAX_PROFILES_PER_USER: '20',
   });
-  for (const k of ['JSEARCH_API_KEY', 'SERPAPI_KEY', 'SERPER_API_KEY', 'BRAVE_API_KEY', 'ADZUNA_APP_ID', 'ADZUNA_APP_KEY']) delete process.env[k];
+  for (const k of ['SERPAPI_KEY', 'BRAVE_API_KEY', 'ADZUNA_APP_ID', 'ADZUNA_APP_KEY']) delete process.env[k];
   const { createServer } = await import('../src/server.js');
   server = createServer();
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -81,14 +81,14 @@ test('the paid sources list matches the adapters', async () => {
 });
 
 test('JobLink Shared: one member\'s paid finds are free for the others; never who found them', async () => {
-  // alice searches with her own JSearch key: those jobs go to the pool
-  assert.equal((await alice.put('/api/me/keys', { jsearch: { key: 'alice-jsearch-key-0123456789' } })).status, 200);
+  // alice searches with her own SerpApi key: those jobs go to the pool
+  assert.equal((await alice.put('/api/me/keys', { serpapi: { key: 'alice-serpapi-key-0123456789' } })).status, 200);
   const s1 = (await alice.get('/api/search?stack=react,node')).json;
-  assert.ok(s1.jobs.some((j) => j.source === 'jsearch'));
+  assert.ok(s1.jobs.some((j) => j.source === 'serpapi'));
   const pool = (await bob.get('/api/shared?perPage=200')).json;
   assert.ok(pool.total >= 3, JSON.stringify(pool).slice(0, 300));
   const lumen = pool.items.find((x) => x.job.company === 'Lumen Retail');
-  assert.equal(lumen.via, 'jsearch');
+  assert.equal(lumen.via, 'serpapi');
   assert.ok(!JSON.stringify(pool).includes('alice'), 'never who found it');
   assert.equal(lumen.have, false);
   const sum = (await bob.get('/api/shared/summary')).json;
@@ -97,7 +97,7 @@ test('JobLink Shared: one member\'s paid finds are free for the others; never wh
   // bob has no key: his search still gets them, from the pool
   const s2 = (await bob.get('/api/search?stack=react,node')).json;
   assert.ok(s2.jobs.some((j) => j.source === 'shared' && j.company === 'Lumen Retail'), 'shared jobs in his results');
-  assert.ok(s2.status.find((s) => s.source === 'jsearch').skipped, 'no JSearch request of his own');
+  assert.ok(s2.status.find((s) => s.source === 'serpapi').skipped, 'no SerpApi request of his own');
 
   // into his queue, once
   const p = (await bob.post('/api/profiles', PROFILE)).json.profile;
@@ -121,19 +121,19 @@ test('JobLink Shared: one member\'s paid finds are free for the others; never wh
 });
 
 test('save credits: a scheduled run skips the paid APIs when shared + free sources fill it', async () => {
-  assert.equal((await bob.put('/api/me/keys', { jsearch: { key: 'bob-jsearch-key-0123456789' } })).status, 200);
+  assert.equal((await bob.put('/api/me/keys', { serpapi: { key: 'bob-serpapi-key-0123456789' } })).status, 200);
   const p = (await bob.post('/api/profiles', { ...PROFILE, label: 'Small runs', auto: { enabled: true, maxPerRun: 1 } })).json.profile;
   const { runProfile } = await import('../src/autopilot.js');
   const run = await runProfile(p.id, { reason: 'schedule', waitMs: 5000 });
-  const js = run.sources.find((s) => s.source === 'jsearch');
+  const js = run.sources.find((s) => s.source === 'serpapi');
   assert.match(js.skipped || '', /credits saved/);
   // "Search now" (manual) always asks every source
   const now = await runProfile(p.id, { reason: 'manual', waitMs: 5000 });
-  assert.ok(!now.sources.find((s) => s.source === 'jsearch').skipped);
+  assert.ok(!now.sources.find((s) => s.source === 'serpapi').skipped);
   // turned off: scheduled runs ask the paid APIs too
   await bob.put('/api/me/shared', { saveCredits: false });
   const off = await runProfile(p.id, { reason: 'schedule', waitMs: 5000 });
-  assert.ok(!off.sources.find((s) => s.source === 'jsearch').skipped);
+  assert.ok(!off.sources.find((s) => s.source === 'serpapi').skipped);
 });
 
 test('export and import: JSON and CSV; nothing the member already has, nothing twice', async () => {

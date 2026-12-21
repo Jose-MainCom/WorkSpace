@@ -23,7 +23,7 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   blocked sites first)
 - `src/blocked-sites.js` — never Jobgether (user request 2026-12-18) + env `BLOCKED_SITES`: `withoutBlocked` (company /
   publisher / "posted by" / links / url), used by filterJobs, `queueJobs` (Gmail), `hiddenMatch` (queued ones hidden
-  from New/Saved in the list + counts), JSearch `exclude_job_publishers`, LinkedIn web queries ` -jobgether`.
+  from New/Saved in the list + counts), LinkedIn web queries ` -jobgether`.
   Per account (2026-12-20 user request "blacklist"): `user.blockedSites` (Settings → Gmail & account → Blocked job
   sites, `GET|PUT /api/me/blocked-sites`; `siteDomain` takes KNOWN_SITES names or domains, ≤ MAX_BLOCKED 50) ->
   `withUserBlocks` -> `opts.blockSites` (+ search param `block` / CLI `--block`): fetchAllDetailed skips SOURCE_SITES
@@ -38,11 +38,10 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
 - `src/sources/key-apis.js` — more US job APIs with keys (2026-12-20 user request; official APIs only, NO resold
   LinkedIn/Indeed/Glassdoor scrapes): `fantastic` (Active Jobs DB, data.fantastic.jobs/v1/active-ats, Bearer; billed
   per job -> ONE request per search, all skills OR'ed in `title`, FANTASTIC_JOBS_LIMIT 50/deep 100; career-site/ATS
-  links), `usajobs` (key + USAJOBS_EMAIL as User-Agent, `usajobsCreds`), `jooble` (POST jooble.org/api/<key>, US
-  key, 100/day; getJson `hide` keeps the key out of error messages), `findwork` (Token auth, follows `next` on
-  findwork.dev only). In USER_KEY_SERVICES (usajobs has an `email` field), testKey, quotaFromHeaders (fantastic
-  x-api-jobs-* -> unit 'jobs'), SOURCE_SITES. Careerjet left out (docs unreachable 2026-12-20). Formats from docs
-  (Findwork's response fields NOT confirmed); NONE tested live.
+  links), `jooble` (POST jooble.org/api/<key>, US key, 100/day; getJson `hide` keeps the key out of error messages).
+  In USER_KEY_SERVICES, testKey, quotaFromHeaders (fantastic x-api-jobs-* -> unit 'jobs'), SOURCE_SITES. Careerjet
+  left out (docs unreachable 2026-12-20). Formats from docs; NONE tested live. USAJOBS and Findwork were removed
+  2026-12-21 (user: "remove unnecessary api services"), with Serper, JSearch and the ZipRecruiter publisher API.
   `apify` (2026-12-21 user request "import apify.com api"): POST api.apify.com/v2/acts/<actor>/run-sync-get-dataset-items
   (Bearer APIFY_TOKEN, body = actor input, retries 0: a rerun is billed), default actor
   fantastic-jobs~career-site-job-listing-api (input timeRange/limit ≥10/titleSearch/locationSearch/
@@ -51,8 +50,8 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   REFUSED (never allow job-board scraper actors). Quota = `GET /v2/users/me/limits` (free; user-keys `apifyLimits`,
   unit 'USD', in refreshQuotas + Check). Formats from Apify's docs; NOT tested live
 - `src/sources/boards.js` — per-ATS adapters, per-board cache + background refresh, discovery (`discoverFromJobs`) and name guessing (`guessCompany`)
-- `src/sources/websearch.js` — Google web results via Serper / Brave / SerpApi(engine=google) (`SERPER_API_KEY`, `BRAVE_API_KEY`,
-  `SERPAPI_KEY`): `site:` queries per group (linkedin, indeed, ziprecruiter, boards, more), only single-job pages kept,
+- `src/sources/websearch.js` — Google web results via Brave / SerpApi(engine=google) (`BRAVE_API_KEY`, `SERPAPI_KEY`;
+  provider order brave, serpapi): `site:` queries per group (linkedin, indeed, ziprecruiter, boards, more), only single-job pages kept,
   title/company/location parsed from result title + URL. `wideOnly`: runs only when `opts.wide` (profile "Search now",
   `wide=1`, `--wide`, profile `auto.wide`). Never fetches LinkedIn/Indeed pages. Board links feed `discoverFromJobs`
 - `src/sites-cli.js` — `npm run sites -- list|add|guess|check|remove`
@@ -62,7 +61,15 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
 - `src/queue-filter.js` — Review & apply search/filter/sort (q with "phrases" and -exclude, platform, work, minFit,
   salary, since, sort) for `GET /api/profiles/:id/matches[.csv]` (+ `facets`, `matched`, `total`; `page`/`perPage` ->
   `page`, `pages`); UI toolbar + pager (`pg`, `renderPager`, per page in localStorage `jc.perPage`) in dashboard.js.
-  ⚡ Auto apply works on the whole filtered stage (`loadPool`, limit 1000), not the page
+  ⚡ Auto apply works on the whole filtered stage (`loadPool`, limit 1000), not the page.
+  🗑 Clear jobs (2026-12-21 user request "clear searched job links in Review & apply"): `POST /api/profiles/:id/clear`
+  {status new|saved|skipped ('' = all three), the list's filters, keepOut (default true), dryRun} removes those matches
+  (never `appliedAt`, never applied/interview/offer/rejected, not hidden ones); keepOut -> `profile.clearedKeys`
+  (autopilot `withCleared`: urlKey/titleKey, newest last, ≤ MAX_CLEARED_KEYS 4000) that `knownKeys` (queueJobs,
+  newJobsCount) treats as known; importJobs does NOT check them (an explicit import is allowed). profileView never
+  sends the keys, only `clearedCount`; `DELETE /api/profiles/:id/cleared` forgets them. UI: `#clearJobsBtn` in the
+  filter status row (stages New/Saved/Skipped/Everything), dialog `#clearJobs` (dry-run counts, "only the filtered" /
+  "all in the stage", Keep out box, "Let them come back")
 - `src/autopilot.js` — scheduler: runs due profiles, queues new matches (deduped); NEVER submits applications.
   Schedules (2026-12-20 user request "fixed time and date based on weekdays"): `src/schedule.js` (pure) `cleanSchedule`
   -> profile `auto.mode` every|weekly, `days` [0-6, 0 = Sun], `times` ['HH:MM' ≤4], `tz` (IANA, Intl-checked, else UTC);
@@ -131,19 +138,19 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   Replies panel, card chips; Overview "x% got an answer". A manual status change clears `statusBy`.
   `GOOGLE_SIGNIN=off` (google.js `googleSignin`): no Google login/link, Gmail connect still works. Reply emails NOT
   checked against real ones yet
-- `src/user-keys.js` — customers' own keys for every job-search service (`USER_KEY_SERVICES`: serper, serpapi, jsearch,
-  adzuna, brave, ziprecruiter + one per AI service in group "tailor", listed on the Tailor page; Settings → Gmail & account list, `GET|PUT /api/me/keys`, `POST /api/me/keys/test`):
+- `src/user-keys.js` — customers' own keys for every job-search service (`USER_KEY_SERVICES`: serpapi, adzuna,
+  brave, fantastic, jooble, apify + one per AI service in group "tailor", listed on the Tailor page; Settings → Gmail & account list, `GET|PUT /api/me/keys`, `POST /api/me/keys/test`):
   sealed on the user (`apiKeys`), never returned (last 4 only). `withUserKeys(opts, user)` puts them (+ a usage
   recorder) on search options under Symbols (`src/sources/keys.js` `KEYS`/`USAGE`/`apiKey`/`usage`/`adzunaCreds`: not
   in JSON or cache keys); server search + autopilot `runProfile` attach them; the customer's key beats the server's.
   Adapters with `userKey: true` take `enabled(opts)` and pass `usage(opts, ENV)` to getJson (`onHeaders`) ->
-  `user.apiUsage[service]` {calls, quota}. Credits left: SerpApi Account API (free), RapidAPI / Brave headers
+  `user.apiUsage[service]` {calls, quota}. Credits left: SerpApi Account API (free), Brave headers
 - `src/tailor.js` — Tailor: `parseJob` (pasted job description -> job fields + fit, `POST /api/profiles/:id/jobs`;
   the "+ Add job" UI was removed 2026-12-18, the route stays) and `tailorMatch` (one queued job -> cover letter, highlights, matched/missing
   skills, keywords, missing fields; saved as `match.tailored` + `packet.coverLetter`, the description as
   `match.description`). Raw HTTP (no SDKs: no deps). Per-user settings `user.tailor`
   (Settings → Tailor (AI), `#tailor`, `GET|PUT /api/me/tailor`): mode auto|ai|rules (old 'claude' = ai), provider
-  (`src/ai-providers.js`: anthropic, gemini, groq, openrouter, openai, xai, mistral, deepseek; '' = env TAILOR_PROVIDER
+  (`src/ai-providers.js`: anthropic, gemini, groq, openrouter, apikeyfan, openai, xai, mistral, deepseek; '' = env TAILOR_PROVIDER
   or anthropic), model (Claude: `TAILOR_MODELS` presets or a typed `claude-*` ID; others: from `listModels` =
   `GET /api/me/tailor/models` live /models lists, cached 10 min; '' = `<SERVICE>_MODEL`), effort (Claude only), letter
   length/tone/instructions, serverKey, autoTailor. Switching provider clears the model. `tailorPlan(user)` decides
@@ -160,6 +167,10 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   NOT tested against a live endpoint. Results carry `engine: 'ai'`, `provider`, `who`, `model`. Auto mode falls back
   to `parseJobRules` on any `AiError`. Free tiers researched 2026-12-17 (Gemini, Groq, OpenRouter :free; Grok/OpenAI
   none). Mocked in dev/mock-fetch.js; NONE tested against the live APIs.
+  APIKey.fan (2026-12-21 user request "add apikey.fan/keys -> api key in job search api keys"): provider `apikeyfan`
+  (AI relay, OpenAI-compatible FIXED base https://api.apikey.fan/v1, Bearer key from apikey.fan/keys, env
+  APIKEYFAN_API_KEY / APIKEYFAN_MODEL, json_schema); `listed: true` -> its user-keys row (group 'tailor') also shows in
+  the Settings job-search key list (dashboard renderKeys). Endpoints from its home page; NOT tested live.
   Tailored resume (`settings.resume`, `{resume}` on the tailor call): a second Claude call in parallel (RESUME_SCHEMA;
   rules: `resumeRules` = `src/resume-parse.js` parseExperience/parseEducation (common header layouts; unreadable ->
   kept raw in `extra`), `groupSkills` (Languages, Frontend, Backend, … from the catalog category; the job's first),
@@ -199,8 +210,7 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   stored, else boards.js `boardDescription` (the board's cached list by job id / URL / id in the URL; SmartRecruiters'
   single-posting API), else `src/find-description.js`: `companyBoardPosting` (site DB by company name, else
   `guessCompany`; `sameTitle` = equal word sets minus filler/locations/company, Sr=Senior, II=2; `sameCompany`) and
-  `googleJobsPosting` (customer's/server's JSEARCH_API_KEY: job-details by id for jsearch jobs, else search "title
-  company"; else SERPAPI_KEY google_jobs; one request). Found -> saved (`description`, `descFrom`, `job.companyUrl`
+  `googleJobsPosting` (customer's/server's SERPAPI_KEY: google_jobs search "title company"; one request). Found -> saved (`description`, `descFrom`, `job.companyUrl`
   = the company's own posting, shown as "Company site ↗", matched by the extension lookup); a paid miss ->
   `descLookup` (not repeated for 7 days). Prepare looks first when the description is short (`descWhy` -> check).
   LinkedIn/Indeed/ZipRecruiter/… pages are NEVER read (ToS, browser add-ons included): else the user pastes.
@@ -254,7 +264,7 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   (DataAnnotation/Turing own platforms, staffing agencies, LinkedIn/ZipRecruiter-only, Workday).
   Paid step (user "ys" 2026-12-20): `POST /api/matches/:id/form {paid: true}` -> findCompanyForm `{paid, user, profile}`
   after the free miss asks Google for Jobs (`googleJobsPosting` -> `form` = `formLink` of the apply links that AUTO_FORM
-  matches; same company + title only; one JSearch/SerpApi request, customer's key else the server's); `formLookup.paidAt`
+  matches; same company + title only; one SerpApi request, customer's key else the server's); `formLookup.paidAt`
   (7 days); skipped when Google was already asked for the description (`descFrom` / `descLookup`); a long description
   found is saved too. Dashboard `paidTodo` -> "🔎 ask Google for Jobs too (N credits)" after the free lookup, confirm().
   The server never submits; the extension may (🤖 below). Manual path:
@@ -424,7 +434,7 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   Arbeitnow, Himalayas, Jobicy, The Muse, Adzuna) were written from their documented
   formats but NOT yet tested against the real endpoints.
 - Company boards (`boards` source) were built and tested against the REAL APIs on 2026-12-15
-  (all seed boards answered). This is the main free source; Indeed/ZipRecruiter need a JSearch/SerpApi key.
+  (all seed boards answered). This is the main free source; Indeed/ZipRecruiter need a SerpApi (or Brave, wider searches) key.
 - The Muse API answers HTTP 403 to this client since 2026-12 (blocked on their side; don't try to get around it).
 - Checked live 2026-12-17: Remotive's free API returns the same 12 sample jobs whatever `search` says (nothing to fix
   on our side). Himalayas now uses its search API (`/jobs/api/search?q=&country=US&page=`, 20 a page; tested live).
@@ -435,14 +445,13 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   For any source that fails or returns 0 jobs, fetch its real response, fix the adapter's
   `fetch`/`map` in `src/sources/index.js`, and update the fixture in `dev/mock-fetch.js`.
 - Main goal: links on **Indeed and ZipRecruiter**. They have no public API and forbid scraping,
-  so they come via Google for Jobs APIs: `jsearch` (env `JSEARCH_API_KEY`, RapidAPI) and
-  `serpapi` (env `SERPAPI_KEY`). Adapters put all apply links in `job.links`; `filterJobs` picks the
+  so they come via Google for Jobs: `serpapi` (env `SERPAPI_KEY`) (+ Google web results, websearch). Adapters put all apply links in `job.links`; `filterJobs` picks the
   one on the most preferred platform (`platforms` option / `PREFERRED_PLATFORMS`, default
   `indeed,ziprecruiter`), ranks those jobs first and dedupes keeping that copy. `platformsOnly=1`
-  drops other links. Both APIs are paid with small free tiers — mind request counts.
+  drops other links. Paid with a small free tier — mind request counts.
 - ZipRecruiter / Jobright (researched 2026-12-15): no open API, scraping forbidden/blocked. Routes:
-  Google for Jobs (JSearch/SerpApi apply links, `jobright.ai` → platform `jobright`), and the
-  `ziprecruiter` source = official publisher API (`ZIPRECRUITER_API_KEY`, partner-only, untested).
+  Google for Jobs (SerpApi apply links, `jobright.ai` → platform `jobright`). (The partner-only ZipRecruiter
+  publisher API source was removed 2026-12-21; `ziprecruiter` stays a platform.)
   Default platforms: `ziprecruiter,indeed,jobright,linkedin,lensa`. Region = `country` (UI select, default us).
   NOT yet tested against the real endpoints either.
 - Adzuna needs `ADZUNA_APP_ID` / `ADZUNA_APP_KEY` in `.env` (free key); extra onsite/hybrid jobs.
@@ -455,14 +464,14 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
 - Resume upload (2026-12-16): `POST /api/resume/parse` reads the file and returns skills; the upload is never stored
   (profiles keep `resumeText` only when saved from the editor). Fixtures: `test/fixtures/` (made-up resumes).
 - Lensa (researched 2026-12-18): no public/official job-search API (only third-party scrapers, against its terms: don't
-  use). Lensa links come from Google for Jobs via JSearch/SerpApi apply options; 'lensa' is a default platform.
+  use). Lensa links come from Google for Jobs via SerpApi apply options; 'lensa' is a default platform.
 - Wider search (2026-12-17): Google Custom Search JSON API is closed to new users and ends 2027-01-01 — don't use it.
-  Serper/Brave/SerpApi formats from their docs; NOT yet tested against the live APIs (no key here). Mind credits:
+  Brave/SerpApi formats from their docs; NOT yet tested against the live APIs (no key here). Mind credits:
   up to 5 groups × WEB_SEARCH_PAGES queries per wider search. Default platforms now include linkedin.
 - Search depth (2026-12-17): options `depth` standard|wide|deep (`wide`/`deep` flags). Deep = websearch `planQueries`
   (wider queries + each skill × ZipRecruiter/Indeed/LinkedIn link type, preferred platforms first), budget
-  `queryBudget` (WEB_SEARCH_MAX_QUERIES, 40; 15 for SerpApi), stop paging on a page with no new links; JSearch adds
-  "<skill> engineer". "Search now" is always deep; scheduled runs use profile `auto.depth` (`auto.wide` kept in sync).
+  `queryBudget` (WEB_SEARCH_MAX_QUERIES, 40; 15 for SerpApi), stop paging on a page with no new links.
+  "Search now" is always deep; scheduled runs use profile `auto.depth` (`auto.wide` kept in sync).
 - Google (2026-12-17): the user asked for Gmail job-alert import + Google sign-in instead of the service logging in to job
   sites (never do that: ToS + keeping passwords). Google project stays in Testing: test users (≤100), Gmail access
   ends after 7 days -> "Reconnect Gmail". gmail.readonly is restricted: publishing needs verification + assessment.

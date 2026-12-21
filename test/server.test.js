@@ -21,9 +21,7 @@ before(async () => {
   process.env.ADMIN_PASSWORD = 'admin-password-123';
   process.env.DISCOVER = '0'; // keep results deterministic
   process.env.RATE_LIMIT_PER_MIN = '1000';
-  process.env.JSEARCH_API_KEY = 'test';
   process.env.SERPAPI_KEY = 'test';
-  process.env.ZIPRECRUITER_API_KEY = 'test';
   delete process.env.PREFERRED_PLATFORMS;
   const { createServer } = await import('../src/server.js');
   server = createServer();
@@ -83,14 +81,13 @@ test('search: Indeed / ZipRecruiter links come first and duplicates collapse', a
   const firstOther = d.jobs.findIndex((j) => !preferred.includes(j.platform));
   assert.ok(firstOther > 0);
   assert.ok(d.jobs.slice(firstOther).every((j) => !preferred.includes(j.platform)), 'preferred jobs ranked first');
-  // Same job from JSearch (LinkedIn + Indeed links) and SerpApi (Indeed link): one result, Indeed link
+  // Google for Jobs job with LinkedIn, Indeed and Jobright links: one result, Indeed link
   const lumen = d.jobs.filter((j) => j.company === 'Lumen Retail');
   assert.equal(lumen.length, 1);
   assert.match(lumen[0].url, /^https:\/\/www\.indeed\.com\/viewjob\?jk=a1b2c3/);
   assert.equal(lumen[0].workType, 'hybrid');
   // Greenhouse + ZipRecruiter links -> ZipRecruiter picked
   assert.equal(d.jobs.find((j) => j.company === 'Quill Analytics').platform, 'ziprecruiter');
-  assert.ok(d.status.find((s) => s.source === 'jsearch').ok);
   assert.ok(d.status.find((s) => s.source === 'serpapi').ok);
 
   const only = JSON.parse((await get('/api/search?stack=react,node&platformsOnly=1')).body);
@@ -138,23 +135,15 @@ test('sites API: list, add by company or link, remove', async () => {
   assert.equal((await request('DELETE', '/api/sites?id=greenhouse:northwind')).status, 404);
 });
 
-test('ZipRecruiter API source, Jobright links and regions', async () => {
-  let d = JSON.parse((await get('/api/search?stack=react,typescript')).body);
-  const zr = d.jobs.find((j) => j.company === 'Pinecrest Media');
-  assert.equal(zr.source, 'ziprecruiter');
-  assert.equal(zr.platform, 'ziprecruiter');
-  assert.equal(zr.workType, 'remote');
-  assert.equal(zr.salaryMin, 105000);
-  assert.equal(d.jobs[0].platform, 'ziprecruiter', 'ZipRecruiter ranked first by default');
-
+test('Jobright links and regions', async () => {
+  let d;
   // Ask for Jobright links: the Lumen Retail job comes with its Jobright link
   d = JSON.parse((await get('/api/search?stack=react&platforms=jobright&platformsOnly=1')).body);
   assert.deepEqual(d.jobs.map((j) => [j.company, j.platform]), [['Lumen Retail', 'jobright']]);
   assert.match(d.jobs[0].url, /^https:\/\/jobright\.ai\/jobs\/info\//);
 
-  // Region: ZipRecruiter only covers US/Canada; US-located jobs drop out for gb
+  // Region: US-located jobs drop out for gb
   d = JSON.parse((await get('/api/search?stack=react&country=gb')).body);
-  assert.match(d.status.find((s) => s.source === 'ziprecruiter').note, /US and Canada/);
   assert.ok(!d.jobs.some((j) => /, (IL|TX|CO|NY)\b/.test(j.location)));
 
   const regions = JSON.parse((await get('/api/regions')).body);
@@ -162,7 +151,7 @@ test('ZipRecruiter API source, Jobright links and regions', async () => {
   assert.equal((await get('/api/search?stack=react&country=usa')).status, 400);
 
   const sources = JSON.parse((await get('/api/sources')).body);
-  assert.deepEqual(sources.find((s) => s.name === 'jsearch').linksTo.slice(0, 3), ['ziprecruiter', 'indeed', 'jobright']);
+  assert.deepEqual(sources.find((s) => s.name === 'serpapi').linksTo.slice(0, 3), ['ziprecruiter', 'indeed', 'jobright']);
 });
 
 test('csv export', async () => {

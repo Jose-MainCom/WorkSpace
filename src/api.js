@@ -37,6 +37,9 @@
 //                                                      "before you apply" check (apply-check.js). Never submits.
 //   GET|PUT /api/me/blocked-sites {sites}          -> job sites this account never searches (names or domains)
 //   POST   /api/profiles/:id/skip {ids, undo?}      -> ⚡ Auto apply: skip those jobs (new/saved -> skipped), or undo
+//   POST   /api/profiles/:id/clear {status new|saved|skipped|'', q, platform, work, minFit, salary, since, keepOut, dryRun}
+//                                                   -> 🗑 remove those jobs (never applied ones); keepOut = later searches skip them
+//   DELETE /api/profiles/:id/cleared                -> let the cleared jobs come back in searches
 //   GET    /api/profiles/:id/resume.pdf|.docx|.txt  -> the profile's resume as a file (no job): the extension attaches it
 //                                                      on pages that aren't in the queue (GET /api/me/autofill answers
 //                                                      those with a stand-in job "profile:<id>": the profile used last)
@@ -47,7 +50,7 @@
 //   POST   /api/matches/:id/form                     -> 🤖 the same job on the company's own Greenhouse / Lever / Ashby /
 //                                                      Workable board (public APIs) -> job.companyUrl; misses kept a week
 //   POST   /api/matches/:id/description              -> the job's full description: stored, its board's API, the company's
-//                                                      own board (by title), or Google for Jobs (JSearch / SerpApi key)
+//                                                      own board (by title), or Google for Jobs (SerpApi key)
 //   POST   /api/matches/:id/tailor {description?, resume?}  -> tailor the application for this job (+ the resume)
 //   GET    /api/matches/:id/resume.pdf|.docx|.txt   -> its tailored resume as a file
 //   GET    /api/matches/:id/cover-letter.pdf|.docx|.txt -> its cover letter as a file (same header as the resume)
@@ -57,9 +60,9 @@
 //   POST   /api/resume/parse  {filename, data (base64)} or {text}  -> skills, years, contact (file not stored)
 //   GET    /api/auth/providers                      -> { google } (no login needed)
 //   GET    /api/auth/google/start?mode=login|link|gmail, /api/auth/google/callback   (see google.js)
-//   GET    /api/me/keys                             -> your own job-search API keys (Serper, SerpApi, JSearch, Adzuna,
+//   GET    /api/me/keys                             -> your own job-search API keys (SerpApi, Brave, Adzuna,
 //                                                      Brave, ZipRecruiter): set or not, last 4, usage, credits left
-//   PUT    /api/me/keys {serper:{key}, adzuna:{appId, appKey}, …}  -> save ("" removes; left out = kept)
+//   PUT    /api/me/keys {serpapi:{key}, adzuna:{appId, appKey}, …}  -> save ("" removes; left out = kept)
 //   POST   /api/me/keys/test {service}              -> check the saved key with one small request (+ credits left)
 //   DELETE /api/me/google                           -> stop signing in with Google (needs a password)
 //   GET    /api/gmail                               -> Gmail job-alert import + reply tracking: status
@@ -87,7 +90,7 @@ import { applyCheck, withConfirmed } from './apply-check.js';
 import { findMatchForUrl, autofillData, learnAnswers, cleanLearned, pageJob } from './apply-lookup.js';
 import { answerQuestions, skillNotes } from './form-answers.js';
 import { preflightForm, answerGaps } from './form-preflight.js';
-import { runProfile, queueJobs, MATCH_STATUSES } from './autopilot.js';
+import { runProfile, queueJobs, MATCH_STATUSES, CLEARABLE_STATUSES, withCleared } from './autopilot.js';
 import { nextRun, scheduleText } from './schedule.js';
 import { resumeText, ResumeError, MAX_UPLOAD } from './resume-text.js';
 import { readResume, jobFit, candidateFrom } from './skills.js';
@@ -126,7 +129,10 @@ const json = (res, status, body, headers = {}) => {
   res.end(JSON.stringify(body));
 };
 
-function profileView(p, { withStats = true } = {}) {
+function profileView(full, { withStats = true } = {}) {
+  // the cleared jobs' keys stay on the server: only how many
+  const { clearedKeys, ...p } = full;
+  p.clearedCount = Math.ceil((clearedKeys?.length || 0) / 2);
   if (!withStats) return p;
   const counts = {};
   const blocked = ownerBlocks(p);
@@ -583,6 +589,32 @@ export async function handleApi(req, res, url, ctx) {
           facets: facets(stage), matches: list,
         }), true;
       }
+      // Clear jobs (Review & apply): remove the jobs of a stage still to apply to (new / saved / skipped; '' = all three)
+      // that match the list's filters. Never applied ones or Track. keepOut (default) remembers them so later searches
+      // don't queue them again; dryRun only counts.
+      if (seg[3] === 'clear' && seg.length === 4 && m === 'POST') {
+        const body = await readJson(req);
+        const asked = String(body.status || '');
+        if (asked && !CLEARABLE_STATUSES.includes(asked)) throw new UserError(`Only ${CLEARABLE_STATUSES.join(', ')} jobs can be cleared.`);
+        const statuses = asked ? [asked] : CLEARABLE_STATUSES;
+        const blocked = ownerBlocks(p);
+        const stage = matches.filter((x) => x.profileId === p.id && statuses.includes(x.status) && !x.appliedAt && !hiddenMatch(x, blocked));
+        const filters = Object.fromEntries(['q', 'platform', 'work', 'minFit', 'salary', 'since']
+          .filter((k) => body[k] !== undefined && body[k] !== '').map((k) => [k, Array.isArray(body[k]) ? body[k].join(',') : String(body[k])]));
+        const list = filterMatches(stage, filters);
+        const byStatus = {};
+        for (const x of list) byStatus[x.status] = (byStatus[x.status] || 0) + 1;
+        if (body.dryRun === true) return json(res, 200, { count: list.length, total: stage.length, byStatus }), true;
+        const keepOut = body.keepOut !== false;
+        const gone = new Set(list.map((x) => x.id));
+        matches.removeWhere((x) => gone.has(x.id));
+        const saved = keepOut && list.length ? profiles.update(p.id, { clearedKeys: withCleared(p, list) }) : p;
+        return json(res, 200, { cleared: list.length, byStatus, keptOut: keepOut, profile: profileView(saved) }), true;
+      }
+      // Let jobs cleared earlier come back in searches
+      if (seg[3] === 'cleared' && seg.length === 4 && m === 'DELETE') {
+        return json(res, 200, { profile: profileView(profiles.update(p.id, { clearedKeys: [] })) }), true;
+      }
       // ⚡ Auto apply → skip jobs (one, the ticked ones, or every job with the same alert): this profile's jobs still to
       // apply to become "skipped", remembering the status before (`skippedFrom`); undo puts it back
       if (seg[3] === 'skip' && seg.length === 4 && m === 'POST') {
@@ -729,13 +761,13 @@ export async function handleApi(req, res, url, ctx) {
       if (!item || !canAccess(user, p)) return json(res, 404, { error: 'No such match.' }), true;
       if (ctx.rateLimited(`form:${user.id}`, 120)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
       const body = await readJson(req).catch(() => ({}));
-      // paid: also Google for Jobs (one JSearch / SerpApi request), when the free board lookup found nothing
+      // paid: also Google for Jobs (one SerpApi request), when the free board lookup found nothing
       const r = await findCompanyForm(item, { paid: body?.paid === true, user, profile: p });
       return json(res, 200, { ...r, match: matches.get(item.id) }), true;
     }
 
     // the job's full description: stored, its company board's API, the same posting on the company's own board, or
-    // Google for Jobs with a JSearch / SerpApi key (never read from LinkedIn/Indeed/…); what is found is saved
+    // Google for Jobs with a SerpApi key (never read from LinkedIn/Indeed/…); what is found is saved
     if (seg[1] === 'matches' && seg[2] && seg[3] === 'description' && m === 'POST') {
       const item = matches.get(seg[2]);
       const p = item && profiles.get(item.profileId);

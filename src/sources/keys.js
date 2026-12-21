@@ -12,7 +12,7 @@ export const apiKey = (opts, name) => opts?.[KEYS]?.[name] || process.env[name] 
 /** Is this key the customer's own (not the server's)? */
 export const isOwnKey = (opts, name) => Boolean(opts?.[KEYS]?.[name]);
 
-/** Names of the customer keys on these options, e.g. "ADZUNA_APP_ID,SERPER_API_KEY" ('' for none). */
+/** Names of the customer keys on these options, e.g. "ADZUNA_APP_ID,BRAVE_API_KEY" ('' for none). */
 export const ownKeyNames = (opts) => Object.keys(opts?.[KEYS] || {}).sort().join(',');
 
 /** getJson options that report a request made with the customer's own key `name` (nothing for the server's). */

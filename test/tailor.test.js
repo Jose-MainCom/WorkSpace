@@ -478,7 +478,7 @@ test('other AI services: Groq, Gemini, OpenRouter (live model lists, keys, JSON 
   await alice.put('/api/me/keys', { anthropic: { key: '' } });
   let r = await alice.put('/api/me/tailor', { mode: 'auto', provider: '', model: '', serverKey: true, resume: true });
   assert.equal(r.status, 200, r.body);
-  assert.deepEqual(r.json.providers.map((p) => p.id), ['anthropic', 'gemini', 'groq', 'openrouter', 'openai', 'xai', 'mistral', 'deepseek']);
+  assert.deepEqual(r.json.providers.map((p) => p.id), ['anthropic', 'gemini', 'groq', 'openrouter', 'apikeyfan', 'openai', 'xai', 'mistral', 'deepseek']);
   assert.equal(r.json.provider, 'anthropic', 'Claude by default');
   assert.equal((await alice.put('/api/me/tailor', { provider: 'skynet' })).status, 400);
   assert.equal((await alice.get('/api/me/tailor/models?provider=skynet')).status, 400);
@@ -574,6 +574,26 @@ test('other AI services: Groq, Gemini, OpenRouter (live model lists, keys, JSON 
   assert.equal((await alice.put('/api/me/tailor', { model: 'nope/not-listed' })).status, 200);
   assert.equal((await alice.post('/api/me/tailor/test', {})).status, 400, 'a model OpenRouter does not list');
 
+  // APIKey.fan: one key for many vendors' models; listed with the job-search keys too
+  r = await alice.put('/api/me/keys', { apikeyfan: { key: 'sk-alice-apikeyfan-0123456789' } });
+  assert.equal(r.status, 200, r.body);
+  assert.deepEqual([r.json.keys.apikeyfan.group, r.json.keys.apikeyfan.listed, r.json.keys.apikeyfan.url], ['tailor', true, 'https://apikey.fan/keys']);
+  r = await alice.put('/api/me/tailor', { provider: 'apikeyfan' });
+  assert.match(r.json.why, /Pick a APIKey\.fan model/);
+  r = await alice.get('/api/me/tailor/models');
+  assert.equal(r.status, 200, r.body);
+  assert.deepEqual(r.json.models.map((m) => [m.id, m.suggested]), [['claude-sonnet-mock', true], ['gpt-mock-sol', true]], 'no embeddings; suggested first');
+  r = await alice.put('/api/me/tailor', { model: 'claude-sonnet-mock' });
+  assert.deepEqual([r.json.engine, r.json.who, r.json.own], ['ai', 'APIKey.fan', true]);
+  assert.match((await alice.post('/api/me/tailor/test', {})).json.note, /APIKey\.fan works/);
+  r = await alice.post(`/api/profiles/${pid}/jobs/parse`, { text: LABELED });
+  assert.deepEqual([r.json.engine, r.json.provider], ['ai', 'apikeyfan'], r.body);
+  call = chat('api.apikey.fan').at(-1);
+  assert.equal(call.url, 'https://api.apikey.fan/v1/chat/completions');
+  assert.equal(call.headers.authorization, 'Bearer sk-alice-apikeyfan-0123456789');
+  assert.deepEqual([JSON.parse(call.body).model, JSON.parse(call.body).response_format.type], ['claude-sonnet-mock', 'json_schema']);
+  await alice.put('/api/me/keys', { apikeyfan: { key: '' } });
+
   // back to Claude: the model goes back to Claude's default
   r = await alice.put('/api/me/tailor', { provider: 'anthropic' });
   assert.deepEqual([r.json.provider, r.json.model], ['anthropic', 'claude-opus-5-5']);
@@ -643,7 +663,7 @@ test('full job descriptions: kept from the listing, read from company boards, ne
   const { getDb } = await import('../src/store.js');
   const long = `We build freight software. ${'Node.js services and React dashboards. '.repeat(30)}`;
   const { added } = queueJobs(getDb().profiles.get(pid), [
-    { source: 'jsearch', id: 'js:1', title: 'Node.js Engineer', company: 'Long Co', url: 'https://www.indeed.com/viewjob?jk=long1', description: long, tags: [] },
+    { source: 'serpapi', id: 'serpapi:1', title: 'Node.js Engineer', company: 'Long Co', url: 'https://www.indeed.com/viewjob?jk=long1', description: long, tags: [] },
     { source: 'remotive', id: 'rm:1', title: 'React Engineer', company: 'Short Co', url: 'https://remotive.com/j/2', description: 'React.', tags: [] },
   ], { reason: 'manual' });
   assert.equal(added.length, 2);
@@ -957,41 +977,34 @@ test('Full descriptions for LinkedIn / Indeed jobs: same job on the company boar
   const other = await add('Backend Engineer', 'https://www.linkedin.com/jobs/view/4555002', 'Acme Cloud');
   r = await load(other);
   assert.equal(r.from, '');
-  assert.match(r.why, /LinkedIn doesn't allow.*Add a JSearch or SerpApi key/s, 'no key: says how to get descriptions');
+  assert.match(r.why, /LinkedIn doesn't allow.*Add a SerpApi key/s, 'no key: says how to get descriptions');
   // the autofill extension finds the LinkedIn job on the company's form
   const token = (await bob.post('/api/me/token', {})).json.token;
   const look = await bob.get(`/api/me/autofill?url=${encodeURIComponent('https://job-boards.greenhouse.io/acmecloud/jobs/9001/apply')}`, { headers: { Authorization: `Bearer ${token}` }, cookies: false });
   assert.equal(look.json.match.id, li.id);
 
-  // 2. Google for Jobs with the customer's own JSearch key: "title company" search, same company and title only
-  assert.equal((await bob.put('/api/me/keys', { jsearch: { key: 'bob-jsearch-key-0123456789' } })).status, 200);
-  const before = mockCalls.filter((c) => c.host === 'jsearch.p.rapidapi.com').length;
+  // 2. Google for Jobs with the customer's own SerpApi key: "title company" search, same company and title only
+  assert.equal((await bob.put('/api/me/keys', { serpapi: { key: 'bob-serpapi-key-0123456789' } })).status, 200);
+  const before = mockCalls.filter((c) => c.host === 'serpapi.com').length;
   const indeed = await add('Platform Engineer', 'https://www.indeed.com/viewjob?jk=of2', 'Orbit Freight', { location: 'Denver, CO' });
   r = (await bob.post(`/api/matches/${indeed.id}/prepare`, {})).json;
   assert.match(r.match.description, /Orbit Freight is hiring a Platform Engineer/);
-  assert.equal(r.match.descFrom, 'Google for Jobs (JSearch)');
+  assert.equal(r.match.descFrom, 'Google for Jobs (SerpApi)');
   assert.equal(r.match.job.companyUrl, 'https://boards.greenhouse.io/orbitfreight/jobs/6600123', 'the company\'s own link');
   assert.equal(r.tailored, true);
   assert.ok(r.check.warnings.some((w) => w.kind === 'sponsorship'), 'requirements checked from the found description');
-  const searches = mockCalls.filter((c) => c.host === 'jsearch.p.rapidapi.com').slice(before);
+  const searches = mockCalls.filter((c) => c.host === 'serpapi.com').slice(before);
   assert.equal(searches.length, 1, 'one request');
-  assert.equal(new URL(searches[0].url).searchParams.get('query'), 'Platform Engineer Orbit Freight');
-
-  // a job found through JSearch is read by its id
-  const js = await add('React Developer', 'https://www.linkedin.com/jobs/view/4001', 'Lumen Retail');
-  (await import('../src/store.js')).getDb().matches.update(js.id, { job: { ...js.job, source: 'jsearch', id: 'jsearch:js1' } });
-  r = await load(js);
-  assert.equal(r.from, 'google');
-  assert.match(r.description, /Lumen Retail is hiring/);
+  assert.equal(new URL(searches[0].url).searchParams.get('q'), 'Platform Engineer Orbit Freight');
 
   // nothing found: remembered, not looked up (paid) again for a week
   const gone = await add('Quantum Gardener', 'https://www.ziprecruiter.com/c/Orbit-Freight/Job/QG?jid=9', 'Orbit Freight');
   r = await load(gone);
   assert.match(r.why, /isn't on the company's own job board or on Google for Jobs/);
-  const n = mockCalls.filter((c) => c.host === 'jsearch.p.rapidapi.com').length;
+  const n = mockCalls.filter((c) => c.host === 'serpapi.com').length;
   r = await load(gone);
   assert.match(r.why, /looked up \d{4}-\d\d-\d\d/);
-  assert.equal(mockCalls.filter((c) => c.host === 'jsearch.p.rapidapi.com').length, n, 'no second paid lookup');
+  assert.equal(mockCalls.filter((c) => c.host === 'serpapi.com').length, n, 'no second paid lookup');
 });
 
 test('Missing skills: 1-3 added to the tailored resume (the person\'s setting), 4 or more = a skill-gap alert', async () => {
@@ -1199,17 +1212,17 @@ test('profile basic answers and self-identification are validated and reach the 
 test('company forms through Google for Jobs (paid, asked for): the company\'s own form among the apply links', async () => {
   const r0 = await bob.post('/api/profiles', { ...PROFILE, label: 'Forms via Google', skills: 'react, node' });
   const pid = r0.json.profile.id;
-  // bob's own JSearch key is saved by the test above
+  // bob's own SerpApi key is saved by the test above
   const add = async (title, url, company) => (await bob.post(`/api/profiles/${pid}/jobs`, { title, url, company, workType: 'remote', description: 'Platform work. '.repeat(40) })).json.match;
   const job = await add('Platform Engineer', 'https://www.ziprecruiter.com/c/Orbit-Freight/Job/PE?jid=7', 'Orbit Freight');
-  const calls = () => mockCalls.filter((c) => c.host === 'jsearch.p.rapidapi.com').length;
+  const calls = () => mockCalls.filter((c) => c.host === 'serpapi.com').length;
   const n0 = calls();
   let r = (await bob.post(`/api/matches/${job.id}/form`, {})).json;
   assert.equal(r.found, false, 'not on a company board we know');
   assert.equal(calls(), n0, 'the free lookup never spends credits');
   r = (await bob.post(`/api/matches/${job.id}/form`, { paid: true })).json;
   assert.equal(r.found, true);
-  assert.equal(r.via, 'JSearch');
+  assert.equal(r.via, 'SerpApi');
   assert.equal(r.match.job.companyUrl, 'https://boards.greenhouse.io/orbitfreight/jobs/6600123');
   assert.equal(calls(), n0 + 1, 'one request');
   // a job Google for Jobs doesn't list under the same company and title: remembered, not asked again

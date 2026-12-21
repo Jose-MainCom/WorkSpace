@@ -104,7 +104,7 @@ test('platformOf / pickLink / relativeDate', () => {
   assert.deepEqual(pickLink(job, ['indeed', 'ziprecruiter']), { url: 'https://www.indeed.com/viewjob?jk=1', platform: 'indeed' });
   assert.deepEqual(pickLink(job, ['ziprecruiter', 'indeed']), { url: 'https://www.ziprecruiter.com/j/1', platform: 'ziprecruiter' });
   assert.deepEqual(pickLink(job, []), { url: 'https://www.linkedin.com/jobs/view/1', platform: 'linkedin' });
-  // Lensa has no API: its links come from Google for Jobs (JSearch / SerpApi apply options)
+  // Lensa has no API: its links come from Google for Jobs (SerpApi apply options)
   const lensa = { url: 'https://www.example-company.com/careers/1', links: [{ url: 'https://lensa.com/job-v1/acme/remote/software-engineer/abc123' }] };
   assert.equal(platformOf(lensa.links[0].url), 'lensa');
   assert.deepEqual(pickLink(lensa, ['ziprecruiter', 'indeed', 'lensa']), { url: lensa.links[0].url, platform: 'lensa' });
@@ -136,17 +136,7 @@ test('filterJobs: preferred platforms ranked first, platformsOnly filter', () =>
   assert.equal(filterJobs(list, { stack: ['react', 'node'], now })[0].company, 'P');
 });
 
-test('Google for Jobs mappers (jsearch, serpapi)', () => {
-  const js = ALL_SOURCES.jsearch.map({
-    job_id: 'x', job_title: 'Remote React Dev', employer_name: 'E', job_apply_link: 'https://a.com/x',
-    apply_options: [{ publisher: 'Indeed', apply_link: 'https://www.indeed.com/viewjob?jk=x' }],
-    job_is_remote: true, job_min_salary: 8000, job_max_salary: 10000, job_salary_period: 'MONTH',
-    job_posted_at_datetime_utc: '2026-12-01T00:00:00.000Z',
-  });
-  assert.equal(js.workType, 'remote');
-  assert.deepEqual([js.salaryMin, js.salaryMax], [96000, 120000]);
-  assert.equal(js.links[0].url, 'https://www.indeed.com/viewjob?jk=x');
-
+test('Google for Jobs mapper (serpapi)', () => {
   const sp = ALL_SOURCES.serpapi.map({
     job_id: 'y', title: 'Node Dev', company_name: 'F', location: 'Austin, TX', via: 'ZipRecruiter',
     apply_options: [{ title: 'ZipRecruiter', link: 'https://www.ziprecruiter.com/j/y' }],

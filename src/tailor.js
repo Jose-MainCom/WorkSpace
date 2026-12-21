@@ -1079,7 +1079,7 @@ export const autoFormOf = (job) => [job?.companyUrl, job?.url].find((u) => u && 
 /**
  * The same job on the company's own Greenhouse / Lever / Ashby / Workable board, so 🤖 can apply there instead of on a
  * job board (Himalayas, LinkedIn…): { url, found, cached, paid, via, noKey, error }. First the boards' public APIs
- * (free); with `paid`, then Google for Jobs (one JSearch / SerpApi request of the customer's or the server's key), whose
+ * (free); with `paid`, then Google for Jobs (one SerpApi request of the customer's or the server's key), whose
  * apply links often include the company's own form: only such a link counts, for the same company and title. The job
  * board's own page is never read. Found -> `job.companyUrl`; misses are remembered (`formLookup` {at, found, v, paidAt})
  * for a week; a job Google for Jobs was already asked about for its description isn't asked again.
@@ -1129,7 +1129,7 @@ export async function findCompanyForm(match, { paid = false, user = null, profil
 /**
  * The job's full description: { description, from, via, companyUrl, why }. Tries, in order: the one stored with the
  * match; its company board's API (the link is a board's); the same posting on the company's own board (found by
- * name + title, free); Google for Jobs with the customer's or the server's JSearch / SerpApi key (one request,
+ * name + title, free); Google for Jobs with the customer's or the server's SerpApi key (one request,
  * `paid: false` skips it). LinkedIn, Indeed, ZipRecruiter… pages are never read. What is found is saved on the match
  * (`description`, `job.companyUrl`); a paid lookup that finds nothing is remembered (`descLookup`) for a week.
  */
@@ -1183,7 +1183,7 @@ export async function loadDescription(match, { user = null, profile = null, paid
   } else if (via) why = paste;
   else {
     why = `${site ? `${site} doesn't allow other services to read its job pages, and the` : 'The'} company's own job board doesn't list this job. `
-      + `Add a JSearch or SerpApi key (both have free plans: Settings → Gmail & account) and descriptions are read through Google for Jobs, or: ${paste.toLowerCase()}`;
+      + `Add a SerpApi key (free plan: Settings → Gmail & account) and descriptions are read through Google for Jobs, or: ${paste.toLowerCase()}`;
   }
   return { description: stored, from: stored ? 'stored' : '', why };
 }

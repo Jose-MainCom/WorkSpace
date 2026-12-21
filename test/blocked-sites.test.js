@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { filterJobs } from '../src/collect.js';
-import { blockedSites, withoutBlocked, isBlockedUrl, hiddenMatch, excludeWordsQuery, blockedPublishers } from '../src/blocked-sites.js';
+import { blockedSites, withoutBlocked, isBlockedUrl, hiddenMatch, excludeWordsQuery } from '../src/blocked-sites.js';
 
 const job = (o) => ({ title: 'React Engineer', company: 'Acme', url: 'https://www.indeed.com/viewjob?jk=1', workType: 'remote', description: 'React and TypeScript.', ...o });
 
@@ -27,7 +27,6 @@ test('blocked sites: helpers and BLOCKED_SITES', () => {
   assert.ok(!isBlockedUrl('https://notjobgether.com/offer/1'));
   assert.equal(withoutBlocked(job({ company: 'Jobgether Inc.' })), null);
   assert.equal(excludeWordsQuery(), ' -jobgether');
-  assert.equal(blockedPublishers(), 'Jobgether');
   assert.ok(hiddenMatch({ status: 'new', job: job({ company: 'Jobgether' }) }));
   assert.ok(!hiddenMatch({ status: 'applied', job: job({ company: 'Jobgether' }) }), 'past applications stay in Track');
   assert.ok(!hiddenMatch({ status: 'new', job: job() }));

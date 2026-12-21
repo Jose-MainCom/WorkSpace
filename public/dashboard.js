@@ -729,6 +729,7 @@
       ? `<b>${matched}</b> of ${plural(total, 'job')} ${esc(where)} match`
       : `${plural(total, 'job')} ${esc(where)}`;
     $('qfClear').hidden = !filtersOn();
+    $('clearJobsBtn').hidden = !CLEARABLE.includes(queueStatus) || !matched;
   }
 
   let qfTimer;
@@ -758,6 +759,77 @@
     reload();
   }
   $('qfClear').onclick = clearFilters;
+
+  // ---------------------------------------------------------------- 🗑 Clear jobs (POST /api/profiles/:id/clear)
+  // Removes the jobs listed in a stage still to apply to (New, Saved, Skipped, or those three in "Everything"): the
+  // filtered ones or the whole stage. Applied jobs and Track are never touched. "Keep them out" (default) stops later
+  // searches from adding them again.
+  const CLEARABLE = ['new', 'saved', 'skipped', ''];
+  const cj = { counts: null };
+  const clearBody = (scope) => {
+    const body = { status: queueStatus };
+    if (scope === 'filtered') {
+      if (qf.q.trim()) body.q = qf.q.trim();
+      if (qf.platform) body.platform = qf.platform;
+      if (qf.work.length) body.work = qf.work.join(',');
+      for (const key of ['minFit', 'salary', 'since']) if (qf[key]) body[key] = qf[key];
+    }
+    return body;
+  };
+  const clearUrl = () => `/api/profiles/${encodeURIComponent(queueProfile.id)}/clear`;
+  const cjScope = () => (filtersOn() ? document.querySelector('input[name="cjScope"]:checked').value : 'all');
+  function cjRender() {
+    const n = cj.counts[cjScope()].count;
+    const where = queueStatus ? STATUS_LABEL[queueStatus] : 'New, Saved and Skipped';
+    $('cjLead').innerHTML = `Removes job links from <b>${esc(queueProfile.label)}</b>'s queue (${esc(where)}). `
+      + 'Jobs you applied to and everything in Track stay as they are. This can\'t be undone.';
+    $('cjFiltered').textContent = `Only the ${plural(cj.counts.filtered.count, 'job')} that match your search and filters`;
+    $('cjAll').textContent = `All ${plural(cj.counts.all.count, 'job')} in ${where}`;
+    $('cjSaved').hidden = !cj.counts[cjScope()].byStatus.saved;
+    $('cjGo').textContent = `Clear ${plural(n, 'job')}`;
+    $('cjGo').disabled = !n;
+  }
+  $('clearJobsBtn').onclick = async () => {
+    if (aa.running || ext.run?.active) { flash('Wait until ⚡ Auto apply has finished.', true); return; }
+    try {
+      const [filtered, all] = await Promise.all([
+        filtersOn() ? api(clearUrl(), { method: 'POST', body: { ...clearBody('filtered'), dryRun: true } }) : null,
+        api(clearUrl(), { method: 'POST', body: { ...clearBody('all'), dryRun: true } }),
+      ]);
+      cj.counts = { filtered: filtered || all, all };
+    } catch (err) { flash(err.message, true); return; }
+    $('cjScope').hidden = !filtersOn();
+    document.querySelector('input[name="cjScope"][value="filtered"]').checked = true;
+    $('cjKeepOut').checked = true;
+    const earlier = queueProfile.clearedCount || 0;
+    $('cjEarlier').hidden = !earlier;
+    $('cjEarlier').innerHTML = earlier ? `${plural(earlier, 'job')} cleared earlier ${earlier === 1 ? 'is' : 'are'} kept out of searches. `
+      + '<button type="button" class="aa-link" id="cjForget">Let them come back</button>' : '';
+    cjRender();
+    $('clearJobs').showModal();
+  };
+  $('cjScope').addEventListener('change', cjRender);
+  $('cjCancel').onclick = () => $('clearJobs').close();
+  $('clearJobs').addEventListener('click', async (e) => {
+    if (!e.target.closest('#cjForget')) return;
+    try {
+      const { profile } = await api(`/api/profiles/${encodeURIComponent(queueProfile.id)}/cleared`, { method: 'DELETE' });
+      queueProfile.clearedCount = profile.clearedCount;
+      $('cjEarlier').hidden = true;
+      flash('Jobs cleared earlier can be found again by the next search.');
+    } catch (err) { flash(err.message, true); }
+  });
+  $('cjGo').onclick = async () => {
+    $('cjGo').disabled = true;
+    try {
+      const r = await api(clearUrl(), { method: 'POST', body: { ...clearBody(cjScope()), keepOut: $('cjKeepOut').checked } });
+      $('clearJobs').close();
+      flash(`${plural(r.cleared, 'job')} cleared${r.keptOut ? ': later searches won\'t add them again' : ''}.`);
+      matchesById = {}; // the cleared ones are gone
+      await showQueue(queueProfile.id);
+      counts();
+    } catch (err) { flash(err.message, true); $('cjGo').disabled = false; }
+  };
   // "/" jumps to the search box (when not typing somewhere else)
   document.addEventListener('keydown', (e) => {
     if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey || $('view-queue').hidden || $('queueFilters').hidden) return;
@@ -1533,7 +1605,7 @@
       ? `<p class="aa-lead">Your ${plural(j.prepared.length, 'prepared job')}:</p>
         <div class="aa-split-bar">${seg(j.eligible.length, 'auto', 'Sent for you')}${seg(j.yours.length, 'you', 'You apply')}${seg(j.blocked.length, 'stop', 'Need you first')}</div>
         <div class="aa-legend"><span><i class="auto"></i>🤖 ${j.eligible.length} can be sent for you</span><span><i class="you"></i>✋ ${j.yours.length} you apply to yourself${formTodo(j).length ? ` <button type="button" class="aa-link" data-findforms title="Looks for the same jobs on the companies' own Greenhouse, Lever, Ashby and Workable boards (free)">🔎 find their company forms</button>`
-          : paidTodo(j).length ? ` <button type="button" class="aa-link" data-findforms="paid" title="Asks Google for Jobs for each job's apply links and keeps the company's own Greenhouse, Lever, Ashby or Workable form (same company and title only). One JSearch or SerpApi request a job: your key, else the server's">🔎 ask Google for Jobs too (${paidTodo(j).length} credits)</button>` : ''}</span>
+          : paidTodo(j).length ? ` <button type="button" class="aa-link" data-findforms="paid" title="Asks Google for Jobs for each job's apply links and keeps the company's own Greenhouse, Lever, Ashby or Workable form (same company and title only). One SerpApi request a job: your key, else the server's">🔎 ask Google for Jobs too (${paidTodo(j).length} credits)</button>` : ''}</span>
           <span><i class="stop"></i>⛔ ${j.blocked.length} need you first${j.blocked.length ? ' <button type="button" class="aa-link" data-go="2">see why</button>' : ''}</span></div>`
       : '<p class="aa-lead">No prepared jobs yet. <button type="button" class="btn" data-go="1">← 1 · Prepare</button></p>';
     $('aaAutoN').textContent = String(j.eligible.length);
@@ -1557,7 +1629,7 @@
     const paid = btn.dataset.findforms === 'paid';
     const list = paid ? paidTodo(autoJobs()) : formTodo(autoJobs());
     if (!list.length) return;
-    if (paid && !confirm(`Ask Google for Jobs about ${plural(list.length, 'job')}?\n\nUses up to ${list.length} JSearch or SerpApi requests (your key from Settings → Gmail & account, else the server's). Only the company's own Greenhouse, Lever, Ashby or Workable form is kept, for the same company and title.`)) return;
+    if (paid && !confirm(`Ask Google for Jobs about ${plural(list.length, 'job')}?\n\nUses up to ${list.length} SerpApi requests (your key from Settings → Gmail & account, else the server's). Only the company's own Greenhouse, Lever, Ashby or Workable form is kept, for the same company and title.`)) return;
     formsBusy = true;
     let found = 0;
     let asked = 0;
@@ -1566,7 +1638,7 @@
         flash(`🔎 Looking for company forms${paid ? ' on Google for Jobs' : ''}: ${i + 1} of ${list.length} (${found} found)…`, false, 0);
         try {
           const r = await api(`/api/matches/${encodeURIComponent(m.id)}/form`, { method: 'POST', body: paid ? { paid: true } : {} });
-          if (r.noKey) throw new Error('No JSearch or SerpApi key: add one in Settings → Gmail & account → Job-search API keys (both have free plans), then try again.');
+          if (r.noKey) throw new Error('No SerpApi key: add one in Settings → Gmail & account → Job-search API keys (free plan), then try again.');
           if (r.error && !r.paid) throw new Error(`${r.error}. Stopped after ${plural(asked, 'job')}.`);
           matchesById[m.id] = r.match;
           if (r.paid) asked++;
@@ -1962,7 +2034,7 @@
   }
 
   // The full description: stored, the company's job board (Greenhouse, Lever, …: the link's board, or the same title on
-  // the company's board) or Google for Jobs (JSearch / SerpApi key). LinkedIn, Indeed and ZipRecruiter pages are never
+  // the company's board) or Google for Jobs (SerpApi key). LinkedIn, Indeed and ZipRecruiter pages are never
   // read: when nothing is found, the server says to paste it.
   const descTried = new Set();
   async function loadFullDescription(card, m) {
@@ -2076,7 +2148,7 @@
       const webText = !web ? ''
         : web.ok ? ` Google search: ${web.count} job pages (${web.note}).`
           : web.pending ? ' Google search is still loading: its jobs come with the next run.'
-            : /API key/.test(web.skipped || '') ? ' Google search is off: set SERPER_API_KEY (or BRAVE_API_KEY / SERPAPI_KEY) on the server.'
+            : /API key/.test(web.skipped || '') ? ' Google search is off: set BRAVE_API_KEY or SERPAPI_KEY on the server.'
               : web.error ? ` Google search failed: ${web.error}` : '';
       const pending = (run.sources || []).filter((x) => x.pending && x.source !== 'websearch').map((x) => x.source);
       const sites = Object.entries(run.byPlatform || {}).sort((a, b) => b[1] - a[1]).slice(0, 6)
@@ -2609,7 +2681,9 @@
     keysData = keys;
     for (const [id, group, credits] of [['keyList', 'search', 'Free credits left'], ['tailorKeyList', 'tailor', 'Usage']]) {
       // the Tailor page shows only the AI service picked there
-      const list = Object.entries(keys).filter(([s, k]) => (k.group || 'search') === group && (group !== 'tailor' || s === tsProvider()));
+      // (an AI service marked `listed` shows in the job-search list too: APIKey.fan)
+      const list = Object.entries(keys).filter(([s, k]) => ((k.group || 'search') === group || (group === 'search' && k.listed))
+        && (group !== 'tailor' || s === tsProvider()));
       if ($(id)) $(id).innerHTML = group === 'tailor' && providerOf(tsProvider()).serverOnly ? '' : keyRows(list, credits);
     }
     if (keyEditing) document.querySelector('.key-edit input')?.focus();

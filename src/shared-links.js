@@ -1,4 +1,4 @@
-// JobLink Shared: jobs found through the paid job-search APIs (JSearch, SerpApi, Google web search, Adzuna…) go into
+// JobLink Shared: jobs found through the paid job-search APIs (SerpApi, Google web search, Adzuna…) go into
 // one pool every member's searches can use, so the same job isn't paid for twice. Only the job's public listing is
 // kept (title, company, link, place, pay, posting date, a 400-character snippet): never who found it, their profiles,
 // statuses, letters or descriptions. Members choose in Settings → JobLink Shared whether they share, whether their
@@ -11,7 +11,7 @@ const env = (k, d) => (Number(process.env[k]) > 0 ? Number(process.env[k]) : d);
 export const SHARED_DAYS = () => env('SHARED_LINK_DAYS', 14);
 export const SHARED_MAX = () => env('SHARED_LINK_MAX', 2000);
 // the sources that cost API credits (test/shared-links.test.js keeps this equal to the adapters' `needsKey`)
-export const PAID_SOURCES = new Set(['adzuna', 'jsearch', 'serpapi', 'ziprecruiter', 'websearch', 'fantastic', 'usajobs', 'jooble', 'findwork', 'apify']);
+export const PAID_SOURCES = new Set(['adzuna', 'serpapi', 'websearch', 'fantastic', 'jooble', 'apify']);
 const FIELDS = ['title', 'company', 'url', 'companyUrl', 'location', 'workType', 'salaryMin', 'salaryMax', 'currency', 'salaryText',
   'postedAt', 'platform', 'countries'];
 const titleKey = (j) => `${j.title}|${j.company}`.toLowerCase().replace(/\s+/g, ' ');

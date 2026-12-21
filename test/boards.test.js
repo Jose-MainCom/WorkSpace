@@ -100,7 +100,7 @@ test('discovery and guessing add boards to the DB file', async () => {
   const store = getStore();
   const before = store.list().length;
   const added = discoverFromJobs([
-    { source: 'jsearch', company: 'Zeta', url: 'https://www.indeed.com/viewjob?jk=1', links: [{ url: 'https://jobs.lever.co/zeta/abc' }], description: '' },
+    { source: 'serpapi', company: 'Zeta', url: 'https://www.indeed.com/viewjob?jk=1', links: [{ url: 'https://jobs.lever.co/zeta/abc' }], description: '' },
     { source: 'remotive', company: 'Kappa', url: 'https://remotive.com/1', description: 'Apply: https://jobs.ashbyhq.com/kappa/123' },
     { source: 'remotive', company: 'Acme', url: 'https://boards.greenhouse.io/acmecloud/jobs/1' }, // already known
   ]);
@@ -120,7 +120,7 @@ test('discovery and guessing add boards to the DB file', async () => {
 
   // Removed sites stay removed, even when discovered again.
   assert.ok(store.remove('lever:zeta'));
-  discoverFromJobs([{ source: 'jsearch', url: 'https://jobs.lever.co/zeta/abc' }]);
+  discoverFromJobs([{ source: 'serpapi', url: 'https://jobs.lever.co/zeta/abc' }]);
   assert.ok(store.get('lever:zeta').removed);
   resetStore();
   assert.ok(getStore().get('lever:zeta').removed, 'removal survives a reload');

@@ -5,15 +5,13 @@
 //
 //   fantastic  Active Jobs DB by Fantastic.jobs: company career sites and hiring systems (Workday, Greenhouse,
 //              Lever… 76 ATSs), refreshed hourly. Billed per job returned, so one small request per search.
-//   usajobs    USAJOBS: the US government's official job feed (federal jobs). Key + the email it was issued to.
 //   jooble     Jooble: jobs from many US sites; the jooble.org key covers the US only, 100 requests a day.
-//   findwork   Findwork.dev: software developer jobs (remote and on-site).
 //   apify      Apify: runs a job-data actor through Apify's official API (default: Fantastic.jobs' Career Site Job
 //              Listing actor = the same career-site / ATS jobs as Active Jobs DB, paid from the Apify account's credit).
 
 import { getJson, sleep } from './http.js';
 import { detectWorkType, parseSalary, toNum, decodeEntities } from '../normalize.js';
-import { apiKey, isOwnKey, usage, KEYS } from './keys.js';
+import { apiKey, isOwnKey, usage } from './keys.js';
 
 const iso = (d) => {
   if (d == null || d === '') return null;
@@ -90,74 +88,6 @@ export const fantastic = {
   },
 };
 
-// ---------------------------------------------------------------- USAJOBS (official US federal jobs)
-// GET https://data.usajobs.gov/api/search?Keyword=…&ResultsPerPage=…&Page=…  Headers: Host, User-Agent = the email the
-// key was issued to, Authorization-Key. US jobs only.
-const USA_RATE = { PA: 1, PH: 2080, PD: 260, PW: 52, BW: 26, PM: 12, SM: 24 };
-/** The key and its email: the customer's pair, else the server's, else null. */
-export function usajobsCreds(opts) {
-  const own = opts?.[KEYS];
-  if (own?.USAJOBS_API_KEY && own?.USAJOBS_EMAIL) return { key: own.USAJOBS_API_KEY, email: own.USAJOBS_EMAIL, own: true };
-  const { USAJOBS_API_KEY: key, USAJOBS_EMAIL: email } = process.env;
-  return key && email ? { key, email, own: false } : null;
-}
-export const usajobsHeaders = ({ key, email }) => ({ Host: 'data.usajobs.gov', 'User-Agent': email, 'Authorization-Key': key });
-export const usajobs = {
-  name: 'usajobs',
-  byKeyword: true,
-  needsKey: true,
-  userKey: true,
-  enabled: (opts) => Boolean(usajobsCreds(opts)),
-  keyHint: 'USAJOBS_API_KEY + USAJOBS_EMAIL (developer.usajobs.gov)',
-  cacheKey: (o) => `${o.days || ''}|${remoteOnly(o) ? 'remote' : ''}`,
-  async fetch(opts) {
-    const { stack, country = 'us', days, maxPages = 2 } = opts;
-    if (country !== 'us') return { items: [], note: 'USAJOBS lists US government jobs only' };
-    const creds = usajobsCreds(opts);
-    const out = [];
-    for (const term of stack.slice(0, 6)) {
-      for (let page = 1; page <= Math.min(maxPages, 3); page++) {
-        const qs = new URLSearchParams({ Keyword: term, ResultsPerPage: '100', Page: String(page) });
-        if (days) qs.set('DatePosted', String(Math.min(days, 60)));
-        if (remoteOnly(opts)) qs.set('RemoteIndicator', 'True');
-        const data = await getJson(`https://data.usajobs.gov/api/search?${qs}`, {
-          headers: usajobsHeaders(creds), timeoutMs: 30000, ...usage(opts, 'USAJOBS_API_KEY'),
-        });
-        const items = data.SearchResult?.SearchResultItems || [];
-        out.push(...items);
-        if (items.length < 100 || page >= Number(data.SearchResult?.UserArea?.NumberOfPages || 1)) break;
-        await sleep(300);
-      }
-    }
-    return creds.own ? { items: out, note: 'your key' } : out;
-  },
-  map(item) {
-    const d = item.MatchedObjectDescriptor || {};
-    const pay = (d.PositionRemuneration || [])[0] || {};
-    const mult = USA_RATE[pay.RateIntervalCode] ?? 1;
-    const details = d.UserArea?.Details || {};
-    const location = d.PositionLocationDisplay || (d.PositionLocation || []).map((l) => l.LocationName).filter(Boolean).join('; ');
-    const description = [details.JobSummary, d.QualificationSummary].filter(Boolean).join('\n\n');
-    const remote = details.RemoteIndicator === true || /\bremote\b/i.test(location);
-    return {
-      source: 'usajobs',
-      id: `usajobs:${d.PositionID || item.MatchedObjectId}`,
-      title: d.PositionTitle,
-      company: [d.OrganizationName, d.DepartmentName && d.DepartmentName !== d.OrganizationName ? d.DepartmentName : ''].filter(Boolean).join(' · '),
-      url: d.PositionURI || (d.ApplyURI || [])[0],
-      location,
-      countries: ['us'],
-      workType: detectWorkType({ title: d.PositionTitle, location, description, hint: remote ? 'remote' : undefined }),
-      tags: [...(d.JobCategory || []).map((c) => c.Name), ...(d.PositionSchedule || []).map((s) => s.Name)].filter(Boolean),
-      salaryMin: yearly(pay.MinimumRange, mult),
-      salaryMax: yearly(pay.MaximumRange, mult),
-      salaryText: '',
-      postedAt: iso(d.PublicationStartDate),
-      description,
-    };
-  },
-};
-
 // ---------------------------------------------------------------- Jooble
 // POST https://jooble.org/api/<key>  { keywords, location, page, ResultOnPage } -> { totalCount, jobs: [...] }.
 // A jooble.org key covers US jobs (other countries have their own Jooble sites and keys); free: 100 requests a day,
@@ -208,57 +138,6 @@ export const jooble = {
       ...(() => { const s = parseSalary(j.salary || ''); return { salaryMin: s.min, salaryMax: s.max }; })(),
       salaryText: j.salary || '',
       postedAt: iso(j.updated),
-      description,
-    };
-  },
-};
-
-// ---------------------------------------------------------------- Findwork.dev (developer jobs)
-// GET https://findwork.dev/api/jobs/?search=…&sort_by=date[&remote=true]  Authorization: Token <key>
-// -> { count, next, results: [...] } (next = the next page's URL).
-export const findwork = {
-  name: 'findwork',
-  byKeyword: true,
-  needsKey: true,
-  userKey: true,
-  enabled: (opts) => Boolean(apiKey(opts, 'FINDWORK_API_KEY')),
-  keyHint: 'FINDWORK_API_KEY (findwork.dev/developers)',
-  cacheKey: (o) => (remoteOnly(o) ? 'remote' : ''),
-  async fetch(opts) {
-    const { stack, maxPages = 2 } = opts;
-    const key = apiKey(opts, 'FINDWORK_API_KEY');
-    const out = [];
-    for (const term of stack.slice(0, 6)) {
-      const qs = new URLSearchParams({ search: term, sort_by: 'date' });
-      if (remoteOnly(opts)) qs.set('remote', 'true');
-      let next = `https://findwork.dev/api/jobs/?${qs}`;
-      for (let page = 1; next && page <= Math.min(maxPages, 3); page++) {
-        // only follow `next` links on findwork.dev itself (the key goes with them)
-        if (!/^https:\/\/findwork\.dev\/api\//.test(next)) break;
-        const data = await getJson(next, { headers: { Authorization: `Token ${key}` }, timeoutMs: 30000, ...usage(opts, 'FINDWORK_API_KEY') });
-        out.push(...(data.results || []));
-        next = data.next;
-        if (next) await sleep(300);
-      }
-    }
-    return isOwnKey(opts, 'FINDWORK_API_KEY') ? { items: out, note: 'your key' } : out;
-  },
-  map(j) {
-    const description = plain(j.text);
-    const location = j.location || (j.remote ? 'Remote' : '');
-    return {
-      source: 'findwork',
-      id: `findwork:${j.id}`,
-      title: j.role,
-      company: j.company_name,
-      url: j.url,
-      location,
-      workType: detectWorkType({ title: j.role, location, description, hint: j.remote ? 'remote' : undefined }),
-      tags: [...(Array.isArray(j.keywords) ? j.keywords : []), j.employment_type].filter(Boolean),
-      salaryMin: null,
-      salaryMax: null,
-      salaryText: '',
-      postedAt: iso(j.date_posted),
       description,
     };
   },
@@ -324,4 +203,4 @@ export const apify = {
   },
 };
 
-export const KEY_APIS = { fantastic, usajobs, jooble, findwork, apify };
+export const KEY_APIS = { fantastic, jooble, apify };

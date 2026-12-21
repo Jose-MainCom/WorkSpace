@@ -11,7 +11,6 @@
 import { getJson, sleep } from './http.js';
 import { detectWorkType, parseSalary, relativeDate, toNum, countriesIn, countryCode, decodeEntities } from '../normalize.js';
 import { boards } from './boards.js';
-import { blockedPublishers } from '../blocked-sites.js';
 import { websearch } from './websearch.js';
 import { adzunaCreds, apiKey, usage } from './keys.js';
 import { KEY_APIS } from './key-apis.js';
@@ -288,71 +287,13 @@ export const adzuna = {
 
 // ---------------------------------------------------------------- Google for Jobs aggregators
 // Indeed and ZipRecruiter have no public search API and forbid scraping. Google for Jobs
-// indexes their listings, and these two paid-with-free-tier APIs return Google's results
+// indexes their listings, and SerpApi (paid, with a free tier) returns Google's results
 // as JSON, with the job's apply links on Indeed, ZipRecruiter, LinkedIn, etc.
 
-// Shared helpers for the two Google for Jobs adapters.
+// Helpers for the Google for Jobs adapter.
 const searchQuery = (term) => `${term} developer`;
 const remoteOnly = (o) => o.workTypes?.length === 1 && o.workTypes[0] === 'remote';
 const PERIOD_MULT = { HOUR: 2080, DAY: 260, WEEK: 52, MONTH: 12, YEAR: 1 };
-
-// JSearch (RapidAPI). Free tier ~200 requests/month; one request per stack item per search.
-export const jsearch = {
-  name: 'jsearch',
-  byKeyword: true,
-  needsKey: true,
-  userKey: true,
-  enabled: (opts) => Boolean(apiKey(opts, 'JSEARCH_API_KEY')),
-  keyHint: 'JSEARCH_API_KEY',
-  cacheKey: (o) => `${o.days || ''}|${remoteOnly(o) ? 'remote' : ''}|${o.deep ? 'deep' : ''}`,
-  async fetch(opts) {
-    const { stack, country = 'us', maxPages = 3, days } = opts;
-    // Deep searches also ask for "<skill> engineer": Google for Jobs matches titles, and many are "Engineer".
-    const queries = stack.flatMap((term) => (opts.deep ? [searchQuery(term), `${term} engineer`] : [searchQuery(term)]));
-    const host = process.env.JSEARCH_HOST || 'jsearch.p.rapidapi.com';
-    const datePosted = !days ? 'all' : days <= 1 ? 'today' : days <= 3 ? '3days' : days <= 7 ? 'week' : days <= 30 ? 'month' : 'all';
-    const out = [];
-    for (const query of queries) {
-      const qs = new URLSearchParams({
-        query, page: '1', num_pages: String(maxPages), country, date_posted: datePosted,
-        exclude_job_publishers: blockedPublishers(),
-      });
-      if (remoteOnly(opts)) qs.set('work_from_home', 'true');
-      const data = await getJson(`https://${host}/search?${qs}`, {
-        headers: { 'x-rapidapi-key': apiKey(opts, 'JSEARCH_API_KEY'), 'x-rapidapi-host': host },
-        timeoutMs: 30000,
-        ...usage(opts, 'JSEARCH_API_KEY'),
-      });
-      out.push(...(data.data || []));
-      await sleep(300);
-    }
-    return out;
-  },
-  map(j) {
-    const location = j.job_location || [j.job_city, j.job_state, j.job_country].filter(Boolean).join(', ');
-    const mult = PERIOD_MULT[String(j.job_salary_period || 'YEAR').toUpperCase()] ?? 1;
-    const scale = (v) => (toNum(v) == null ? null : toNum(v) * mult);
-    return {
-      source: 'jsearch',
-      id: `jsearch:${j.job_id}`,
-      title: j.job_title,
-      company: j.employer_name,
-      url: j.job_apply_link || j.job_google_link,
-      links: (j.apply_options || []).map((o) => ({ url: o.apply_link, via: o.publisher })),
-      location: location || (j.job_is_remote ? 'Remote' : ''),
-      workType: detectWorkType({
-        title: j.job_title, location, description: j.job_description,
-        hint: j.job_is_remote ? 'remote' : undefined,
-      }),
-      tags: [j.job_employment_type].filter(Boolean),
-      salaryMin: scale(j.job_min_salary),
-      salaryMax: scale(j.job_max_salary),
-      salaryText: '',
-      postedAt: iso(j.job_posted_at_datetime_utc || j.job_posted_at_timestamp),
-      description: j.job_description || '',
-    };
-  },
-};
 
 // SerpApi Google Jobs. Free tier ~100–250 searches/month; one search per stack item per page.
 const SERP_LOCATION = {
@@ -412,59 +353,8 @@ export const serpapi = {
   },
 };
 
-// ---------------------------------------------------------------- ZipRecruiter (official publisher API)
-// ZipRecruiter's terms forbid scraping; its job-search API is for approved partners
-// (ZipRecruiter Publisher / Partner program). With such a key, set ZIPRECRUITER_API_KEY.
-// Format from ZipRecruiter's publisher docs; NOT yet tested against the live API (no key here).
-export const ziprecruiter = {
-  name: 'ziprecruiter',
-  byKeyword: true,
-  needsKey: true,
-  userKey: true,
-  enabled: (opts) => Boolean(apiKey(opts, 'ZIPRECRUITER_API_KEY')),
-  keyHint: 'ZIPRECRUITER_API_KEY — ZipRecruiter partner program',
-  cacheKey: (o) => String(o.days || ''),
-  async fetch(opts) {
-    const { stack, country = 'us', maxPages = 3, days } = opts;
-    if (!['us', 'ca'].includes(country)) return { items: [], note: 'ZipRecruiter covers the US and Canada only' };
-    const out = [];
-    for (const term of stack) {
-      for (let page = 1; page <= maxPages; page++) {
-        const qs = new URLSearchParams({
-          search: searchQuery(term), location: country === 'ca' ? 'Canada' : 'United States',
-          jobs_per_page: '100', page: String(page), api_key: apiKey(opts, 'ZIPRECRUITER_API_KEY'),
-        });
-        if (days) qs.set('days_ago', String(days));
-        const data = await getJson(`https://api.ziprecruiter.com/jobs/v1?${qs}`, { timeoutMs: 30000, ...usage(opts, 'ZIPRECRUITER_API_KEY') });
-        const jobs = data.jobs || [];
-        out.push(...jobs);
-        if (jobs.length < 100) break;
-        await sleep(300);
-      }
-    }
-    return out;
-  },
-  map(j) {
-    const location = j.location || [j.city, j.state].filter(Boolean).join(', ');
-    return {
-      source: 'ziprecruiter',
-      id: `ziprecruiter:${j.id}`,
-      title: j.name,
-      company: j.hiring_company?.name || j.company,
-      url: j.url,
-      location,
-      workType: detectWorkType({ title: j.name, location, description: j.snippet }),
-      tags: [j.industry_name, j.category].filter(Boolean),
-      ...salaryFrom(j.salary_min_annual, j.salary_max_annual),
-      salaryText: '',
-      postedAt: iso(j.posted_time),
-      description: j.snippet || '',
-    };
-  },
-};
-
 // shared: what other members' paid searches found (Settings → JobLink Shared), free
-export const ALL_SOURCES = { boards, shared, jsearch, serpapi, websearch, ziprecruiter, ...KEY_APIS, remotive, remoteok, arbeitnow, himalayas, jobicy, themuse, adzuna };
+export const ALL_SOURCES = { boards, shared, serpapi, websearch, ...KEY_APIS, remotive, remoteok, arbeitnow, himalayas, jobicy, themuse, adzuna };
 
 // Sources that only list remote jobs — skipped automatically when you ask for onsite/hybrid only.
 export const REMOTE_ONLY = new Set(['remotive', 'remoteok', 'himalayas', 'jobicy']);

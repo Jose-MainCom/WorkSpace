@@ -2,6 +2,8 @@
 import { ALL_SOURCES } from './sources/index.js';
 import { cleanBlockedSites } from './blocked-sites.js';
 
+const REMOVED_SOURCES = new Set(['jsearch', 'ziprecruiter', 'usajobs', 'findwork']);
+
 export const WORK_TYPES = ['remote', 'hybrid', 'onsite'];
 export const DEFAULT_PLATFORMS = 'ziprecruiter,indeed,jobright,linkedin,lensa';
 export const DEPTHS = ['standard', 'wide', 'deep'];
@@ -43,7 +45,8 @@ export function buildOptions(v) {
   const bad = workTypes.filter((w) => !WORK_TYPES.includes(w));
   if (bad.length) throw new UserError(`Unknown work type: ${bad.join(', ')}`);
 
-  const sources = list(get('sources'));
+  // sources removed 2026-12-21 are left out quietly (saved links and bots may still name them)
+  const sources = list(get('sources')).filter((s) => !REMOVED_SOURCES.has(s));
   const badSrc = sources.filter((s) => !ALL_SOURCES[s]);
   if (badSrc.length) throw new UserError(`Unknown source: ${badSrc.join(', ')}`);
 
@@ -62,7 +65,7 @@ export function buildOptions(v) {
   // Search depth (costs more API credits the deeper it goes, so it's opt-in):
   //   standard  job boards and APIs
   //   wide      + Google web search (LinkedIn, Indeed, ZipRecruiter… job pages; company boards), more pages
-  //   deep      + one Google query per skill on each job site, more Google pages, JSearch title variants
+  //   deep      + one Google query per skill on each job site, more Google pages
   // depth=standard|wide|deep, or the flags wide=1 / deep=1.
   const depthIn = String(get('depth') || '').toLowerCase();
   if (depthIn && !DEPTHS.includes(depthIn)) throw new UserError(`Depth must be one of: ${DEPTHS.join(', ')}.`);

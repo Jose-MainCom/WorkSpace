@@ -17,7 +17,6 @@
 //
 // Providers (the first one with a key is used; WEB_SEARCH_PROVIDER picks one). A customer's own key
 // (Settings → Gmail & account, src/user-keys.js) comes before the server's keys for their searches.
-//   serper  SERPER_API_KEY   google.serper.dev — 2,500 free queries, then about $1 per 1,000
 //   brave   BRAVE_API_KEY    api.search.brave.com — about $5 of free credit a month (~1,000 queries)
 //   serpapi SERPAPI_KEY      serpapi.com engine=google — shares the 250/month free plan with Google Jobs
 // Google's own Custom Search JSON API is closed to new users and shuts down on 2027-01-01.
@@ -40,21 +39,6 @@ const RECENCY = (days) => (!days ? 'm' : days <= 1 ? 'd' : days <= 7 ? 'w' : day
 const BRAVE_FRESHNESS = { d: 'pd', w: 'pw', m: 'pm', y: 'py' };
 
 const PROVIDERS = {
-  serper: {
-    key: 'SERPER_API_KEY',
-    async search(q, { country, page, recency, key, http }) {
-      const body = { q, hl: 'en', num: 10, page: page + 1, tbs: `qdr:${recency}` };
-      if (country) body.gl = country;
-      const d = await getJson('https://google.serper.dev/search', {
-        method: 'POST',
-        headers: { 'X-API-KEY': key, 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        timeoutMs: 20000,
-        ...http,
-      });
-      return (d.organic || []).map((r) => ({ title: r.title, link: r.link, snippet: r.snippet, date: r.date }));
-    },
-  },
   brave: {
     key: 'BRAVE_API_KEY',
     async search(q, { country, page, recency, key, http }) {
@@ -87,11 +71,11 @@ const PROVIDERS = {
 
 /** The search API a search uses: the customer's own key first, else the server's (WEB_SEARCH_PROVIDER, or the first with a key). */
 export function webProvider(opts) {
-  const own = ['serper', 'brave', 'serpapi'].find((p) => opts?.[KEYS]?.[PROVIDERS[p].key]);
+  const own = ['brave', 'serpapi'].find((p) => opts?.[KEYS]?.[PROVIDERS[p].key]);
   if (own) return own;
   const want = String(process.env.WEB_SEARCH_PROVIDER || '').toLowerCase();
   if (want && PROVIDERS[want] && process.env[PROVIDERS[want].key]) return want;
-  return ['serper', 'brave', 'serpapi'].find((p) => process.env[PROVIDERS[p].key]) || null;
+  return ['brave', 'serpapi'].find((p) => process.env[PROVIDERS[p].key]) || null;
 }
 
 // "Go", "C", "R", "Next" alone match far too much: search for "go developer" instead.
@@ -268,9 +252,9 @@ export const websearch = {
   byKeyword: true,
   needsKey: true,
   wideOnly: true,
-  userKey: true, // customers can add their own Serper / Brave / SerpApi key in Settings
+  userKey: true, // customers can add their own Brave / SerpApi key in Settings
   enabled: (opts) => Boolean(webProvider(opts)),
-  keyHint: 'SERPER_API_KEY, BRAVE_API_KEY or SERPAPI_KEY',
+  keyHint: 'BRAVE_API_KEY or SERPAPI_KEY',
   cacheKey: (o) => `${o.deep ? 'deep' : 'wide'}|${o.days || ''}|${o.workTypes?.join(',') || ''}|${(o.platforms || []).join(',')}`
     + `|${process.env.WEB_SEARCH_SITES || ''}|${process.env.WEB_SEARCH_MAX_QUERIES || ''}|${[...(o.blockSites || [])].sort().join(',')}`,
   async fetch(opts) {

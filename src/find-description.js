@@ -4,8 +4,8 @@
 //   1. the company's own job board (Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Recruitee): free public
 //      APIs. The board is found by the company's name (site DB, else guessed once), the posting by its title.
 //      Its address is kept as `job.companyUrl`: applying there also works with the autofill extension.
-//   2. Google for Jobs through the customer's (or the server's) JSearch or SerpApi key: one request a lookup.
-//      A JSearch job is read by its id (job-details); others are searched by "title company".
+//   2. Google for Jobs through the customer's (or the server's) SerpApi key: one request a lookup, searched by
+//      "title company".
 // Titles must match exactly once punctuation, levels' spellings (Sr = Senior), locations and work types are set
 // aside: a "Senior Backend Engineer" never gets a "Backend Engineer" or "Senior Frontend Engineer" description.
 
@@ -113,44 +113,21 @@ export async function companyBoardPosting(job, { description: wantText = true, t
   return null;
 }
 
-const JSEARCH_HOST = () => process.env.JSEARCH_HOST || 'jsearch.p.rapidapi.com';
-// a link to apply on the company's own site: an ATS board we know, else what JSearch marks "direct"
+// a link to apply on the company's own site: an ATS board we know, else one marked "direct"
 // the company's own application form the extension can submit, among a job's apply links ('' = none)
 const formLink = (urls) => urls.find((u) => u && AUTO_FORM.test(u)) || '';
 const directLink = (links) => links.find((l) => parseBoardUrl(l.url))?.url || links.find((l) => l.direct)?.url || '';
 
 /** Is there a key for a Google for Jobs lookup (the customer's own or the server's)? */
-export const googleJobsKey = (opts) => (apiKey(opts, 'JSEARCH_API_KEY') ? 'JSearch' : apiKey(opts, 'SERPAPI_KEY') ? 'SerpApi' : '');
+export const googleJobsKey = (opts) => (apiKey(opts, 'SERPAPI_KEY') ? 'SerpApi' : '');
 
 /**
  * The job on Google for Jobs: { description, url, via } ('' description = not found) or null (no key).
- * Uses one request of the customer's JSearch or SerpApi credits (or the server's key).
+ * Uses one request of the customer's SerpApi credits (or the server's key).
  */
 export async function googleJobsPosting(job, opts = {}) {
   const country = opts.country || 'us';
   const ignore = `${job.location || ''} ${job.company || ''}`;
-  if (apiKey(opts, 'JSEARCH_API_KEY')) {
-    const headers = { 'x-rapidapi-key': apiKey(opts, 'JSEARCH_API_KEY'), 'x-rapidapi-host': JSEARCH_HOST() };
-    const req = (path, qs) => getJson(`https://${JSEARCH_HOST()}/${path}?${new URLSearchParams(qs)}`, {
-      headers, timeoutMs: 30000, retries: 0, ...usage(opts, 'JSEARCH_API_KEY'),
-    });
-    const take = (j) => ({
-      description: j.job_description || '', via: 'JSearch',
-      url: directLink((j.apply_options || []).map((o) => ({ url: o.apply_link, direct: o.is_direct }))),
-      form: formLink([j.job_apply_link, ...(j.apply_options || []).map((o) => o.apply_link)]),
-    });
-    // a job found through JSearch: read it by its id
-    const id = job.source === 'jsearch' && String(job.id || '').replace(/^jsearch:/, '');
-    if (id) {
-      const d = await req('job-details', { job_id: id, country });
-      if (d?.data?.[0]?.job_description) return take(d.data[0]);
-    }
-    if (!job.company || !job.title) return { description: '', via: 'JSearch' };
-    const d = await req('search', { query: `${job.title} ${job.company}`, page: '1', num_pages: '1', country, date_posted: 'all' });
-    const same = (d?.data || []).filter((j) => sameCompany(j.employer_name, job.company) && sameTitle(j.job_title, job.title, `${ignore} ${j.job_city || ''} ${j.job_state || ''}`));
-    const hit = closest(same, job, (j) => `${j.job_city || ''} ${j.job_state || ''} ${j.job_location || ''}`);
-    return hit ? take(hit) : { description: '', via: 'JSearch' };
-  }
   if (apiKey(opts, 'SERPAPI_KEY')) {
     if (!job.company || !job.title) return { description: '', via: 'SerpApi' };
     const qs = new URLSearchParams({ engine: 'google_jobs', q: `${job.title} ${job.company}`, gl: country, hl: 'en', api_key: apiKey(opts, 'SERPAPI_KEY') });

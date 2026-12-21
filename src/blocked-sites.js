@@ -16,14 +16,12 @@ export const KNOWN_SITES = {
   remoteok: 'remoteok.com', arbeitnow: 'arbeitnow.com', jobicy: 'jobicy.com', themuse: 'themuse.com', adzuna: 'adzuna.com',
   builtin: 'builtin.com', wellfound: 'wellfound.com', simplyhired: 'simplyhired.com', monster: 'monster.com',
   careerbuilder: 'careerbuilder.com', talent: 'talent.com', jooble: 'jooble.org', jobgether: 'jobgether.com',
-  usajobs: 'usajobs.gov', findwork: 'findwork.dev',
 };
-// The site each job source reads (skipped when it is blocked). JSearch / SerpApi / web search gather many sites:
+// The site each job source reads (skipped when it is blocked). SerpApi / web search gather many sites:
 // those run, and only the blocked sites' links are dropped.
 export const SOURCE_SITES = {
   remotive: 'remotive.com', remoteok: 'remoteok.com', arbeitnow: 'arbeitnow.com', himalayas: 'himalayas.app',
-  jobicy: 'jobicy.com', themuse: 'themuse.com', adzuna: 'adzuna.com', ziprecruiter: 'ziprecruiter.com',
-  usajobs: 'usajobs.gov', jooble: 'jooble.org', findwork: 'findwork.dev',
+  jobicy: 'jobicy.com', themuse: 'themuse.com', adzuna: 'adzuna.com', jooble: 'jooble.org',
 };
 export const MAX_BLOCKED = 50;
 
@@ -129,5 +127,3 @@ export const hiddenMatch = (m, list = blockedSites()) => ['new', 'saved'].includ
 /** " -jobgether" for Google queries on LinkedIn, where Jobgether posts as the company ("Jobgether hiring …"). */
 export const excludeWordsQuery = (list = blockedSites()) => list.map((d) => ` -${nameOf(d)}`).join('');
 
-/** "Jobgether" for JSearch's exclude_job_publishers. */
-export const blockedPublishers = (list = blockedSites()) => list.map((d) => nameOf(d).replace(/^./, (c) => c.toUpperCase())).join(',');

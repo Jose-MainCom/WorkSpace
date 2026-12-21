@@ -1,5 +1,5 @@
 // Wider searches: Google web results (LinkedIn, Indeed, ZipRecruiter, Dice, company boards) through a
-// search API (Serper / Brave / SerpApi), parsed into jobs; company-board links grow the site DB.
+// search API (Brave / SerpApi), parsed into jobs; company-board links grow the site DB.
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -14,7 +14,7 @@ import { clearBoardCache } from '../src/sources/boards.js';
 
 const realFetch = globalThis.fetch;
 const dir = mkdtempSync(path.join(tmpdir(), 'jc-web-'));
-const KEYS = ['SERPER_API_KEY', 'BRAVE_API_KEY', 'SERPAPI_KEY', 'WEB_SEARCH_PROVIDER', 'WEB_SEARCH_PAGES', 'WEB_SEARCH_SITES',
+const KEYS = ['BRAVE_API_KEY', 'SERPAPI_KEY', 'WEB_SEARCH_PROVIDER', 'WEB_SEARCH_PAGES', 'WEB_SEARCH_SITES',
   'WEB_SEARCH_DEEP_PAGES', 'WEB_SEARCH_MAX_QUERIES'];
 const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
 
@@ -72,32 +72,26 @@ test('queries: one per site group, top 4 skills, vague words made specific', () 
   assert.equal(buildQueries(buildOptions({ stack: 'react' })).length, 2);
 });
 
-test('provider: Serper first, then Brave, then SerpApi; WEB_SEARCH_PROVIDER picks one', () => {
+test('provider: Brave first, then SerpApi; WEB_SEARCH_PROVIDER picks one', () => {
   assert.equal(webProvider(), null);
   assert.equal(websearch.enabled(), false);
   process.env.SERPAPI_KEY = 'k';
   assert.equal(webProvider(), 'serpapi');
   process.env.BRAVE_API_KEY = 'k';
   assert.equal(webProvider(), 'brave');
-  process.env.SERPER_API_KEY = 'k';
-  assert.equal(webProvider(), 'serper');
   process.env.WEB_SEARCH_PROVIDER = 'serpapi';
   assert.equal(webProvider(), 'serpapi');
 });
 
-for (const [provider, host] of [['serper', 'google.serper.dev'], ['brave', 'api.search.brave.com'], ['serpapi', 'serpapi.com']]) {
+for (const [provider, host] of [['brave', 'api.search.brave.com'], ['serpapi', 'serpapi.com']]) {
   test(`${provider}: Google results become jobs, with recency and region`, async () => {
-    process.env[{ serper: 'SERPER_API_KEY', brave: 'BRAVE_API_KEY', serpapi: 'SERPAPI_KEY' }[provider]] = 'k';
+    process.env[{ brave: 'BRAVE_API_KEY', serpapi: 'SERPAPI_KEY' }[provider]] = 'k';
     const opts = buildOptions({ stack: 'react,node', wide: '1', days: '7' });
     const out = await websearch.fetch(opts);
     const calls = mockCalls.filter((c) => c.host === host);
     assert.equal(calls.length, 5, 'one query per site group (pages stop when a page comes back short)');
-    if (provider === 'serper') {
-      const body = JSON.parse(calls[0].body);
-      assert.equal(calls[0].method, 'POST');
-      assert.deepEqual([body.tbs, body.gl], ['qdr:w', 'us']);
-      assert.match(body.q, /^site:linkedin\.com\/jobs\/view /);
-    } else if (provider === 'brave') {
+    if (provider === 'brave') {
+      assert.match(new URL(calls[0].url).searchParams.get('q'), /^site:linkedin\.com\/jobs\/view /);
       assert.match(calls[0].url, /freshness=pw/);
       assert.match(calls[0].url, /country=US/);
     } else {
@@ -115,11 +109,11 @@ for (const [provider, host] of [['serper', 'google.serper.dev'], ['brave', 'api.
 }
 
 test('only wider searches use Google; their board links grow the site DB', async () => {
-  process.env.SERPER_API_KEY = 'k';
+  process.env.BRAVE_API_KEY = 'k';
   const sources = ['websearch', 'boards'];
   let r = await fetchAllDetailed(buildOptions({ stack: 'react', sources: sources.join(','), country: 'any' }));
   assert.match(r.status.find((s) => s.source === 'websearch').skipped, /wider searches only/);
-  assert.equal(mockCalls.filter((c) => c.host === 'google.serper.dev').length, 0, 'no credits spent');
+  assert.equal(mockCalls.filter((c) => c.host === 'api.search.brave.com').length, 0, 'no credits spent');
 
   assert.equal(getStore().has('greenhouse', 'orbit'), false);
   r = await fetchAllDetailed(buildOptions({ stack: 'react', sources: sources.join(','), country: 'any', wide: '1' }));
@@ -181,17 +175,19 @@ test('deep plan: wider queries first, then every skill on each job site, ZipRecr
   const li2 = planQueries(buildOptions({ stack: 'react,node', deep: '1', platforms: 'linkedin,indeed' })).slice(5);
   assert.deepEqual(li2.slice(0, 4).map((x) => x.group), ['linkedin', 'indeed', 'ziprecruiter', 'ziprecruiter'], 'preferred sites first');
 
-  assert.equal(queryBudget(opts, 'serper'), 40);
+  assert.equal(queryBudget(opts, 'brave'), 40);
   assert.equal(queryBudget(opts, 'serpapi'), 15, 'SerpApi has a small free plan');
   process.env.WEB_SEARCH_MAX_QUERIES = '12';
-  assert.equal(queryBudget(opts, 'serper'), 12);
+  assert.equal(queryBudget(opts, 'brave'), 12);
 });
 
 // A search API whose answers depend on the query: `fresh` new job pages per page, or the same ones again.
-function fakeSerper({ perPage = 10, repeat = false } = {}) {
+function fakeBrave({ perPage = 10, repeat = false } = {}) {
   const calls = [];
-  globalThis.fetch = async (url, init) => {
-    const body = JSON.parse(init.body);
+  globalThis.fetch = async (url) => {
+    const u = new URL(url);
+    if (u.host !== 'api.search.brave.com') throw new Error('offline');
+    const body = { q: u.searchParams.get('q'), page: Number(u.searchParams.get('offset')) + 1 };
     calls.push(body);
     const site = (body.q.match(/site:(\S+)/) || [])[1] || 'boards.greenhouse.io';
     const host = site.split('/')[0];
@@ -201,27 +197,27 @@ function fakeSerper({ perPage = 10, repeat = false } = {}) {
         : host.includes('indeed') ? `https://www.indeed.com/viewjob?jk=k${n}`
           : host.includes('linkedin') ? `https://www.linkedin.com/jobs/view/react-developer-at-acme-${String(n).replace(/\D/g, '')}9${i}`
             : `https://boards.greenhouse.io/acme${String(n).replace(/\W/g, '')}/jobs/1${i}`;
-      return { title: `Acme ${n} hiring React Developer in Austin, TX`, link, snippet: 'React.' };
+      return { title: `Acme ${n} hiring React Developer in Austin, TX`, url: link, description: 'React.' };
     });
-    return new Response(JSON.stringify({ organic }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    return new Response(JSON.stringify({ web: { results: organic } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
   };
   return calls;
 }
 
 test('deep search: more queries and job pages than wider, and stops at the query budget', async (t) => {
   t.after(() => installMockFetch());
-  process.env.SERPER_API_KEY = 'k';
-  let calls = fakeSerper();
+  process.env.BRAVE_API_KEY = 'k';
+  let calls = fakeBrave();
   const wide = await websearch.fetch(buildOptions({ stack: 'react,node', wide: '1' }));
   assert.equal(calls.length, 5 * 2, 'wider: 5 site groups × 2 pages');
 
-  calls = fakeSerper();
+  calls = fakeBrave();
   const wide3 = await websearch.fetch(buildOptions({ stack: 'react,node,typescript', wide: '1' }));
   assert.equal(calls.length, 10, 'wider asks the same 10 queries however many skills');
-  calls = fakeSerper();
+  calls = fakeBrave();
   const deep = await websearch.fetch(buildOptions({ stack: 'react,node,typescript', deep: '1' }));
   assert.equal(calls.length, 40, 'deep: stops at the 40-query budget');
-  assert.match(deep.note, /^40 Google queries via serper \(deep\), \d+ more skipped at the 40-query limit/);
+  assert.match(deep.note, /^40 Google queries via brave \(deep\), \d+ more skipped at the 40-query limit/);
   assert.ok(deep.items.length > wide3.items.length * 3, `${deep.items.length} vs ${wide3.items.length} job pages`);
   const zr = deep.items.filter((r) => r.link.includes('ziprecruiter.com')).length;
   assert.ok(zr > wide3.items.filter((r) => r.link.includes('ziprecruiter.com')).length * 3, 'many more ZipRecruiter links');
@@ -230,16 +226,16 @@ test('deep search: more queries and job pages than wider, and stops at the query
   for (const q of ['site:ziprecruiter.com/c "react"', 'site:ziprecruiter.com/jobs "node"']) assert.ok(calls.some((c) => c.q === q), q);
 
   process.env.WEB_SEARCH_MAX_QUERIES = '7';
-  calls = fakeSerper();
+  calls = fakeBrave();
   await websearch.fetch(buildOptions({ stack: 'react,node,typescript', deep: '1' }));
   assert.equal(calls.length, 7);
 });
 
 test('a query stops paging when a page brings no new job links', async (t) => {
   t.after(() => installMockFetch());
-  process.env.SERPER_API_KEY = 'k';
+  process.env.BRAVE_API_KEY = 'k';
   process.env.WEB_SEARCH_SITES = 'ziprecruiter';
-  const calls = fakeSerper({ repeat: true });
+  const calls = fakeBrave({ repeat: true });
   const out = await websearch.fetch(buildOptions({ stack: 'react', deep: '1' }));
   // ziprecruiter group (page 1 new, page 2 same links -> stop), then the per-site queries return the same links: 1 page each
   assert.deepEqual(calls.map((c) => [c.q, c.page]).sort(), [
@@ -264,4 +260,9 @@ test('.NET and C# are searched as job-title phrases (Google drops the dot in ".n
   // at most 8 phrases in one query
   const big = buildQueries(buildOptions({ stack: '.net,c#,c++,react', wide: '1' }))[0].q;
   assert.equal(big.split(' OR ').length, 8);
+});
+
+test('sources removed on 2026-12-21 (JSearch, ZipRecruiter API, USAJOBS, Findwork) are ignored, not an error', () => {
+  assert.deepEqual(buildOptions({ stack: 'react', sources: 'jsearch,serpapi,findwork' }).sources, ['serpapi']);
+  assert.throws(() => buildOptions({ stack: 'react', sources: 'nosuchsource' }), /Unknown source/);
 });

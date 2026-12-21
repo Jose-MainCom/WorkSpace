@@ -26,6 +26,29 @@ const KEEP_DESCRIPTIONS = 300;
 const MAX_DESCRIPTION = 8000;
 const titleKey = (j) => `${j.title}|${j.company}`.toLowerCase().replace(/\s+/g, ' ');
 
+// Clear jobs (Review & apply, 2026-12-21 user request "clear searched job links"): the stages that can be cleared, and
+// the jobs cleared with "Keep them out of later searches" remembered on the profile (link + title/company keys, newest
+// last, at most MAX_CLEARED_KEYS) so searches don't queue them again.
+export const CLEARABLE_STATUSES = ['new', 'saved', 'skipped'];
+export const MAX_CLEARED_KEYS = 4000;
+const clearedKeys = (profile) => (Array.isArray(profile?.clearedKeys) ? profile.clearedKeys : []);
+/** The profile's cleared keys with these matches' keys added (each key once, the newest kept). */
+export function withCleared(profile, list) {
+  const all = [...clearedKeys(profile), ...list.flatMap((m) => [m.urlKey, m.titleKey]).filter(Boolean)];
+  const seen = new Set();
+  const out = [];
+  for (let i = all.length - 1; i >= 0 && out.length < MAX_CLEARED_KEYS; i--) {
+    if (!seen.has(all[i])) { seen.add(all[i]); out.push(all[i]); }
+  }
+  return out.reverse();
+}
+/** Every key a search must not queue again for this profile: its queued jobs and the ones it cleared. */
+function knownKeys(profile) {
+  const known = new Set(clearedKeys(profile));
+  for (const m of getDb().matches.filter((x) => x.profileId === profile.id)) { known.add(m.urlKey); known.add(m.titleKey); }
+  return known;
+}
+
 const running = new Set(); // profile ids being run right now
 
 /**
@@ -42,7 +65,7 @@ export async function runProfile(profileId, { cache = null, waitMs = 60_000, rea
   try {
     // "Search now" (manual) is a deep search: Google per skill and job site, more pages from the paid APIs.
     // Scheduled runs go as deep as the profile's autopilot setting says.
-    // The profile owner's own Serper / Adzuna keys (Settings), if they added any.
+    // The profile owner's own SerpApi / Brave / Adzuna keys (Settings), if they added any.
     const owner = users.get(profile.userId);
     // + the sites the owner blocked (Settings → Blocked job sites): not searched, their links dropped
     // + JobLink Shared: other members' paid finds, unless the owner turned that off
@@ -111,23 +134,18 @@ async function fetchForRun(profile, opts, { cache, waitMs, reason, owner }) {
 
 /** How many of these jobs the profile's queue doesn't have yet. */
 function newJobsCount(profile, jobs) {
-  const known = new Set();
-  for (const m of getDb().matches.filter((x) => x.profileId === profile.id)) { known.add(m.urlKey); known.add(m.titleKey); }
+  const known = knownKeys(profile);
   return jobs.filter((j) => !known.has(normalizeUrl(j.url)) && !known.has(titleKey(j))).length;
 }
 
 /**
  * Put jobs (already filtered and in best-first order) into a profile's apply queue, skipping any it
- * already has (same link, or same title + company). Used by searches and by the Gmail alert import.
+ * already has (same link, or same title + company) or cleared. Used by searches and by the Gmail alert import.
  * Returns { added: [match], fresh: [job] } (fresh = every job not queued before, even past `limit`).
  */
 export function queueJobs(profile, jobs, { runAt = new Date().toISOString(), reason = 'schedule', limit = Infinity } = {}) {
   const { matches } = getDb();
-  const known = new Set();
-  for (const m of matches.filter((x) => x.profileId === profile.id)) {
-    known.add(m.urlKey);
-    known.add(m.titleKey);
-  }
+  const known = knownKeys(profile);
   const fresh = [];
   const blocked = blockedSites(process.env, getDb().users.get(profile.userId)?.blockedSites);
   for (const j of jobs) {
@@ -144,7 +162,7 @@ export function queueJobs(profile, jobs, { runAt = new Date().toISOString(), rea
   for (const [rank, job] of fresh.slice(0, limit).entries()) {
     const { description, ...slim } = job;
     const pending = rank < autoTailor;
-    // the listing's full text, when the source gave more than a snippet (boards, JSearch, SerpApi, Remotive…)
+    // the listing's full text, when the source gave more than a snippet (boards, SerpApi, Remotive…)
     const full = rank < Math.max(DESCRIBE_PER_RUN(), autoTailor) && String(description || '').length > 400
       ? cleanDescription(description).slice(0, MAX_DESCRIPTION) : '';
     added.push(matches.insert({
