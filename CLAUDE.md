@@ -88,8 +88,34 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   (gb -> uk), maxRows, sort date, fromDays 1|3|7|14, enableUniqueJobs, includeSimilarJobs false, remote 'remote'; out
   jobKey, jobUrl, title, companyName, location {formattedAddressShort, city, admin1Code}, isRemote, workingSystem,
   salary {salaryType HOURLY|YEARLY…, salaryMin/Max, salaryText} (-> yearly), descriptionText, datePublished, applyUrl,
-  isEasyApply (Indeed Apply)). All run in parallel per search (allSettled, items tagged `_actor`), APIFY_JOBS_LIMIT
-  50/deep 100 EACH (~$0.40 a search with all five, mostly Indeed); env APIFY_ACTORS (default all, `apifyActors()`).
+  isEasyApply (Indeed Apply)), valig (valig~linkedin-jobs-scraper, ~$0.40/1,000: keywords (OR'ed), location, limit,
+  datePosted r86400|r604800|r2592000, urlParam [{f_WT: 2}] for remote; out id, url, title, companyName, description,
+  salary, applyType EASY_APPLY…, postedDate; no apply link shown on its page), curious (curious_coder~linkedin-jobs-
+  scraper, ~$1/1,000: urls = one LinkedIn search address built from keywords/location/f_TPR/f_WT (passed to Apify,
+  never opened by us), limitPerSource, scrapeCompany false; out id, link, descriptionText, salaryInfo [], postedAt,
+  applyUrl ('' = none), applyMethod (…OnsiteApply = Easy Apply, OffsiteApply), workRemoteAllowed, workplaceTypes),
+  bebity (bebity~linkedin-jobs-scraper, ~$1/1,000: titles, locations, rows per title (limit / titles, ≥ 10),
+  publishedAt, workTypes ['2'] remote, companyProfile/enrichCompany false; out id, jobUrl, description, salaryMin/Max/
+  Currency/Period, applyType EXTERNAL…, applyUrl, publishedAt, workType). All run in parallel per search (allSettled,
+  items tagged `_actor`), APIFY_JOBS_LIMIT 50/deep 100 EACH (~$0.50 a search with all eight, mostly Indeed); env
+  APIFY_ACTORS (default all, `apifyActors()`). No duplicates (2026-12-22 user request "make them not duplicated and not
+  repeated with the existing jobs in the current profile"): LinkedIn links -> canonical /jobs/view/<id> (`canonicalLi`,
+  ids `apify:li:<id>`); fetch maps every item (`apifyMap`) and `mergeCopies` keeps one per job (normalize.js
+  `boardJobKey`: 'li:<id>' from any LinkedIn link form / currentJobId, 'in:<jk>' for Indeed) = the most complete copy
+  (`fullness`: apply link 8, description 4, salary 2, date 1) filled in from the others (apply link + kind, longer
+  description, salary, date, company, place; `viaAlso`); note "N duplicates merged → M jobs"; items go out as
+  {_job} (map passes them through). `boardJobKey` is also a dedupe key in filterJobs (key3), autopilot queueJobs /
+  newJobsCount / knownKeys (from each match's job.url / urlKey and the cleared keys), importJobs, api.js shared
+  knownKeys/isKnown and applied.js jobKeys: a job the profile already has (any link form, any title spelling) is never
+  queued again.
+  Actor picker (2026-12-22 user request "make actor selection to search job when you click search"): APIFY_JOB_ACTORS
+  entries carry label / price ($ per 1,000) / apply (yes | page | no); APIFY_ACTORS = what the server offers
+  (`apifyActorList`, `offeredActors`), `apifyActors(env, picked)` narrows it to the keys ticked. "Search now" opens
+  dialog `#searchPick` (dashboard `runNow` -> `GET /api/me/apify-actors?profile=` {actors, token, ownToken, perActor,
+  picked}; skipped without an Apify token; Select all / none / With apply links; cost estimate = price × perActor)
+  -> `runSearch(actors)` -> `POST /api/profiles/:id/run {actors}` (`cleanActorKeys`) saves `profile.searchActors`;
+  runProfile `actors` else profile.searchActors -> `opts.apifyActors` (scheduled runs use the saved pick; none saved =
+  all). No actor ticked -> source `skipFor` (collect.js generic hook) "no Apify actor picked for this search".
   An outside https apply link (`ownApply`: not LinkedIn/Indeed) -> `companyUrl` + `applyFrom: 'linkedin'|'indeed'`;
   applyType EASY_APPLY / INDEED_APPLY / EXTERNAL. `apifyActor()` still REFUSES every other actor naming
   LinkedIn/Indeed/Glassdoor/ZipRecruiter/Dice/…. The service itself never opens LinkedIn/Indeed pages; the extension

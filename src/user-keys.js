@@ -65,8 +65,8 @@ export const USER_KEY_SERVICES = {
   },
   apify: {
     label: 'Apify', fields: { key: 'APIFY_TOKEN' }, quota: 'account', url: 'https://console.apify.com/settings/integrations',
-    adds: 'LinkedIn and Indeed jobs through Apify actors (LinkedIn: fantastic-jobs, cheap_scraper, worldunboxer, johnvc; Indeed: borderline), with the employer\'s own apply link when the listing has one (marked "LinkedIn → company link" / "Indeed → company link"); LinkedIn jobs without one get their job page read for it (johnvc, about $0.01 per 1,000)',
-    free: 'free plan: $5 of credit every month, no card (each search runs every actor for up to 50 jobs: about $0.40, most of it the Indeed actor at $5 per 1,000)',
+    adds: 'LinkedIn and Indeed jobs through Apify actors (LinkedIn: fantastic-jobs, cheap_scraper, worldunboxer, johnvc, valig, curious_coder, bebity; Indeed: borderline; the same job from several of them counts once), with the employer\'s own apply link when the listing has one (marked "LinkedIn → company link" / "Indeed → company link"); LinkedIn jobs without one get their job page read for it (johnvc, about $0.01 per 1,000)',
+    free: 'free plan: $5 of credit every month, no card (each search runs every actor for up to 50 jobs: about $0.50, most of it the Indeed actor at $5 per 1,000)',
   },
   // Tailor (AI): one key per AI service, listed on the Tailor page (ai-providers.js)
   ...Object.fromEntries(Object.entries(AI_PROVIDERS).filter(([, p]) => !p.serverOnly).map(([id, p]) => [id, {
@@ -327,7 +327,7 @@ export async function testKey(user, service) {
       const q = await apifyLimits(key);
       if (q.remaining != null) setQuota(user.id, 'apify', q);
       const { error } = apifyActors();
-      return { ok: true, note: `Apify works${q.remaining != null ? `: $${q.remaining.toFixed(2)} of $${q.limit.toFixed(2)} credit left this month` : ''} (this check is free; each search runs the LinkedIn and Indeed actors for up to 50 jobs each, about $0.40).${error ? ` Note: ${error}.` : ''}` };
+      return { ok: true, note: `Apify works${q.remaining != null ? `: $${q.remaining.toFixed(2)} of $${q.limit.toFixed(2)} credit left this month` : ''} (this check is free; each search runs the LinkedIn and Indeed actors for up to 50 jobs each, about $0.50).${error ? ` Note: ${error}.` : ''}` };
     }
     if (service === 'anthropic') {
       // The Models API lists the models this key can use and costs nothing.

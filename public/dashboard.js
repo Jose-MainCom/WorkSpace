@@ -2594,11 +2594,48 @@
     if (e.target.closest('[data-act="clear-filters"]')) clearFilters();
   });
 
+  // "Search now": pick the Apify actors first (when an Apify token is set), then run
+  const sp = { list: [], perActor: 100 };
+  const SP_APPLY = { yes: 'gives the apply link', page: 'apply link looked up from the job page', no: 'no apply link' };
+  const spPicked = () => [...document.querySelectorAll('#spList input:checked')].map((x) => x.value);
+  function spRender() {
+    const picked = spPicked();
+    const cost = sp.list.filter((a) => picked.includes(a.key)).reduce((n, a) => n + (a.price * sp.perActor) / 1000, 0);
+    $('spCost').textContent = picked.length
+      ? `${plural(picked.length, 'actor')}, up to ${sp.perActor} jobs each: at most about $${cost < 0.01 ? cost.toFixed(3) : cost.toFixed(2)} of Apify credit.`
+      : 'No actor picked: this search runs without Apify.';
+  }
   $('runNow').onclick = async () => {
+    let info = null;
+    try { info = await api(`/api/me/apify-actors?profile=${encodeURIComponent(queueProfile.id)}`); } catch { /* search without the picker */ }
+    if (!info?.token || !info.actors?.length) return runSearch(null);
+    sp.list = info.actors;
+    sp.perActor = info.perActor || 100;
+    const picked = Array.isArray(info.picked) ? info.picked : info.actors.map((a) => a.key);
+    const site = { linkedin: 'LinkedIn', indeed: 'Indeed' };
+    $('spList').innerHTML = '<legend class="sr-only">Apify actors</legend>' + info.actors.map((a) => `<label class="sp-row">
+        <input type="checkbox" value="${esc(a.key)}" ${picked.includes(a.key) ? 'checked' : ''}>
+        <span class="sp-name">${esc(a.label)}</span>
+        <span class="pill ${a.site === 'indeed' ? 'sp-indeed' : 'sp-li'}">${esc(site[a.site] || a.site)}</span>
+        <span class="meta sp-price">$${Number(a.price).toFixed(2)} / 1,000 jobs</span>
+        <span class="meta sp-apply">${a.apply === 'yes' ? '🔗 ' : ''}${esc(SP_APPLY[a.apply] || '')}</span>
+      </label>`).join('');
+    spRender();
+    $('searchPick').showModal();
+  };
+  $('spList').addEventListener('change', spRender);
+  const spSet = (fn) => { document.querySelectorAll('#spList input').forEach((x) => { x.checked = fn(sp.list.find((a) => a.key === x.value) || {}); }); spRender(); };
+  $('spAll').onclick = () => spSet(() => true);
+  $('spNone').onclick = () => spSet(() => false);
+  $('spLinks').onclick = () => spSet((a) => a.apply === 'yes');
+  $('spCancel').onclick = () => $('searchPick').close();
+  $('spGo').onclick = () => { const actors = spPicked(); $('searchPick').close(); runSearch(actors); };
+
+  async function runSearch(actors) {
     $('runNow').disabled = true;
-    flash('Deep search: job boards, then Google for every skill on ZipRecruiter, Indeed, LinkedIn and career sites… this can take up to a minute.', false, 0);
+    flash(`Deep search: job boards, then Google for every skill on ZipRecruiter, Indeed, LinkedIn and career sites${actors?.length ? ` + ${plural(actors.length, 'Apify actor')}` : ''}… this can take up to a minute.`, false, 0);
     try {
-      const { run } = await api(`/api/profiles/${encodeURIComponent(queueProfile.id)}/run`, { method: 'POST', body: {} });
+      const { run } = await api(`/api/profiles/${encodeURIComponent(queueProfile.id)}/run`, { method: 'POST', body: actors ? { actors } : {} });
       const web = run.sources?.find((x) => x.source === 'websearch');
       const webText = !web ? ''
         : web.ok ? ` Google search: ${web.count} job pages${web.note ? ` (${web.note})` : ''}.`
@@ -2614,7 +2651,7 @@
       counts();
       await showQueue(queueProfile.id);
     } catch (err) { flash(err.message, true); } finally { $('runNow').disabled = false; }
-  };
+  }
 
   // ---------------------------------------------------------------- pipeline board (track applications)
   const COLUMNS = [

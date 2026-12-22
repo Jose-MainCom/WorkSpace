@@ -479,6 +479,24 @@
   </dialog>
 
   <!-- Review & apply → 🗑 Clear jobs: remove found job links still to apply to -->
+  <dialog class="aa-dialog sp-dialog" id="searchPick" aria-labelledby="spHead">
+    <h3 id="spHead">🔍 Search now</h3>
+    <p class="hint">Job boards, Google and JobLink Shared are always searched. Pick the Apify actors to run as well: they
+      are paid from your Apify credit. The same job found by several of them counts once, and jobs already in this
+      profile are never added again. Your pick is saved for this profile's scheduled searches too.</p>
+    <div class="sp-tools">
+      <button type="button" class="aa-link" id="spAll">Select all</button>
+      <button type="button" class="aa-link" id="spNone">Select none</button>
+      <button type="button" class="aa-link" id="spLinks" title="Only the actors that give the employer's own apply link">With apply links</button>
+    </div>
+    <fieldset class="sp-list" id="spList"><legend class="sr-only">Apify actors</legend></fieldset>
+    <p class="meta" id="spCost" aria-live="polite"></p>
+    <div class="aa-cta end">
+      <button type="button" class="btn" id="spCancel">Cancel</button>
+      <button type="button" class="primary" id="spGo">Search</button>
+    </div>
+  </dialog>
+
   <dialog class="aa-dialog cj-dialog" id="clearJobs" aria-labelledby="cjHead">
     <h3 id="cjHead">🗑 Clear job links</h3>
     <p class="hint" id="cjLead"></p>

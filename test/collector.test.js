@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseSalary, detectWorkType, expandStack, matchStack, salaryMatches, platformOf, pickLink, relativeDate } from '../src/normalize.js';
+import { parseSalary, detectWorkType, expandStack, matchStack, salaryMatches, platformOf, pickLink, relativeDate, boardJobKey } from '../src/normalize.js';
 import { filterJobs } from '../src/collect.js';
 import { ALL_SOURCES } from '../src/sources/index.js';
 
@@ -217,4 +217,16 @@ test('Himalayas: keyword search in the wanted country; allowed countries kept fo
   assert.equal(many.location, 'Remote (United States + 4 countries)');
   assert.deepEqual(many.countries.sort(), ['at', 'be', 'ca', 'de', 'us']);
   assert.deepEqual([map([]).location, map([]).countries], ['Remote', undefined], 'worldwide');
+});
+
+test('boardJobKey: one key per LinkedIn / Indeed job however the link is written; filterJobs keeps one copy', () => {
+  const li = ['https://www.linkedin.com/jobs/view/4200000001', 'https://www.linkedin.com/jobs/view/senior-react-developer-at-lumen-retail-4200000001?trk=public_jobs',
+    'www.linkedin.com/jobs/view/4200000001/', 'https://www.linkedin.com/jobs/search/?currentJobId=4200000001&keywords=react'];
+  assert.deepEqual([...new Set(li.map(boardJobKey))], ['li:4200000001']);
+  assert.equal(boardJobKey('https://www.indeed.com/viewjob?jk=1E6E49448374145B&from=serp'), 'in:1e6e49448374145b');
+  assert.equal(boardJobKey('https://uk.indeed.co.uk/rc/clk?jk=1e6e49448374145b'), 'in:1e6e49448374145b');
+  assert.equal(boardJobKey('https://jobs.lever.co/acme/1234567'), '');
+  const copy = (url, title, company) => ({ id: url, source: 'test', title, company, url, workType: 'remote', location: 'Remote', description: 'React' });
+  const kept = filterJobs([copy(li[0], 'Senior React Developer', 'Lumen Retail'), copy(li[1], 'Sr. React Developer', 'Lumen Retail Inc.')], { stack: ['react'], workTypes: ['remote'] });
+  assert.equal(kept.length, 1);
 });

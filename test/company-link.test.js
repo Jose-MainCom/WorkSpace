@@ -129,6 +129,14 @@ test('LinkedIn jobs get the company link: the listing\'s apply link (Apify), the
   await resolveCompanyLinks();
   all = (await carol.get(`/api/profiles/${p.id}/matches?limit=200`)).json;
   by = (t) => all.matches.find((m) => m.job.title === t);
+  // not repeated: a job the profile already has (the CSV's Acme Cloud job, under another link, title and company
+  // spelling) and the copies the actors share are queued once
+  const ids = all.matches.map((m) => String(m.job.url).match(/linkedin\.com\/jobs\/view\/(?:.*-)?(\d{6,})/)?.[1]).filter(Boolean);
+  assert.deepEqual(ids.filter((id, i) => ids.indexOf(id) !== i), [], 'one queue entry per LinkedIn job');
+  assert.ok(!all.matches.some((m) => m.job.company === 'Acme Cloud Inc.'), 'the Acme Cloud job the profile has is not queued again');
+  const again = await runProfile(p.id, { reason: 'manual', waitMs: 20000 });
+  assert.equal((await carol.get(`/api/profiles/${p.id}/matches?limit=200`)).json.matches.filter((m) => m.job.source === 'apify').length,
+    all.matches.filter((m) => m.job.source === 'apify').length, `a second search adds none of them again (${JSON.stringify(again.added)})`);
   const lumen = by('Senior React Developer');
   assert.deepEqual([lumen.companyLink.state, lumen.companyLink.via, lumen.job.companyUrl, lumen.job.url],
     ['found', 'linkedin', 'https://job-boards.greenhouse.io/lumenretail/jobs/8801', 'https://www.linkedin.com/jobs/view/4200000001'], JSON.stringify(lumen.companyLink));
@@ -159,7 +167,7 @@ test('LinkedIn jobs get the company link: the listing\'s apply link (Apify), the
   assert.ok(asked.some((x) => /Prairie Bank/.test(x) && /Indeed job URL \(for reference; it is not an answer\): https:\/\/www\.indeed\.com\/viewjob/.test(x) && /Indeed job description:\n.*online banking/s.test(x)));
   assert.ok(!mockCalls.some((c) => /(^|\.)(linkedin|indeed)\.com$/.test(c.host)), 'LinkedIn and Indeed are never opened');
   const listed = (await carol.get(`/api/profiles/${p.id}/matches?link=listing`)).json.matches;
-  assert.deepEqual(listed.map((m) => m.companyLink.via).sort(), ['board', 'indeed', 'linkedin', 'linkedin', 'linkedin', 'linkedin']);
+  assert.deepEqual(listed.map((m) => m.companyLink.via).sort(), ['board', 'indeed', 'linkedin', 'linkedin', 'linkedin', 'linkedin', 'linkedin', 'linkedin']); // + Tern (curious_coder), Juniper (bebity)
   const f2 = (await carol.get(`/api/profiles/${p.id}/matches?limit=200`)).json.facets;
   assert.equal(f2.link.indeed, 2);
   assert.equal(f2.platform['indeed+link'], 1);

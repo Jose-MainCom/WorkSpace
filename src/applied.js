@@ -4,7 +4,7 @@
 // `appliedAt`) that shares one of its keys: a link (the job's own, its company-site copy, any apply link), the exact
 // title + company, or the role at that company (`roleKey`: the title's words in any order, "(Remote)"-style notes and
 // "Inc."/"LLC" dropped). Searches (Find jobs, "Search now", schedules, Gmail alerts) leave those out.
-import { normalizeUrl } from './normalize.js';
+import { normalizeUrl, boardJobKey } from './normalize.js';
 import { titleWords } from './titles.js';
 import { getDb } from './store.js';
 
@@ -28,7 +28,11 @@ const titleKey = (j) => `${j.title}|${j.company}`.toLowerCase().replace(/\s+/g, 
 export function jobKeys(job = {}) {
   const keys = new Set();
   for (const u of [job.url, job.companyUrl, ...(Array.isArray(job.links) ? job.links : []).map((l) => (typeof l === 'string' ? l : l?.url))]) {
-    if (u && /^https?:\/\//i.test(u)) keys.add(normalizeUrl(u));
+    if (u && /^https?:\/\//i.test(u)) {
+      keys.add(normalizeUrl(u));
+      const id = boardJobKey(u); // the same LinkedIn / Indeed job under another link
+      if (id) keys.add(id);
+    }
   }
   if (job.title && job.company) keys.add(titleKey(job));
   const role = roleKey(job);

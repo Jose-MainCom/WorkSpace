@@ -1,6 +1,6 @@
 import { ALL_SOURCES, REMOTE_ONLY } from './sources/index.js';
 import { discoverFromJobs, guessFromJobs } from './sources/boards.js';
-import { expandStack, matchDetails, salaryMatches, normalizeUrl, pickLink, platformRank, countriesIn } from './normalize.js';
+import { expandStack, matchDetails, salaryMatches, normalizeUrl, boardJobKey, pickLink, platformRank, countriesIn } from './normalize.js';
 import { jobFit, candidateFrom } from './skills.js';
 import { titleMatcher, searchTerms } from './titles.js';
 import { blockedSites, withoutBlocked, SOURCE_SITES } from './blocked-sites.js';
@@ -49,9 +49,10 @@ export function filterJobs(jobs, opts) {
 
     const key1 = normalizeUrl(job.url);
     const key2 = `${job.title}|${job.company}`.toLowerCase().replace(/\s+/g, ' ');
-    if (seen.has(key1) || seen.has(key2)) {
+    const key3 = boardJobKey(job.url); // the same LinkedIn / Indeed job however its link is written
+    if (seen.has(key1) || seen.has(key2) || (key3 && seen.has(key3))) {
       // the copy kept (say LinkedIn's) gets this copy's company form (say the Greenhouse one) for 🤖 applying
-      const k = kept.get(key1) || kept.get(key2);
+      const k = kept.get(key1) || kept.get(key2) || (key3 && kept.get(key3));
       if (k && job.form && !k.companyUrl && !COMPANY_FORM.test(k.url)) k.companyUrl = job.form;
       continue;
     }
@@ -84,10 +85,12 @@ export function filterJobs(jobs, opts) {
 
     seen.add(key1);
     seen.add(key2);
+    if (key3) seen.add(key3);
     const { links, form, ...rest } = job;
     const row = { ...rest, ...(form && !rest.companyUrl && form !== rest.url && { companyUrl: form }), matched, score, ...(matchedTitle && { matchedTitle }), ...fitInfo, salaryKnown: job.salaryMin != null || job.salaryMax != null };
     kept.set(key1, row);
     kept.set(key2, row);
+    if (key3) kept.set(key3, row);
     out.push(row);
   }
 
@@ -140,6 +143,11 @@ export async function fetchAllDetailed(opts, cache = null, { waitMs = null } = {
       }
       if (onlyNonRemote && REMOTE_ONLY.has(s.name)) {
         status.push({ source: s.name, skipped: 'remote-only source' });
+        return false;
+      }
+      const why = s.skipFor?.(opts);
+      if (why) {
+        status.push({ source: s.name, skipped: why });
         return false;
       }
       if (s.needsKey && !s.enabled(opts)) {

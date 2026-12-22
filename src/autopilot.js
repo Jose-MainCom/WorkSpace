@@ -6,7 +6,7 @@
 // queue makes applying a quick copy-and-paste job for a person instead.
 
 import { fetchAllDetailed, filterJobs } from './collect.js';
-import { normalizeUrl } from './normalize.js';
+import { normalizeUrl, boardJobKey } from './normalize.js';
 import { getDb } from './store.js';
 import { searchOptions, applicationPacket } from './profiles.js';
 import { withUserKeys } from './user-keys.js';
@@ -46,9 +46,17 @@ export function withCleared(profile, list) {
   return out.reverse();
 }
 /** Every key a search must not queue again for this profile: its queued jobs and the ones it cleared. */
+/** Every key of a job: its link, title + company and, on LinkedIn / Indeed, the board's job id. */
+const keysOf = (j) => [normalizeUrl(j.url), titleKey(j), boardJobKey(j.url)].filter(Boolean);
 function knownKeys(profile) {
-  const known = new Set(clearedKeys(profile));
-  for (const m of getDb().matches.filter((x) => x.profileId === profile.id)) { known.add(m.urlKey); known.add(m.titleKey); }
+  const known = new Set();
+  // cleared ones: their link keys may be LinkedIn / Indeed links, so their job ids count too
+  for (const k of clearedKeys(profile)) { known.add(k); const id = boardJobKey(k); if (id) known.add(id); }
+  for (const m of getDb().matches.filter((x) => x.profileId === profile.id)) {
+    known.add(m.urlKey); known.add(m.titleKey);
+    const id = boardJobKey(m.job?.url) || boardJobKey(m.urlKey);
+    if (id) known.add(id);
+  }
   return known;
 }
 
@@ -58,7 +66,7 @@ const running = new Set(); // profile ids being run right now
  * Search for one profile now and queue the new matches.
  * Returns { found, added, skippedKnown, sources }.
  */
-export async function runProfile(profileId, { cache = null, waitMs = 60_000, reason = 'schedule' } = {}) {
+export async function runProfile(profileId, { cache = null, waitMs = 60_000, reason = 'schedule', actors } = {}) {
   const { profiles, users } = getDb();
   const profile = profiles.get(profileId);
   if (!profile) throw new Error('No such profile.');
@@ -73,6 +81,9 @@ export async function runProfile(profileId, { cache = null, waitMs = 60_000, rea
     // + the sites the owner blocked (Settings → Blocked job sites): not searched, their links dropped
     // + JobLink Shared: other members' paid finds, unless the owner turned that off
     const opts = withSharedPrefs(withUserBlocks(withUserKeys(searchOptions(profile, { depth: reason === 'manual' ? 'deep' : undefined }), owner), owner), owner);
+    // the Apify actors ticked in "Search now" (saved on the profile, so scheduled runs use them too; none saved = all)
+    const picked = Array.isArray(actors) ? actors : Array.isArray(profile.searchActors) ? profile.searchActors : null;
+    if (picked) opts.apifyActors = picked;
     const { jobs: raw, status } = await fetchForRun(profile, opts, { cache, waitMs, reason, owner });
     const found = filterJobs(raw, opts);
     try { shareJobs(found, owner); } catch (e) { console.warn(`[shared] ${e.message}`); }
@@ -140,7 +151,7 @@ async function fetchForRun(profile, opts, { cache, waitMs, reason, owner }) {
 function newJobsCount(profile, jobs) {
   const known = knownKeys(profile);
   const applied = appliedKeys(profile.userId);
-  return jobs.filter((j) => !known.has(normalizeUrl(j.url)) && !known.has(titleKey(j)) && !appliedBefore(j, applied)).length;
+  return jobs.filter((j) => !keysOf(j).some((k) => known.has(k)) && !appliedBefore(j, applied)).length;
 }
 
 /**
@@ -158,7 +169,7 @@ export function queueJobs(profile, jobs, { runAt = new Date().toISOString(), rea
   const fresh = [];
   const blocked = blockedSites(process.env, getDb().users.get(profile.userId)?.blockedSites);
   for (const j of jobs) {
-    const keys = [normalizeUrl(j.url), titleKey(j)];
+    const keys = keysOf(j);
     if (keys.some((k) => known.has(k))) continue;
     if (appliedBefore(j, applied)) { skippedApplied++; continue; }
     if (isBlockedJob(j, blocked)) continue; // Jobgether + the owner's blocked sites (Gmail alerts skip filterJobs)

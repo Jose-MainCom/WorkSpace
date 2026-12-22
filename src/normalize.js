@@ -154,6 +154,28 @@ export function normalizeUrl(u) {
 }
 
 /**
+ * The job board's own id of a job page, the same however the link is written (2026-12-22, several Apify actors give
+ * the same LinkedIn job as /jobs/view/<id>, /jobs/view/<slug>-<id>?trk=…, or the id alone):
+ * 'li:<id>' for LinkedIn, 'in:<jk>' for Indeed, '' otherwise. Also takes a normalized key without the scheme.
+ */
+export function boardJobKey(u) {
+  const s = String(u || '');
+  if (!s) return '';
+  let url;
+  try { url = new URL(/^[a-z]+:\/\//i.test(s) ? s : `https://${s}`); } catch { return ''; }
+  const host = url.hostname.toLowerCase();
+  if (/(^|\.)linkedin\.com$/.test(host)) {
+    const id = url.pathname.match(/\/jobs\/view\/(?:[^/]*?-)?(\d{6,})\/?$/i)?.[1] || url.searchParams.get('currentJobId');
+    return id && /^\d{6,}$/.test(id) ? `li:${id}` : '';
+  }
+  if (/(^|\.)indeed\.[a-z.]+$/.test(host)) {
+    const jk = url.searchParams.get('jk') || url.searchParams.get('vjk');
+    return jk && /^[\w-]{8,}$/.test(jk) ? `in:${jk.toLowerCase()}` : '';
+  }
+  return '';
+}
+
+/**
  * Short platform name from a link: www.indeed.com -> "indeed", uk.indeed.co.uk -> "indeed",
  * www.ziprecruiter.com -> "ziprecruiter", boards.greenhouse.io -> "greenhouse".
  */

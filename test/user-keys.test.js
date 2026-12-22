@@ -262,19 +262,27 @@ test('Apify: the LinkedIn and Indeed actors (one run each, + johnvc job pages), 
   assert.equal(r.status, 200);
   const st = r.json.status.find((x) => x.source === 'apify');
   assert.ok(st.ok, JSON.stringify(st));
-  assert.match(st.note, /LinkedIn \+ Indeed via Apify \(fantastic 2, scraper 2, rapid 2, johnvc 1, indeed 2\) · your token/);
+  assert.match(st.note, /LinkedIn \+ Indeed via Apify \(fantastic 2, scraper 2, rapid 2, johnvc 1, valig 2, curious 3, bebity 2, indeed 2\) · 3 duplicates merged → 13 jobs · your token/);
   assert.ok(!r.body.includes(AP));
   const runs = mockCalls.filter((c) => c.host === 'api.apify.com');
   assert.deepEqual(runs.map((c) => new URL(c.url).pathname.split('/')[3]).sort(), [
     'borderline~indeed-scraper', 'cheap_scraper~linkedin-job-scraper', 'fantastic-jobs~advanced-linkedin-job-search-api',
-    'johnvc~linkedin-job-search-scraper', 'johnvc~linkedin-job-search-scraper', 'worldunboxer~rapid-linkedin-scraper',
-  ], 'one run of each actor (johnvc: its search, then its job pages); never the Career Site actor');
+    'bebity~linkedin-jobs-scraper', 'curious_coder~linkedin-jobs-scraper',
+    'johnvc~linkedin-job-search-scraper', 'johnvc~linkedin-job-search-scraper', 'valig~linkedin-jobs-scraper', 'worldunboxer~rapid-linkedin-scraper',
+  ].sort(), 'one run of each actor (johnvc: its search, then its job pages); never the Career Site actor');
   assert.ok(runs.every((c) => c.method === 'POST' && c.headers.Authorization === `Bearer ${AP}` && !c.url.includes(AP)));
   const body = (part) => JSON.parse(runs.find((c) => c.url.includes(part)).body);
   assert.deepEqual(body('fantastic-jobs'), { timeRange: '7d', limit: 50, titleSearch: ['react', 'node', 'c#'], descriptionType: 'text', locationSearch: ['United States'] });
   assert.deepEqual(body('cheap_scraper'), { keyword: ['react', 'node', 'c#'], maxItems: 50, saveOnlyUniqueItems: true, publishedAt: 'r2592000', locations: ['United States'] });
   assert.deepEqual(body('worldunboxer'), { jobs_titles: ['react', 'node', 'c#'], location: 'United States', jobs_entries: 50, include_job_details: true, posted_within: 'Past Month' });
   assert.deepEqual(body('borderline'), { query: 'react OR node OR c#', country: 'us', maxRows: 50, sort: 'date', fromDays: '14', enableUniqueJobs: true, includeSimilarJobs: false });
+  assert.deepEqual(body('valig~'), { keywords: 'react OR node OR c#', location: 'United States', limit: 50, datePosted: 'r2592000' });
+  const cur = body('curious_coder');
+  assert.deepEqual([cur.limitPerSource, cur.scrapeCompany], [50, false]);
+  const su = new URL(cur.urls[0]);
+  assert.deepEqual([su.origin + su.pathname, su.searchParams.get('keywords'), su.searchParams.get('location'), su.searchParams.get('f_TPR')],
+    ['https://www.linkedin.com/jobs/search/', 'react OR node OR c#', 'United States', 'r2592000']);
+  assert.deepEqual(body('bebity'), { titles: ['react', 'node', 'c#'], locations: ['United States'], rows: 17, publishedAt: 'r2592000', companyProfile: false, enrichCompany: false });
   const jv = runs.filter((c) => c.url.includes('johnvc')).map((c) => JSON.parse(c.body));
   assert.deepEqual(jv[0], { search_mode: 'search', keywords: 'react OR node OR c#', location: 'United States', maxItems: 50, datePosted: 'pastMonth' });
   assert.deepEqual(jv[1], { search_mode: 'job', jobUrls: ['https://www.linkedin.com/jobs/view/4500000001'], maxItems: 1 }, 'the job pages of its listings');
@@ -299,6 +307,17 @@ test('Apify: the LinkedIn and Indeed actors (one run each, + johnvc job pages), 
   const summit = jobs.find((j) => j.company === 'Summit Outdoor Co');
   assert.deepEqual([summit.url, summit.platform, summit.companyUrl, summit.applyFrom, summit.location, summit.workType, summit.salaryMin, summit.salaryMax],
     ['https://www.indeed.com/viewjob?jk=1e6e49448374145b', 'indeed', 'https://job-boards.greenhouse.io/summitoutdoor/jobs/5501', 'indeed', 'Denver, CO', 'hybrid', 114400, 135200], 'Indeed: the employer\'s apply link, hourly pay as yearly');
+  // one job per LinkedIn id: the most complete copy, filled in from the others
+  const same = (id) => jobs.filter((j) => j.url === `https://www.linkedin.com/jobs/view/${id}`);
+  for (const id of ['4200000001', '4200000002', '4400000001']) assert.equal(same(id).length, 1, `one copy of ${id}`);
+  assert.deepEqual([harbor.salaryMin, harbor.applyType], [120000, 'EASY_APPLY'], 'salary from curious_coder\'s copy; still Easy Apply');
+  assert.ok(harbor.viaAlso.includes('linkedin-curious'));
+  assert.equal(orchid.salaryMin, 120000);
+  const tern = jobs.find((j) => j.company === 'Tern Systems');
+  assert.deepEqual([tern.companyUrl, tern.applyType, tern.workType, tern.salaryMin], ['https://apply.workable.com/tern-systems/j/ABC123DEF4/', 'EXTERNAL', 'remote', 150000]);
+  const juniper = jobs.find((j) => j.company === 'Juniper Bank');
+  assert.deepEqual([juniper.companyUrl, juniper.applyFrom, juniper.workType, juniper.salaryMin, juniper.salaryMax], ['https://careers.juniperbank.test/jobs/react-engineer', 'linkedin', 'hybrid', 125000, 150000]);
+  assert.deepEqual([jobs.find((j) => j.company === 'Kestrel Travel').applyType, jobs.find((j) => j.company === 'Kestrel Travel').companyUrl], ['EASY_APPLY', undefined]);
   const prairie = jobs.find((j) => j.company === 'Prairie Bank');
   assert.deepEqual([prairie.companyUrl, prairie.applyType, prairie.workType, prairie.salaryMax], [undefined, 'INDEED_APPLY', 'remote', 130000], 'Indeed Apply: no outside link');
   assert.ok(!mockCalls.some((c) => /(^|\.)(linkedin|indeed)\.com$/.test(c.host)), 'LinkedIn and Indeed themselves are never opened by the service');
@@ -325,6 +344,9 @@ test('Apify: the LinkedIn and Indeed actors (one run each, + johnvc job pages), 
   assert.deepEqual(JSON.parse(remote.find((c) => c.url.includes('fantastic-jobs')).body).aiWorkArrangementFilter, ['Remote OK', 'Remote Solely']);
   assert.deepEqual(JSON.parse(remote.find((c) => c.url.includes('cheap_scraper')).body).workType, ['remote']);
   assert.equal(JSON.parse(remote.find((c) => c.url.includes('borderline')).body).remote, 'remote');
+  assert.deepEqual(JSON.parse(remote.find((c) => c.url.includes('valig~')).body).urlParam, [{ key: 'f_WT', value: '2' }]);
+  assert.equal(new URL(JSON.parse(remote.find((c) => c.url.includes('curious_coder')).body).urls[0]).searchParams.get('f_WT'), '2');
+  assert.deepEqual(JSON.parse(remote.find((c) => c.url.includes('bebity')).body).workTypes, ['2']);
 
   // only one of them: APIFY_ACTORS
   process.env.APIFY_ACTORS = 'scraper';
@@ -350,10 +372,21 @@ test('Apify: the LinkedIn and Indeed actors (one run each, + johnvc job pages), 
   assert.ok(!mockCalls.some((c) => c.host === 'api.apify.com'));
   assert.match((await carol.post('/api/me/keys/test', { service: 'apify' })).json.note, /is not allowed/);
   delete process.env.APIFY_ACTORS;
-  const { apifyActor } = await import('../src/sources/key-apis.js');
+  const { apifyActor, mergeCopies } = await import('../src/sources/key-apis.js');
+  // merging copies: the most complete one kept, the rest filled in
+  const m = mergeCopies([
+    { id: 'a:1', url: 'https://www.linkedin.com/jobs/view/4900000001', title: 'X', company: 'Y', via: 'linkedin-rapid', description: 'short', salaryMin: null, salaryMax: null },
+    { id: 'b:1', url: 'https://www.linkedin.com/jobs/view/x-at-y-4900000001?trk=z', title: 'X', company: 'Y', via: 'linkedin-bebity', description: 'd'.repeat(300), companyUrl: 'https://jobs.lever.co/y/1', applyFrom: 'linkedin', applyType: 'EXTERNAL', salaryMin: null, salaryMax: null },
+    { id: 'c:1', url: 'https://www.linkedin.com/jobs/view/4900000001', title: 'X', company: 'Y', via: 'linkedin-valig', salaryMin: 100000, salaryMax: 120000, salaryText: '$100k-$120k', postedAt: '2026-12-20T00:00:00.000Z' },
+    { id: 'd:1', url: 'https://www.linkedin.com/jobs/view/4900000002', title: 'X', company: 'Y', via: 'linkedin-valig' },
+  ]);
+  assert.equal(m.merged, 2);
+  assert.equal(m.jobs.length, 2);
+  assert.deepEqual([m.jobs[0].via, m.jobs[0].companyUrl, m.jobs[0].description.length, m.jobs[0].salaryMin, m.jobs[0].postedAt, m.jobs[0].viaAlso.sort()],
+    ['linkedin-bebity', 'https://jobs.lever.co/y/1', 300, 100000, '2026-12-20T00:00:00.000Z', ['linkedin-rapid', 'linkedin-valig']]);
   assert.match(apifyActor('someone/indeed-scraper').error, /scrapes a job board/);
   assert.equal(apifyActor('cheap_scraper/linkedin-job-scraper').actor, 'cheap_scraper~linkedin-job-scraper');
-  for (const a of ['worldunboxer/rapid-linkedin-scraper', 'johnvc/linkedin-job-search-scraper', 'borderline/indeed-scraper']) assert.equal(apifyActor(a).actor, a.replace('/', '~'));
+  for (const a of ['worldunboxer/rapid-linkedin-scraper', 'johnvc/linkedin-job-search-scraper', 'borderline/indeed-scraper', 'valig/linkedin-jobs-scraper', 'curious_coder/linkedin-jobs-scraper', 'bebity/linkedin-jobs-scraper']) assert.equal(apifyActor(a).actor, a.replace('/', '~'));
   assert.match(apifyActor('not an actor').error, /is not an actor name/);
 
   // a refused token
@@ -361,4 +394,54 @@ test('Apify: the LinkedIn and Indeed actors (one run each, + johnvc job pages), 
   assert.equal((await carol.post('/api/me/keys/test', { service: 'apify' })).status, 400);
   await carol.put('/api/me/keys', { apify: { key: '' } });
   assert.equal((await carol.get('/api/me/keys')).json.keys.apify.set, false);
+});
+
+test('"Search now" actor picker: the actors on offer, only the ticked ones run, the pick is saved for scheduled runs', async () => {
+  const { runProfile } = await import('../src/autopilot.js');
+  const run = (p, body) => carol.post(`/api/profiles/${p.id}/run`, body);
+  // search runs only (not the company-link lookups' LinkedIn job-page runs that queueing starts in the background)
+  const apifyRuns = () => mockCalls.filter((c) => c.host === 'api.apify.com' && c.url.includes('run-sync') && !/"search_mode":"job"/.test(c.body || '')).map((c) => new URL(c.url).pathname.split('/')[3]);
+  const p = (await carol.post('/api/profiles', { label: 'Picker', fullName: 'Carol Example', email: 'carol.candidate@example.com', skills: 'react', workTypes: ['remote', 'hybrid', 'onsite'], country: 'us' })).json.profile;
+
+  // no token: nothing to pick from
+  let r = await carol.get(`/api/me/apify-actors?profile=${p.id}`);
+  assert.equal(r.status, 200, r.body);
+  assert.equal(r.json.token, false);
+  await carol.put('/api/me/keys', { apify: { key: 'apify_api_0123456789abcdefABCDEF' } });
+  r = await carol.get(`/api/me/apify-actors?profile=${p.id}`);
+  assert.deepEqual([r.json.token, r.json.ownToken, r.json.picked, r.json.perActor], [true, true, null, 100]);
+  assert.deepEqual(r.json.actors.map((a) => a.key), ['fantastic', 'scraper', 'rapid', 'johnvc', 'valig', 'curious', 'bebity', 'indeed']);
+  assert.deepEqual(r.json.actors.find((a) => a.key === 'indeed'), { key: 'indeed', id: 'borderline~indeed-scraper', site: 'indeed', label: 'Indeed Jobs Scraper (borderline)', price: 5, apply: 'yes' });
+  assert.equal((await alice.get(`/api/me/apify-actors?profile=${p.id}`)).status, 404, 'another member\'s profile');
+
+  // two ticked: only those run (unknown keys dropped), and the pick is saved
+  mockCalls.length = 0;
+  r = await run(p, { actors: ['bebity', 'indeed', 'someone-else'] });
+  assert.equal(r.status, 200, r.body);
+  assert.deepEqual(apifyRuns().sort(), ['bebity~linkedin-jobs-scraper', 'borderline~indeed-scraper']);
+  assert.match(r.json.run.sources.find((s) => s.source === 'apify').note, /via Apify \(bebity 2, indeed 2\)/);
+  r = await carol.get(`/api/me/apify-actors?profile=${p.id}`);
+  assert.deepEqual(r.json.picked, ['bebity', 'indeed']);
+
+  // a scheduled run uses the saved pick
+  process.env.APIFY_JOBS_LIMIT = '11'; // another cache entry
+  mockCalls.length = 0;
+  await runProfile(p.id, { reason: 'manual' });
+  assert.deepEqual(apifyRuns().sort(), ['bebity~linkedin-jobs-scraper', 'borderline~indeed-scraper']);
+  delete process.env.APIFY_JOBS_LIMIT;
+
+  // none ticked: Apify isn't asked at all
+  mockCalls.length = 0;
+  r = await run(p, { actors: [] });
+  assert.equal(r.status, 200, r.body);
+  assert.deepEqual(apifyRuns(), []);
+  assert.equal(r.json.run.sources.find((s) => s.source === 'apify').skipped, 'no Apify actor picked for this search');
+  // the server's APIFY_ACTORS still limits what can be picked
+  process.env.APIFY_ACTORS = 'scraper,valig';
+  assert.deepEqual((await carol.get('/api/me/apify-actors')).json.actors.map((a) => a.key), ['scraper', 'valig']);
+  mockCalls.length = 0;
+  await run(p, { actors: ['indeed', 'valig'] });
+  assert.deepEqual(apifyRuns(), ['valig~linkedin-jobs-scraper']);
+  delete process.env.APIFY_ACTORS;
+  await carol.put('/api/me/keys', { apify: { key: '' } });
 });

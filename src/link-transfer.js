@@ -3,7 +3,7 @@
 // profile's apply queue as new, fitted to that profile. Statuses, notes, letters and descriptions are not exported.
 
 import { getDb } from './store.js';
-import { normalizeUrl, platformOf, detectWorkType } from './normalize.js';
+import { normalizeUrl, boardJobKey, platformOf, detectWorkType } from './normalize.js';
 import { queueJobs } from './autopilot.js';
 import { refitJob } from './tailor.js';
 import { UserError } from './options.js';
@@ -119,11 +119,15 @@ export function importJobs(user, profile, jobs, { reason = 'import' } = {}) {
   const { matches } = getDb();
   const known = new Set();
   const owner = profile.userId || user.id; // the profile owner's links (an admin may import for someone)
-  for (const m of matches.filter((x) => x.userId === owner)) { known.add(m.urlKey); known.add(m.titleKey); }
+  for (const m of matches.filter((x) => x.userId === owner)) {
+    known.add(m.urlKey); known.add(m.titleKey);
+    const id = boardJobKey(m.job?.url);
+    if (id) known.add(id);
+  }
   const fresh = [];
   let duplicates = 0;
   for (const j of jobs) {
-    const keys = [normalizeUrl(j.url), titleKey(j)];
+    const keys = [normalizeUrl(j.url), titleKey(j), boardJobKey(j.url)].filter(Boolean);
     if (keys.some((k) => known.has(k))) { duplicates++; continue; }
     keys.forEach((k) => known.add(k));
     fresh.push(refitJob(profile, { job: j, description: j.description || '' }));

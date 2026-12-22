@@ -35,6 +35,8 @@
 //                                  description, tailor?}  -> add the job to the apply queue (tailor = tailor it now)
 //   POST   /api/matches/:id/prepare {resume?, again?, description?}   -> ⚡ Auto apply for one job: description, letter (+ resume) and the
 //                                                      "before you apply" check (apply-check.js). Never submits.
+//   GET  /api/me/apify-actors[?profile=]           -> the Apify job actors on offer (the "Search now" picker), whether an
+//                                                     Apify token is set, the profile's saved pick, jobs per actor
 //   GET|PUT /api/me/blocked-sites {sites}          -> job sites this account never searches (names or domains)
 //   POST   /api/profiles/:id/skip {ids, undo?}      -> ⚡ Auto apply: skip those jobs (new/saved -> skipped), or undo
 //   POST   /api/profiles/:id/applied {ids, undo?}   -> ⚡ Auto apply → Apply: mark those applied (new/saved/skipped), or undo
@@ -101,14 +103,16 @@ import { gmailView, setGmailSettings, syncGmail, disconnectGmail, userMatches, G
 import { replyPatch, unlinkPatch, replyStats } from './gmail-replies.js';
 import { matchesToCsv } from './output.js';
 import { setupWarnings } from './platform.js';
-import { keysView, saveKeys, testKey, refreshQuotas } from './user-keys.js';
+import { keysView, saveKeys, testKey, refreshQuotas, withUserKeys, userKeys } from './user-keys.js';
+import { apifyActorList, cleanActorKeys } from './sources/key-apis.js';
+import { apiKey } from './sources/keys.js';
 import { filterMatches, sortMatches, facets, hasFilters } from './queue-filter.js';
 import { linkSite, resolveCompanyLinks, resolveSoon } from './company-link.js';
 import { atsUpdate, resumeReadability, withAtsFit } from './ats-score.js';
 import { rememberApplied } from './applied.js';
 import { parseJob, tailorMatch, saveTailored, tailorView, saveTailorSettings, testTailor, listModels, loadDescription, cleanDescription, jobFromFields, MAX_DESCRIPTION, refreshedRulesResume, refitJob, findCompanyForm, autoFormOf, tailorSettings, addedSkillLimit, withSkillLimit, resumeRules } from './tailor.js';
 import { resumePdf, resumeDocx, resumePlainText, letterPdf, letterDocx, letterPlainText } from './resume-doc.js';
-import { platformOf, normalizeUrl } from './normalize.js';
+import { platformOf, normalizeUrl, boardJobKey } from './normalize.js';
 import { hiddenMatch, blockedSites, cleanBlockedSites, KNOWN_SITES, MAX_BLOCKED } from './blocked-sites.js';
 import { activity } from './activity.js';
 import { cleanOrphans } from './cleanup.js';
@@ -215,6 +219,19 @@ export async function handleApi(req, res, url, ctx) {
     }
 
     // ------------------------------------------------------------ job sites this account never searches
+    // the Apify job actors a "Search now" can run (key-apis.js APIFY_JOB_ACTORS, as the server offers them)
+    if (pathname === '/api/me/apify-actors' && m === 'GET') {
+      const pid = url.searchParams.get('profile');
+      const prof = pid ? getDb().profiles.get(pid) : null;
+      if (pid && (!prof || !canAccess(user, prof))) return json(res, 404, { error: 'No such profile.' }), true;
+      const own = Boolean(userKeys(user).APIFY_TOKEN);
+      return json(res, 200, {
+        actors: apifyActorList(),
+        token: Boolean(apiKey(withUserKeys({}, user), 'APIFY_TOKEN')), ownToken: own,
+        perActor: Math.min(Math.max(Number(process.env.APIFY_JOBS_LIMIT) || 100, 10), 1000), // "Search now" is deep
+        picked: Array.isArray(prof?.searchActors) ? prof.searchActors : null,
+      }), true;
+    }
     if (pathname === '/api/me/blocked-sites' && m === 'GET') {
       return json(res, 200, { sites: user.blockedSites || [], known: KNOWN_SITES, always: blockedSites(process.env), max: MAX_BLOCKED }), true;
     }
@@ -564,7 +581,11 @@ export async function handleApi(req, res, url, ctx) {
       }
       if (seg[3] === 'run' && m === 'POST') {
         if (ctx.rateLimited(`run:${user.id}`, 6)) return json(res, 429, { error: 'Too many manual runs — wait a minute.' }), true;
-        const r = await runProfile(p.id, { cache: ctx.cache, waitMs: 50_000, reason: 'manual' });
+        // the Apify actors ticked in the "Search now" picker: saved on the profile (scheduled runs use them too)
+        const body = await readJson(req).catch(() => ({}));
+        const actors = cleanActorKeys(body?.actors);
+        if (actors) profiles.update(p.id, { searchActors: actors });
+        const r = await runProfile(p.id, { cache: ctx.cache, waitMs: 50_000, reason: 'manual', ...(actors && { actors }) });
         if (r.busy) return json(res, 409, { error: 'This profile is already running.' }), true;
         return json(res, 200, { run: r }), true;
       }
@@ -1146,10 +1167,14 @@ const titleKeyOf = (j) => `${j.title}|${j.company}`.toLowerCase().replace(/\s+/g
 /** urlKey / titleKey of every job the member already has (any profile). */
 function knownKeys(user) {
   const known = new Set();
-  for (const m of getDb().matches.filter((x) => x.userId === user.id)) { known.add(m.urlKey); known.add(m.titleKey); }
+  for (const m of getDb().matches.filter((x) => x.userId === user.id)) {
+    known.add(m.urlKey); known.add(m.titleKey);
+    const id = boardJobKey(m.job?.url);
+    if (id) known.add(id);
+  }
   return known;
 }
-const isKnown = (known, s) => known.has(s.urlKey) || known.has(s.titleKey);
+const isKnown = (known, s) => known.has(s.urlKey) || known.has(s.titleKey) || known.has(boardJobKey(s.job?.url) || '-');
 /** Shared links that fit at least one of the member's profiles (their searches' filters and blocked sites). */
 function fitting(user, list) {
   const ids = new Set();

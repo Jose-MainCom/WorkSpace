@@ -10,7 +10,7 @@
 //              is scraped by Apify, paid from the Apify account's credit; see below).
 
 import { getJson, sleep } from './http.js';
-import { detectWorkType, parseSalary, toNum, decodeEntities, relativeDate } from '../normalize.js';
+import { detectWorkType, parseSalary, toNum, decodeEntities, relativeDate, boardJobKey } from '../normalize.js';
 import { apiKey, isOwnKey, usage } from './keys.js';
 import { searchTerms } from '../titles.js';
 
@@ -149,7 +149,10 @@ export const jooble = {
 // Authorization: Bearer <token>; the JSON body is the actor's input; answers the run's dataset items (a JSON array).
 // Job-board actors chosen by the user (2026-12-22: "I only use LinkedIn Jobs Scraper | Remove Duplicate Jobs | Pay Per
 // Result and fantastic-jobs/advanced-linkedin-job-search-api", then "use worldunboxer/rapid-linkedin-scraper,
-// johnvc/linkedin-job-search-scraper, borderline/indeed-scraper"; the Career Site Job Listing actor is no longer used).
+// johnvc/linkedin-job-search-scraper, borderline/indeed-scraper", then valig, curious_coder and bebity's LinkedIn jobs
+// scrapers "and make them not duplicated"; the Career Site Job Listing actor is no longer used). The same job from
+// several actors is ONE job: LinkedIn links are rewritten to /jobs/view/<id> and `mergeCopies` keeps the most complete
+// copy, filling in another copy's apply link, description, salary or date.
 // Their data comes from LinkedIn / Indeed through Apify; this service itself still never opens LinkedIn or Indeed pages,
 // and the extension never submits there. Only these actors are allowed: every other actor that scrapes a job board
 // stays refused. APIFY_ACTORS picks them (keys or names, default all), one run each per search (johnvc: its search,
@@ -157,12 +160,17 @@ export const jooble = {
 // Each job keeps its LinkedIn / Indeed link as `url` and, when the listing sends applicants to the employer's own site,
 // that link as `companyUrl` + `applyFrom: 'linkedin' | 'indeed'` (company-link.js shows "LinkedIn → company link");
 // Easy Apply / Indeed Apply jobs have none. Formats from the actors' pages; NOT tested live.
+// label / price (US dollars per 1,000 jobs, from the actors' pages) / apply (what it says about the employer's apply
+// link: yes = gives it, page = looked up from the LinkedIn job page, no = none) are shown in the "Search now" picker.
 export const APIFY_JOB_ACTORS = {
-  fantastic: { id: 'fantastic-jobs~advanced-linkedin-job-search-api', site: 'linkedin' }, // $1.50 / 1,000 jobs
-  scraper: { id: 'cheap_scraper~linkedin-job-scraper', site: 'linkedin' }, // "LinkedIn Jobs Scraper | Remove Duplicate Jobs | Pay Per Result", $0.70 / 1,000
-  rapid: { id: 'worldunboxer~rapid-linkedin-scraper', site: 'linkedin' }, // $0.10 / 1,000 + $0.25 / 1,000 with the job details (description)
-  johnvc: { id: 'johnvc~linkedin-job-search-scraper', site: 'linkedin' }, // $0.01 / 1,000 listings + $0.01 / 1,000 job pages
-  indeed: { id: 'borderline~indeed-scraper', site: 'indeed' }, // "Indeed jobs scraper [PPR]", $5.00 / 1,000
+  fantastic: { id: 'fantastic-jobs~advanced-linkedin-job-search-api', site: 'linkedin', label: 'Advanced LinkedIn Job Search API (fantastic-jobs)', price: 1.5, apply: 'yes' },
+  scraper: { id: 'cheap_scraper~linkedin-job-scraper', site: 'linkedin', label: 'LinkedIn Jobs Scraper · Remove Duplicate Jobs (cheap_scraper)', price: 0.7, apply: 'yes' },
+  rapid: { id: 'worldunboxer~rapid-linkedin-scraper', site: 'linkedin', label: 'Rapid LinkedIn Scraper (worldunboxer)', price: 0.35, apply: 'page' }, // $0.10 + $0.25 with the description
+  johnvc: { id: 'johnvc~linkedin-job-search-scraper', site: 'linkedin', label: 'LinkedIn Job Search Scraper (johnvc)', price: 0.02, apply: 'yes' }, // listings + their job pages
+  valig: { id: 'valig~linkedin-jobs-scraper', site: 'linkedin', label: 'LinkedIn Jobs Scraper (valig)', price: 0.4, apply: 'page' },
+  curious: { id: 'curious_coder~linkedin-jobs-scraper', site: 'linkedin', label: 'LinkedIn Jobs Scraper (curious_coder, most used)', price: 1, apply: 'yes' },
+  bebity: { id: 'bebity~linkedin-jobs-scraper', site: 'linkedin', label: 'LinkedIn Jobs Scraper (bebity)', price: 1, apply: 'yes' },
+  indeed: { id: 'borderline~indeed-scraper', site: 'indeed', label: 'Indeed Jobs Scraper (borderline)', price: 5, apply: 'yes' },
 };
 /** The actor that reads LinkedIn job pages one by one (job mode: the employer's apply link), used by company-link.js. */
 export const APIFY_DETAILS_ACTOR = APIFY_JOB_ACTORS.johnvc.id;
@@ -176,8 +184,25 @@ export function apifyActor(name) {
   if (SCRAPED_BOARDS.test(a) && !ALLOWED.has(a)) return { error: `the Apify actor ${a} scrapes a job board and isn't one of the actors allowed here (${[...ALLOWED].join(', ')})` };
   return { actor: a };
 }
-/** The job actors a search runs: APIFY_ACTORS (keys fantastic, scraper, rapid, johnvc, indeed or the actor names; default all). */
-export function apifyActors(value = process.env.APIFY_ACTORS) {
+/**
+ * The job actors a search runs: APIFY_ACTORS (keys fantastic, scraper, rapid, johnvc, indeed, valig, curious, bebity or
+ * the actor names; default all) = what the server offers; `picked` (the keys ticked in "Search now", saved on the
+ * profile; null = all offered) narrows it down. { actors } (may be empty: none picked) or { error }.
+ */
+export function apifyActors(value = process.env.APIFY_ACTORS, picked = null) {
+  const r = offeredActors(value);
+  if (r.error || !Array.isArray(picked)) return r;
+  const want = new Set(picked.map((k) => APIFY_JOB_ACTORS[k]?.id || String(k).replace('/', '~')));
+  return { actors: r.actors.filter((a) => want.has(a)) };
+}
+/** The actors the server offers, for the picker: [{ key, id, site, label, price, apply }]. */
+export function apifyActorList(value = process.env.APIFY_ACTORS) {
+  const { actors = [] } = offeredActors(value);
+  return actors.map((id) => ({ key: KEY_OF[id], ...APIFY_JOB_ACTORS[KEY_OF[id]] }));
+}
+/** Keep only known actor keys (a picker's answer). */
+export const cleanActorKeys = (list) => (Array.isArray(list) ? [...new Set(list.map(String).filter((k) => APIFY_JOB_ACTORS[k]))] : null);
+function offeredActors(value) {
   const want = String(value || Object.keys(APIFY_JOB_ACTORS).join(',')).split(',').map((x) => x.trim()).filter(Boolean);
   const out = [];
   for (const w of want) {
@@ -229,6 +254,23 @@ function apifyInput(actor, opts, limit) {
         fromDays: !days ? '14' : days <= 1 ? '1' : days <= 3 ? '3' : days <= 7 ? '7' : '14',
         enableUniqueJobs: true, includeSimilarJobs: false, ...(remote && { remote: 'remote' }),
       };
+    case 'valig':
+      return {
+        keywords: orQuery(terms), ...(place && { location: place }), limit,
+        datePosted: !days ? 'r2592000' : days <= 1 ? 'r86400' : days <= 7 ? 'r604800' : 'r2592000',
+        ...(remote && { urlParam: [{ key: 'f_WT', value: '2' }] }), // LinkedIn's "Remote" filter
+      };
+    case 'curious': {
+      // a LinkedIn jobs search address (the actor reads its filters; the service itself never opens it)
+      const q = new URLSearchParams({ keywords: orQuery(terms), ...(place && { location: place }), f_TPR: !days ? 'r2592000' : days <= 1 ? 'r86400' : days <= 7 ? 'r604800' : 'r2592000', ...(remote && { f_WT: '2' }) });
+      return { urls: [`https://www.linkedin.com/jobs/search/?${q}`], limitPerSource: limit, scrapeCompany: false };
+    }
+    case 'bebity':
+      return {
+        titles: terms, ...(place && { locations: [place] }), rows: Math.max(10, Math.ceil(limit / Math.max(terms.length, 1))),
+        publishedAt: !days ? 'r2592000' : days <= 1 ? 'r86400' : days <= 7 ? 'r604800' : 'r2592000',
+        companyProfile: false, enrichCompany: false, ...(remote && { workTypes: ['2'] }),
+      };
     default: { // scraper
       const input = {
         keyword: terms, maxItems: limit, saveOnlyUniqueItems: true,
@@ -256,6 +298,53 @@ export function runActor(actor, input, opts, { limit = 50, seconds } = {}) {
 }
 
 const liJobUrl = (id) => (id ? `https://www.linkedin.com/jobs/view/${id}` : '');
+/** A LinkedIn job's id from its id field or any form of its link. */
+const liIdOf = (...vals) => {
+  for (const v of vals) {
+    const id = String(v ?? '').match(/^(\d{6,})$/)?.[1] || boardJobKey(String(v ?? '')).replace(/^li:/, '');
+    if (/^\d{6,}$/.test(id)) return id;
+  }
+  return '';
+};
+/** One canonical link per LinkedIn job: /jobs/view/<id> (no slug, no tracking). */
+const canonicalLi = (url, ...ids) => liJobUrl(liIdOf(...ids, url)) || (onLinkedIn(url) ? String(url).replace(/[?#].*$/, '') : '');
+const WORKPLACE = (v) => {
+  const t = [].concat(v || []).map((x) => String(x?.name || x?.type || x).toLowerCase()).join(' ');
+  return /remote|:2\b/.test(t) ? 'remote' : /hybrid|:3\b/.test(t) ? 'hybrid' : /on-?site|:1\b/.test(t) ? 'onsite' : '';
+};
+
+/** How complete a copy is: an outside apply link, then a description, salary and date. */
+const fullness = (j) => (j.companyUrl ? 8 : 0) + (String(j.description || '').length > 200 ? 4 : 0) + (j.salaryMin != null || j.salaryMax != null ? 2 : 0) + (j.postedAt ? 1 : 0);
+/**
+ * The same job from several actors -> one job: the most complete copy, with what it lacks filled in from the others
+ * (apply link + its kind, description, salary, date, work type when the kept one only guessed it). Returns { jobs, merged }.
+ */
+export function mergeCopies(jobs) {
+  const byKey = new Map();
+  const out = [];
+  let merged = 0;
+  for (const j of jobs) {
+    const k = boardJobKey(j.url) || j.id;
+    const cur = byKey.get(k);
+    if (!cur) { byKey.set(k, j); out.push(j); continue; }
+    merged++;
+    const [keep, other] = fullness(j) > fullness(cur) ? [j, cur] : [cur, j];
+    const fill = {
+      ...(!keep.companyUrl && other.companyUrl && { companyUrl: other.companyUrl, applyFrom: other.applyFrom, applyType: other.applyType }),
+      ...(!keep.applyType && other.applyType && { applyType: other.applyType }),
+      ...(String(other.description || '').length > String(keep.description || '').length && { description: other.description }),
+      ...(keep.salaryMin == null && keep.salaryMax == null && (other.salaryMin != null || other.salaryMax != null) && { salaryMin: other.salaryMin, salaryMax: other.salaryMax, salaryText: other.salaryText }),
+      ...(!keep.postedAt && other.postedAt && { postedAt: other.postedAt }),
+      ...(!keep.company && other.company && { company: other.company }),
+      ...(!keep.location && other.location && { location: other.location }),
+      viaAlso: [...new Set([...(keep.viaAlso || []), other.via, ...(other.viaAlso || [])])].filter((v) => v && v !== keep.via),
+    };
+    const kept = { ...keep, ...fill };
+    byKey.set(k, kept);
+    out[out.indexOf(cur)] = kept;
+  }
+  return { jobs: out, merged };
+}
 /**
  * johnvc's job mode: the LinkedIn job pages of these jobs (ids or URLs) -> Map(jobId -> { apply, easy, description,
  * applyType }). `apply` = the employer's own apply link ('' for Easy Apply / none shown).
@@ -287,9 +376,11 @@ export const apify = {
   userKey: true,
   enabled: (opts) => Boolean(apiKey(opts, 'APIFY_TOKEN')),
   keyHint: 'APIFY_TOKEN (console.apify.com → Settings → API & Integrations)',
-  cacheKey: (o) => `${(apifyActors().actors || []).join('+')}|${o.days && o.days <= 1 ? '24h' : o.days && o.days <= 7 ? '7d' : '30d'}|${remoteOnly(o) ? 'remote' : ''}|${o.deep ? 'deep' : ''}|${o.country || 'us'}`,
+  // "Search now" picker: no actor ticked -> the source isn't asked at all
+  skipFor: (o) => (Array.isArray(o.apifyActors) && !(apifyActors(undefined, o.apifyActors).actors || []).length ? 'no Apify actor picked for this search' : ''),
+  cacheKey: (o) => `${(apifyActors(undefined, o.apifyActors).actors || []).join('+')}|${o.days && o.days <= 1 ? '24h' : o.days && o.days <= 7 ? '7d' : '30d'}|${remoteOnly(o) ? 'remote' : ''}|${o.deep ? 'deep' : ''}|${o.country || 'us'}`,
   async fetch(opts) {
-    const { actors, error } = apifyActors();
+    const { actors, error } = apifyActors(undefined, opts.apifyActors);
     if (error) throw new Error(error);
     const limit = Math.min(Math.max(Number(process.env.APIFY_JOBS_LIMIT) || (opts.deep ? 100 : 50), 10), 1000);
     const run = async (actor) => {
@@ -317,112 +408,148 @@ export const apify = {
       parts.push(`${k} ${r.value.length}`);
     });
     if (!items.length && errors.length) throw new Error(errors.join('; '));
+    // the same job from several actors -> one (mapped here, so the copies can be compared; map() passes them through)
+    const mapped = [];
+    for (const j of items) { try { mapped.push(apifyMap(j)); } catch { /* an item without title or link */ } }
+    const { jobs, merged } = mergeCopies(mapped);
     const sites = [...new Set(actors.map((a) => APIFY_JOB_ACTORS[KEY_OF[a]].site))].map((s) => (s === 'indeed' ? 'Indeed' : 'LinkedIn')).join(' + ');
-    const note = [`${sites} via Apify (${parts.join(', ')})`, isOwnKey(opts, 'APIFY_TOKEN') ? 'your token' : '', errors.length ? `failed: ${errors.join('; ')}` : '']
+    const note = [`${sites} via Apify (${parts.join(', ')})`, merged ? `${merged} duplicate${merged === 1 ? '' : 's'} merged → ${jobs.length} jobs` : '',
+      isOwnKey(opts, 'APIFY_TOKEN') ? 'your token' : '', errors.length ? `failed: ${errors.join('; ')}` : '']
       .filter(Boolean).join(' · ');
-    return { items, note };
+    return { items: jobs.map((job) => ({ _job: job })), note };
   },
-  map(j) {
-    const withApply = (job, apply, from, type) => ({
-      ...job, ...(apply && { companyUrl: apply, applyFrom: from }), ...(type && { applyType: type }),
-    });
-    if (j._actor === 'scraper') {
-      const url = j.jobUrl || liJobUrl(j.jobId);
-      if (!url || !(j.jobTitle || j.title)) throw new Error('no link');
-      const description = plain(j.jobDescription || j.descriptionText || '');
-      const location = j.location || '';
-      const salaryText = Array.isArray(j.salaryInfo) ? j.salaryInfo.filter(Boolean).join(' - ') : String(j.salaryInfo || '');
-      const pay = parseSalary(salaryText);
-      const work = SCRAPER_WORK[String(Array.isArray(j.workType) ? j.workType[0] : j.workType || '').toLowerCase()];
-      const apply = String(j.applyType || '').toUpperCase() === 'EASY_APPLY' ? '' : ownApply(j.applyUrl);
-      return withApply({
-        source: 'apify', via: 'linkedin-scraper', id: `apify:li:${j.jobId || url}`,
-        title: decodeEntities(String(j.jobTitle || j.title)).trim(), company: j.companyName || '', url, location,
-        workType: work || detectWorkType({ title: j.jobTitle, location, description }),
-        tags: [j.contractType, j.experienceLevel].filter((x) => typeof x === 'string' && x),
-        salaryMin: pay.min ?? null, salaryMax: pay.max ?? null, salaryText,
-        postedAt: iso(j.publishedAt) || relativeDate(j.postedTime),
-        description,
-      }, apply, 'linkedin', j.applyType && String(j.applyType).toUpperCase());
-    }
-    if (j._actor === 'rapid') {
-      // worldunboxer Rapid LinkedIn Scraper: no apply link in its output (company-link.js reads the job page
-      // through johnvc's job mode for those that aren't Easy Apply)
-      const url = onLinkedIn(j.job_url) ? j.job_url : liJobUrl(j.job_id);
-      if (!url || !j.job_title) throw new Error('no link');
-      const description = plain(j.job_description || j.job_description_raw_html || '');
-      const location = j.location || '';
-      const salaryText = String(j.salary_range || '');
-      const pay = parseSalary(salaryText);
-      return withApply({
-        source: 'apify', via: 'linkedin-rapid', id: `apify:li:${j.job_id || url}`,
-        title: decodeEntities(String(j.job_title)).trim(), company: j.company_name || '', url, location,
-        workType: detectWorkType({ title: j.job_title, location, description }),
-        tags: [j.employment_type, j.seniority_level].filter((x) => typeof x === 'string' && x),
-        salaryMin: pay.min ?? null, salaryMax: pay.max ?? null, salaryText,
-        postedAt: iso(j.posted_date) || relativeDate(j.time_posted),
-        description,
-      }, '', 'linkedin', j.easy_apply === true ? 'EASY_APPLY' : undefined);
-    }
-    if (j._actor === 'johnvc') {
-      // johnvc LinkedIn Job Search: a listing (+ its job page from the details run, when it ran)
-      const d = j._details || (j.resultType === 'job' ? { apply: '', description: textOf(j.description ?? j.descriptionText ?? j.descriptionHtml), row: j } : null);
-      const r = d?.row || {};
-      const url = onLinkedIn(j.jobUrl) ? j.jobUrl.replace(/\?.*$/, '') : liJobUrl(j.jobId);
-      const title = j.jobTitle || j.title || r.jobTitle || r.title;
-      if (!url || !title) throw new Error('no link');
-      const description = d?.description || '';
-      const location = j.location || r.location || '';
-      const salaryText = typeof r.salary === 'string' ? r.salary : String(r.salaryText || r.salaryRange || '');
-      const pay = parseSalary(salaryText);
-      const type = String(r.applyType || j.applyType || '').toLowerCase();
-      const apply = d ? d.apply || (type === 'linkedin' ? '' : ownApply(r.externalApplyUrl)) : ownApply(j.externalApplyUrl);
-      return withApply({
-        source: 'apify', via: 'linkedin-search', id: `apify:li:${j.jobId || url}`,
-        title: decodeEntities(String(title)).trim(), company: j.companyName || r.companyName || '', url, location,
-        workType: detectWorkType({ title, location, description }),
-        tags: [r.employmentType, r.seniorityLevel].filter((x) => typeof x === 'string' && x),
-        salaryMin: pay.min ?? null, salaryMax: pay.max ?? null, salaryText,
-        postedAt: iso(j.postedDate) || relativeDate(j.postedText),
-        description,
-      }, apply, 'linkedin', type === 'linkedin' ? 'EASY_APPLY' : type === 'external' ? 'EXTERNAL' : undefined);
-    }
-    if (j._actor === 'indeed') {
-      // borderline Indeed scraper: jobUrl = the Indeed listing; applyUrl = the employer's site when it has one;
-      // isEasyApply = Indeed Apply (applies on Indeed: no outside link)
-      const url = onIndeed(j.jobUrl) ? j.jobUrl : j.jobKey ? `https://www.indeed.com/viewjob?jk=${encodeURIComponent(j.jobKey)}` : '';
-      const title = j.displayTitle || j.title;
-      if (!url || !title) throw new Error('no link');
-      const loc = j.location && typeof j.location === 'object' ? j.location : { formattedAddressShort: j.location };
-      const location = loc.formattedAddressShort || [loc.city, loc.admin1Code].filter(Boolean).join(', ') || loc.country || '';
-      const description = plain(j.descriptionText || j.descriptionHtml || '');
-      const s = j.salary && typeof j.salary === 'object' ? j.salary : {};
-      const mult = PER_YEAR[String(s.salaryType || '').toLowerCase()] || null;
-      const pay = mult ? { min: yearly(s.salaryMin, mult), max: yearly(s.salaryMax, mult) } : parseSalary(s.salaryText || '');
-      const ws = [].concat(j.workingSystem || [], j.jobType || []).map((x) => String(x).toLowerCase());
-      const work = j.isRemote === true || ws.includes('remote') ? 'remote' : ws.includes('hybrid') ? 'hybrid' : ws.some((x) => /on-?site/.test(x)) ? 'onsite' : '';
-      const apply = j.isEasyApply === true ? '' : ownApply(j.applyUrl);
-      return withApply({
-        source: 'apify', via: 'indeed-scraper', id: `apify:in:${j.jobKey || url}`,
-        title: decodeEntities(String(title)).trim(), company: j.companyName || j.sourceEmployerName || '', url, location,
-        workType: work || detectWorkType({ title, location, description }),
-        tags: (Array.isArray(j.jobType) ? j.jobType : []).filter((x) => typeof x === 'string' && !/remote|hybrid/i.test(x)),
-        salaryMin: pay.min ?? null, salaryMax: pay.max ?? null, salaryText: s.salaryText || '',
-        postedAt: iso(j.datePublished) || relativeDate(j.age),
-        description,
-      }, apply, 'indeed', j.isEasyApply === true ? 'INDEED_APPLY' : apply ? 'EXTERNAL' : undefined);
-    }
-    // fantastic-jobs Advanced LinkedIn Job Search API: Active Jobs DB fields (fantastic.map) + LinkedIn's
-    const job = fantastic.map(j);
-    const liUrl = onLinkedIn(j.url) ? j.url : j.linkedin_id ? liJobUrl(j.linkedin_id) : j.url;
-    const apply = j.direct_apply ? '' : ownApply(j.external_apply_url) || ownApply(j.url);
-    return {
-      ...job, source: 'apify', via: 'linkedin-api', id: `apify:li:${j.linkedin_id || j.id || liUrl}`, url: liUrl,
-      title: decodeEntities(String(j.title || '')).trim(), company: j.organization || j.company || '',
-      ...(apply && { companyUrl: apply, applyFrom: 'linkedin' }),
-      applyType: j.direct_apply ? 'EASY_APPLY' : apply ? 'EXTERNAL' : undefined,
-    };
-  },
+  map: (j) => (j?._job ? j._job : apifyMap(j)),
 };
+
+/** One actor's item -> a job (`_actor` says which actor's fields it has). */
+function apifyMap(j) {
+  const withApply = (job, apply, from, type) => ({
+    ...job, ...(apply && { companyUrl: apply, applyFrom: from }), ...(type && { applyType: type }),
+  });
+  if (j._actor === 'scraper') {
+    const url = canonicalLi(j.jobUrl, j.jobId);
+    if (!url || !(j.jobTitle || j.title)) throw new Error('no link');
+    const description = plain(j.jobDescription || j.descriptionText || '');
+    const location = j.location || '';
+    const salaryText = Array.isArray(j.salaryInfo) ? j.salaryInfo.filter(Boolean).join(' - ') : String(j.salaryInfo || '');
+    const pay = parseSalary(salaryText);
+    const work = SCRAPER_WORK[String(Array.isArray(j.workType) ? j.workType[0] : j.workType || '').toLowerCase()];
+    const apply = String(j.applyType || '').toUpperCase() === 'EASY_APPLY' ? '' : ownApply(j.applyUrl);
+    return withApply({
+      source: 'apify', via: 'linkedin-scraper', id: `apify:li:${liIdOf(j.jobId, url) || url}`,
+      title: decodeEntities(String(j.jobTitle || j.title)).trim(), company: j.companyName || '', url, location,
+      workType: work || detectWorkType({ title: j.jobTitle, location, description }),
+      tags: [j.contractType, j.experienceLevel].filter((x) => typeof x === 'string' && x),
+      salaryMin: pay.min ?? null, salaryMax: pay.max ?? null, salaryText,
+      postedAt: iso(j.publishedAt) || relativeDate(j.postedTime),
+      description,
+    }, apply, 'linkedin', j.applyType && String(j.applyType).toUpperCase());
+  }
+  if (j._actor === 'rapid') {
+    // worldunboxer Rapid LinkedIn Scraper: no apply link in its output (company-link.js reads the job page
+    // through johnvc's job mode for those that aren't Easy Apply)
+    const url = canonicalLi(j.job_url, j.job_id);
+    if (!url || !j.job_title) throw new Error('no link');
+    const description = plain(j.job_description || j.job_description_raw_html || '');
+    const location = j.location || '';
+    const salaryText = String(j.salary_range || '');
+    const pay = parseSalary(salaryText);
+    return withApply({
+      source: 'apify', via: 'linkedin-rapid', id: `apify:li:${liIdOf(j.job_id, url) || url}`,
+      title: decodeEntities(String(j.job_title)).trim(), company: j.company_name || '', url, location,
+      workType: detectWorkType({ title: j.job_title, location, description }),
+      tags: [j.employment_type, j.seniority_level].filter((x) => typeof x === 'string' && x),
+      salaryMin: pay.min ?? null, salaryMax: pay.max ?? null, salaryText,
+      postedAt: iso(j.posted_date) || relativeDate(j.time_posted),
+      description,
+    }, '', 'linkedin', j.easy_apply === true ? 'EASY_APPLY' : undefined);
+  }
+  if (j._actor === 'johnvc') {
+    // johnvc LinkedIn Job Search: a listing (+ its job page from the details run, when it ran)
+    const d = j._details || (j.resultType === 'job' ? { apply: '', description: textOf(j.description ?? j.descriptionText ?? j.descriptionHtml), row: j } : null);
+    const r = d?.row || {};
+    const url = canonicalLi(j.jobUrl, j.jobId);
+    const title = j.jobTitle || j.title || r.jobTitle || r.title;
+    if (!url || !title) throw new Error('no link');
+    const description = d?.description || '';
+    const location = j.location || r.location || '';
+    const salaryText = typeof r.salary === 'string' ? r.salary : String(r.salaryText || r.salaryRange || '');
+    const pay = parseSalary(salaryText);
+    const type = String(r.applyType || j.applyType || '').toLowerCase();
+    const apply = d ? d.apply || (type === 'linkedin' ? '' : ownApply(r.externalApplyUrl)) : ownApply(j.externalApplyUrl);
+    return withApply({
+      source: 'apify', via: 'linkedin-search', id: `apify:li:${liIdOf(j.jobId, url) || url}`,
+      title: decodeEntities(String(title)).trim(), company: j.companyName || r.companyName || '', url, location,
+      workType: detectWorkType({ title, location, description }),
+      tags: [r.employmentType, r.seniorityLevel].filter((x) => typeof x === 'string' && x),
+      salaryMin: pay.min ?? null, salaryMax: pay.max ?? null, salaryText,
+      postedAt: iso(j.postedDate) || relativeDate(j.postedText),
+      description,
+    }, apply, 'linkedin', type === 'linkedin' ? 'EASY_APPLY' : type === 'external' ? 'EXTERNAL' : undefined);
+  }
+  if (j._actor === 'indeed') {
+    // borderline Indeed scraper: jobUrl = the Indeed listing; applyUrl = the employer's site when it has one;
+    // isEasyApply = Indeed Apply (applies on Indeed: no outside link)
+    const url = onIndeed(j.jobUrl) ? j.jobUrl : j.jobKey ? `https://www.indeed.com/viewjob?jk=${encodeURIComponent(j.jobKey)}` : '';
+    const title = j.displayTitle || j.title;
+    if (!url || !title) throw new Error('no link');
+    const loc = j.location && typeof j.location === 'object' ? j.location : { formattedAddressShort: j.location };
+    const location = loc.formattedAddressShort || [loc.city, loc.admin1Code].filter(Boolean).join(', ') || loc.country || '';
+    const description = plain(j.descriptionText || j.descriptionHtml || '');
+    const s = j.salary && typeof j.salary === 'object' ? j.salary : {};
+    const mult = PER_YEAR[String(s.salaryType || '').toLowerCase()] || null;
+    const pay = mult ? { min: yearly(s.salaryMin, mult), max: yearly(s.salaryMax, mult) } : parseSalary(s.salaryText || '');
+    const ws = [].concat(j.workingSystem || [], j.jobType || []).map((x) => String(x).toLowerCase());
+    const work = j.isRemote === true || ws.includes('remote') ? 'remote' : ws.includes('hybrid') ? 'hybrid' : ws.some((x) => /on-?site/.test(x)) ? 'onsite' : '';
+    const apply = j.isEasyApply === true ? '' : ownApply(j.applyUrl);
+    return withApply({
+      source: 'apify', via: 'indeed-scraper', id: `apify:in:${j.jobKey || url}`,
+      title: decodeEntities(String(title)).trim(), company: j.companyName || j.sourceEmployerName || '', url, location,
+      workType: work || detectWorkType({ title, location, description }),
+      tags: (Array.isArray(j.jobType) ? j.jobType : []).filter((x) => typeof x === 'string' && !/remote|hybrid/i.test(x)),
+      salaryMin: pay.min ?? null, salaryMax: pay.max ?? null, salaryText: s.salaryText || '',
+      postedAt: iso(j.datePublished) || relativeDate(j.age),
+      description,
+    }, apply, 'indeed', j.isEasyApply === true ? 'INDEED_APPLY' : apply ? 'EXTERNAL' : undefined);
+  }
+  if (j._actor === 'valig' || j._actor === 'curious' || j._actor === 'bebity') {
+    // valig: id, url, title, companyName, location, description, salary, applyType, postedDate / postedTimeAgo
+    // (no apply link shown on its page: read applyUrl if it comes); curious_coder: id, link, descriptionText,
+    // salaryInfo [], postedAt, applyUrl ('' = none), applyMethod, workRemoteAllowed / workplaceTypes; bebity: id,
+    // jobUrl, description, salaryMin / salaryMax / salaryPeriod, applyType EXTERNAL…, applyUrl, publishedAt, workType
+    const url = canonicalLi(j.jobUrl || j.link || j.url, j.id, j.jobId);
+    const title = j.title || j.jobTitle;
+    if (!url || !title) throw new Error('no link');
+    const description = plain(j.descriptionText || j.description || j.descriptionHtml || '');
+    const location = typeof j.location === 'string' ? j.location : j.location?.name || j.location?.text || '';
+    const mult = PER_YEAR[String(j.salaryPeriod || '').toLowerCase()] || null;
+    const salaryText = Array.isArray(j.salaryInfo) ? j.salaryInfo.filter(Boolean).join(' - ') : typeof j.salary === 'string' ? j.salary : '';
+    const pay = mult && (j.salaryMin != null || j.salaryMax != null) && (!j.salaryCurrency || /usd/i.test(j.salaryCurrency))
+      ? { min: yearly(j.salaryMin, mult), max: yearly(j.salaryMax, mult) } : parseSalary(salaryText);
+    const how = `${j.applyType || ''} ${typeof j.applyMethod === 'string' ? j.applyMethod : JSON.stringify(j.applyMethod || '')}`;
+    const easy = /easy|onsite|simple/i.test(how) && !/external|offsite/i.test(how);
+    const apply = easy ? '' : ownApply(j.applyUrl) || ownApply(j.applyLink) || ownApply(j.externalApplyUrl);
+    const work = j.workRemoteAllowed === true ? 'remote' : WORKPLACE(j.workplaceTypes) || (j._actor === 'bebity' ? WORKPLACE(j.workType) : '');
+    return withApply({
+      source: 'apify', via: `linkedin-${j._actor}`, id: `apify:li:${liIdOf(j.id, j.jobId, url) || url}`,
+      title: decodeEntities(String(title)).trim(), company: j.companyName || j.company || '', url, location,
+      workType: work || detectWorkType({ title, location, description }),
+      tags: [j.contractType || j.employmentType, j.experienceLevel || j.seniorityLevel].filter((x) => typeof x === 'string' && x),
+      salaryMin: pay.min ?? null, salaryMax: pay.max ?? null, salaryText: salaryText || (j.salaryMin != null ? `${j.salaryMin}-${j.salaryMax ?? ''} ${j.salaryCurrency || ''}/${j.salaryPeriod || ''}`.trim() : ''),
+      postedAt: iso(j.postedDate || j.publishedAt || j.postedAt) || relativeDate(j.postedTimeAgo || j.postedTime || j.postedAtRelative),
+      description,
+    }, apply, 'linkedin', easy ? 'EASY_APPLY' : apply ? 'EXTERNAL' : undefined);
+  }
+  // fantastic-jobs Advanced LinkedIn Job Search API: Active Jobs DB fields (fantastic.map) + LinkedIn's
+  const job = fantastic.map(j);
+  const liUrl = canonicalLi(onLinkedIn(j.url) ? j.url : '', j.linkedin_id) || j.url;
+  const apply = j.direct_apply ? '' : ownApply(j.external_apply_url) || ownApply(j.url);
+  return {
+    ...job, source: 'apify', via: 'linkedin-api', id: `apify:li:${liIdOf(j.linkedin_id, liUrl) || j.id || liUrl}`, url: liUrl,
+    title: decodeEntities(String(j.title || '')).trim(), company: j.organization || j.company || '',
+    ...(apply && { companyUrl: apply, applyFrom: 'linkedin' }),
+    applyType: j.direct_apply ? 'EASY_APPLY' : apply ? 'EXTERNAL' : undefined,
+  };
+}
 
 export const KEY_APIS = { fantastic, jooble, apify };

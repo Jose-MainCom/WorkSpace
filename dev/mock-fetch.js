@@ -380,6 +380,27 @@ const KEY_API_FIXTURES = {
         { resultType: 'jobListing', jobId: '4500000001', jobTitle: 'Senior Node.js Engineer', companyName: 'Quarry Labs', location: 'United States', jobUrl: 'https://www.linkedin.com/jobs/view/4500000001?trk=public_jobs', postedDate: ago(1).slice(0, 10), postedText: '1 day ago' },
       ];
     }
+    // valig / curious_coder / bebity LinkedIn scrapers: new jobs plus copies of jobs other actors find (same LinkedIn id,
+    // another link form), and one job the company-link test profile already has (Acme Cloud 4100000001, other title)
+    if (u.pathname.includes('valig~linkedin-jobs-scraper')) {
+      return [
+        { id: '4600000001', url: 'https://www.linkedin.com/jobs/view/4600000001', title: 'Senior Frontend Developer', companyName: 'Kestrel Travel', location: 'Seattle, WA', applyType: 'EASY_APPLY', postedDate: ago(1).slice(0, 10), postedTimeAgo: '1 day ago', salary: '$140,000.00/yr - $170,000.00/yr', description: 'On-site in Seattle. React and TypeScript.', experienceLevel: 'Mid-Senior level', contractType: 'Full-time', workType: 'Engineering and Information Technology' },
+        { id: '4400000001', url: 'https://www.linkedin.com/jobs/view/react-native-engineer-at-orchid-health-4400000001?trk=public_jobs', title: 'React Native Engineer', companyName: 'Orchid Health', location: 'Austin, TX', postedTimeAgo: '1 day ago', salary: '', description: 'Hybrid in Austin. React Native.' },
+      ];
+    }
+    if (u.pathname.includes('curious_coder~linkedin-jobs-scraper')) {
+      return [
+        { id: '4700000001', link: 'https://www.linkedin.com/jobs/view/4700000001', title: 'Backend Engineer (Node.js)', companyName: 'Tern Systems', location: 'United States', salaryInfo: ['$150,000', '$180,000'], postedAt: ago(2).slice(0, 10), descriptionText: 'Fully remote in the US. Node.js and Kafka.', applyUrl: 'https://apply.workable.com/tern-systems/j/ABC123DEF4/', applyMethod: { type: 'OffsiteApply' }, workRemoteAllowed: true, employmentType: 'Full-time', seniorityLevel: 'Mid-Senior level' },
+        { id: '4200000002', link: 'https://www.linkedin.com/jobs/view/node-js-engineer-at-harbor-logistics-4200000002', title: 'Node.js Engineer', companyName: 'Harbor Logistics', location: 'United States', salaryInfo: ['$120,000', '$140,000'], postedAt: ago(2).slice(0, 10), descriptionText: 'Remote.', applyUrl: '', applyMethod: { type: 'ComplexOnsiteApply' } },
+        { id: '4100000001', link: 'https://www.linkedin.com/jobs/view/4100000001', title: 'Backend Engineer - Node.js', companyName: 'Acme Cloud Inc.', location: 'Dublin, Ireland', postedAt: ago(1).slice(0, 10), descriptionText: 'Node.js services. Hybrid in Dublin.', applyUrl: '' },
+      ];
+    }
+    if (u.pathname.includes('bebity~linkedin-jobs-scraper')) {
+      return [
+        { id: '4800000001', jobUrl: 'https://www.linkedin.com/jobs/view/4800000001', title: 'React Engineer', companyName: 'Juniper Bank', location: 'Charlotte, NC', description: 'Hybrid in Charlotte. React and TypeScript for online banking.', salaryMin: 125000, salaryMax: 150000, salaryCurrency: 'USD', salaryPeriod: 'year', applyType: 'EXTERNAL', applyUrl: 'https://careers.juniperbank.test/jobs/react-engineer', publishedAt: ago(1).slice(0, 10), postedTime: '1 day ago', workType: 'Hybrid', contractType: 'Full-time', experienceLevel: 'Mid-Senior level' },
+        { id: '4200000001', jobUrl: 'https://www.linkedin.com/jobs/view/4200000001/?refId=abc', title: 'Senior React Developer', companyName: 'Lumen Retail', location: 'Chicago, IL', description: `Hybrid, 3 days in our Chicago office. React and TypeScript. ${'You will own the storefront and checkout experience. '.repeat(6)}`, applyType: 'EXTERNAL', applyUrl: 'https://job-boards.greenhouse.io/lumenretail/jobs/8801', publishedAt: ago(1).slice(0, 10), workType: 'Hybrid' },
+      ];
+    }
     if (u.pathname.includes('borderline~indeed-scraper')) {
       // Indeed: one job applied on the employer's site (applyUrl), one Indeed Apply (no outside link)
       return [
