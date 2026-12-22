@@ -17,6 +17,7 @@ import { ALL_SOURCES } from './sources/index.js';
 import { shareJobs, withSharedPrefs, sharedPrefs } from './shared-links.js';
 import { syncFollowed } from './share-links.js';
 import { appliedKeys, appliedBefore } from './applied.js';
+import { atsFor, withAtsFit } from './ats-score.js';
 
 export const MATCH_STATUSES = ['new', 'saved', 'applied', 'interview', 'offer', 'rejected', 'skipped'];
 const KEEP_PER_PROFILE = 1000;
@@ -173,6 +174,9 @@ export function queueJobs(profile, jobs, { runAt = new Date().toISOString(), rea
     // the listing's full text, when the source gave more than a snippet (boards, SerpApi, Remotive…)
     const full = rank < Math.max(DESCRIBE_PER_RUN(), autoTailor) && String(description || '').length > 400
       ? cleanDescription(description).slice(0, MAX_DESCRIPTION) : '';
+    // fit = the ATS match of the profile's resume, from the whole listing (its keywords are kept on the job)
+    const snippet = String(description || '').slice(0, 400);
+    const ats = atsFor(profile, { job: { ...slim, snippet }, ...(full && { description: full }) }, { description: cleanDescription(description || '').slice(0, MAX_DESCRIPTION) });
     added.push(matches.insert({
       profileId: profile.id,
       runAt, // jobs of one run share it; `rank` keeps the run's best-first order
@@ -181,7 +185,8 @@ export function queueJobs(profile, jobs, { runAt = new Date().toISOString(), rea
       status: 'new',
       urlKey: normalizeUrl(job.url),
       titleKey: titleKey(job),
-      job: { ...slim, snippet: String(description || '').slice(0, 400) },
+      job: withAtsFit({ ...slim, snippet }, ats),
+      ...(ats && { ats }),
       packet: applicationPacket(profile, job),
       foundBy: reason,
       ...(full && { description: full }),

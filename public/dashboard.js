@@ -882,11 +882,18 @@
   function atsChip(m) {
     const a = m.ats;
     if (!a || (a.before == null && a.after == null)) return '';
+    const warn = (a.checks || []).filter((c) => !c.ok);
+    if (a.after == null && !warn.length) return ''; // not tailored, nothing to warn about: the fit ring already shows it
+    if (a.kw && !a.kw.some((k) => /^\d+s:/.test(k)) && a.after == null) { // a bare link: only its title is known
+      return warn.length ? `<span class="pill ats mid" title="${esc(warn.map((c) => `⚠ ${c.text}`).join('\n'))}">ATS ⚠ ${warn.length}</span>` : '';
+    }
     const last = a.after ?? a.before;
     const tip = `ATS match (an estimate): ${a.after != null && a.before != null ? `${a.before}% of the posting's keywords in your resume, ${a.after}% in the tailored one` : `${last}% of the posting's keywords in your resume`}.${a.missing?.length ? ` Missing: ${a.missing.slice(0, 6).join(', ')}.` : ''}`;
-    const warn = (a.checks || []).filter((c) => !c.ok);
     return `<span class="pill ats ${atsTone(last)}" title="${esc(tip + warn.map((c) => `\n⚠ ${c.text}`).join(''))}">ATS ${a.after != null && a.before != null && a.after !== a.before ? `${a.before} → ${a.after}%` : `${last}%`}${warn.length ? ` · ⚠ ${warn.length}` : ''}</span>`;
   }
+  // the posting's skills found / missing in the resume that would be sent (src/ats-score.js `skills`); null when the
+  // posting named no skills (a bare link) or there's no ATS match yet
+  const atsSkills = (m) => (m?.ats?.skills && (m.ats.skills.have.length || m.ats.skills.miss.length) ? m.ats.skills : null);
   const atsSlot = (m) => `<span class="ats-slot" data-ats-for="${esc(m.id)}">${atsChip(m)}</span>`;
   function atsBox(m) {
     const a = m.ats;
@@ -902,14 +909,20 @@
   }
   // jobs tailored before the score existed (or after a resume change): worked out once, free, then shown in place
   const atsAsked = new Set();
+  const ATS_V = 4; // src/ats-score.js ATS_V: older scores are worked out again
   async function fillAts(list) {
     if (!queueProfile) return;
-    const ids = list.filter((m) => (m.tailored || m.resume) && !m.ats?.checks && !atsAsked.has(m.id)).map((m) => m.id); // none, or from before the checks
+    const ids = list.filter((m) => !(m.ats?.v >= ATS_V) && !atsAsked.has(m.id)).map((m) => m.id); // none, or from an older version
     if (!ids.length) return;
     for (const id of ids) atsAsked.add(id);
     try {
       const r = await api(`/api/profiles/${encodeURIComponent(queueProfile.id)}/ats`, { method: 'POST', body: { ids } });
-      for (const x of r.matches) if (matchesById[x.id]) { matchesById[x.id] = { ...matchesById[x.id], ats: x.ats }; paintAts(x.id); }
+      for (const x of r.matches) {
+        const m = matchesById[x.id];
+        if (!m) continue;
+        matchesById[x.id] = { ...m, ats: x.ats, ...(x.fit != null && { job: { ...m.job, fit: x.fit } }) };
+        paintAts(x.id);
+      }
     } catch { /* shown next time */ }
   }
   function paintAts(id) {
@@ -917,6 +930,7 @@
     if (!m) return;
     for (const el of document.querySelectorAll(`[data-ats-for="${CSS.escape(id)}"]`)) el.innerHTML = atsChip(m);
     for (const el of document.querySelectorAll(`[data-ats-box="${CSS.escape(id)}"]`)) el.innerHTML = atsBox(m);
+    for (const el of document.querySelectorAll(`[data-fit-for="${CSS.escape(id)}"]`)) el.outerHTML = fitRing(m.job?.fit ?? null, m);
   }
   // pages: back to page 1 whenever the stage, a filter or the sort changes
   const pg = { page: 1, perPage: Number(localStorage.getItem('jc.perPage')) || 20, key: '' };
@@ -962,7 +976,7 @@
           </div>
         </div>
         <div class="right">
-          ${j.fit != null ? fitRing(j.fit) : ''}
+          ${j.fit != null ? fitRing(j.fit, m) : ''}
           <div class="rt">
             <div class="salary-tag ${sal ? '' : 'none'}">${sal || 'Salary not listed'}</div>
             <div class="meta"><span class="pill status-${esc(m.status)}">${esc(STATUS_LABEL[m.status] || m.status)}</span>${m.appliedAt ? ` · applied ${esc(day(m.appliedAt))}` : ''}</div>
@@ -977,8 +991,8 @@
           ${m.tailorPending ? '<span class="pill pending" title="Auto bid: tailoring in the background, check back in a few minutes">⏳ tailoring soon</span>' : ''}
           ${m.tailorError ? `<span class="pill bad" title="${esc(m.tailorError)}">tailoring failed</span>` : ''}
           ${m.check ? checkPill(m.check) : ''}
-          ${(j.matchedSkills || j.matched || []).map((s) => `<span class="pill stack">${hl(s)}</span>`).join('')}
-          ${j.missingSkills?.length ? `<span class="muted">lacks ${esc(j.missingSkills.join(', '))}</span>` : ''}
+          ${(atsSkills(m)?.have || j.matchedSkills || j.matched || []).map((s) => `<span class="pill stack">${hl(s)}</span>`).join('')}
+          ${(() => { const miss = atsSkills(m)?.miss || j.missingSkills || []; return miss.length ? `<span class="muted" title="${atsSkills(m) ? 'Skills the posting asks for that the resume you would send doesn\'t show' : ''}">lacks ${esc(miss.join(', '))}</span>` : ''; })()}
         </div>
         <div class="tags actions-row">
           <a class="btn" href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer" data-act="open">Open job ↗</a>
@@ -1044,9 +1058,23 @@
   const byBest = (a, b) => (LEVEL_ORDER[a.check?.level] ?? 1) - (LEVEL_ORDER[b.check?.level] ?? 1) || (b.job.fit ?? -1) - (a.job.fit ?? -1);
   const preparedJobs = () => aaCandidates().filter((m) => m.check).sort(byBest);
   const isDone = (m) => Boolean(m.check && m.tailored);
-  const fitRing = (f) => (f == null
-    ? '<div class="fit-ring none" title="No fit score: the job listed no skills"><span>–</span></div>'
-    : `<div class="fit-ring ${f >= 70 ? 'hi' : f >= 40 ? 'mid' : 'lo'}" style="--p:${Number(f)}" title="${Number(f)}% of the skills this job asks for are on the resume"><span>${Number(f)}%</span><small>fit</small></div>`);
+  // the fit = the ATS match (the posting's keywords in the tailored resume, else in the uploaded one); m = the match
+  function fitTip(f, a) {
+    if (!a || (a.before == null && a.after == null)) return `${f}% of the skills this job asks for are on the resume`;
+    const miss = a.missing?.length ? `\nMissing: ${a.missing.slice(0, 6).join(', ')}` : '';
+    return a.after != null
+      ? `ATS match ${a.after}%: the posting's keywords in your tailored resume (${a.before ?? '–'}% in your own)${miss}`
+      : `ATS match ${a.before}%: the posting's keywords in your resume. Tailoring the resume raises it.${miss}`;
+  }
+  const fitRing = (f, m) => {
+    const tag = m?.id ? ` data-fit-for="${esc(m.id)}"` : '';
+    // the ATS match is the fit only when the posting named skills (src/ats-score.js atsFit)
+    if (m?.ats?.kw && !m.ats.kw.some((k) => /^\d+s:/.test(k))) m = { ...m, ats: null };
+    if (f === 0 && m && !atsSkills(m) && !m.job?.matchedSkills?.length && !m.job?.missingSkills?.length) f = null; // named no skills
+    return f == null
+      ? `<div class="fit-ring none"${tag} title="No fit score: the job listed no skills"><span>–</span></div>`
+      : `<div class="fit-ring ${f >= 70 ? 'hi' : f >= 40 ? 'mid' : 'lo'}"${tag} style="--p:${Number(f)}" title="${esc(fitTip(Number(f), m?.ats))}"><span>${Number(f)}%</span><small>${m?.ats ? 'ATS' : 'fit'}</small></div>`;
+  };
 
   function aaGo(step) {
     aa.step = step;
@@ -1311,7 +1339,7 @@
     const picked = pick && aa.selected.has(m.id);
     return `<li class="aa-job ${v.cls}${pick ? ' pickable' : ''}${picked ? ' picked' : ''}" data-id="${esc(m.id)}">
       ${pick ? `<label class="aa-pick" title="Select"><input type="checkbox" data-pick ${picked ? 'checked' : ''} aria-label="Select ${esc(j.title)}"></label>` : ''}
-      ${fitRing(j.fit)}
+      ${fitRing(j.fit, m)}
       <div class="aa-job-main">
         <a class="aa-job-title" href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer" data-aa="open">${esc(j.title)}</a>
         <div class="meta">${esc(j.company || '')}${j.location ? ` · ${esc(j.location)}` : ''} · ${esc(site)}</div>
@@ -1921,7 +1949,7 @@
       const picked = pick && ext.picked.has(r.id);
       return `<li class="aa-job ${cls}${pick ? ' pickable' : ''}${picked ? ' picked' : ''}" data-id="${esc(r.id)}">
         ${pick ? `<label class="aa-pick" title="Select"><input type="checkbox" data-rpick ${picked ? 'checked' : ''} aria-label="Select ${esc(r.title)}"></label>` : ''}
-        ${fitRing(m?.job?.fit ?? null)}<div class="aa-job-main"><b>${esc(r.title)}</b><div class="meta">${esc(r.company || '')}</div>
+        ${fitRing(m?.job?.fit ?? null, m)}<div class="aa-job-main"><b>${esc(r.title)}</b><div class="meta">${esc(r.company || '')}</div>
         ${r.reason ? `<p class="reason">${esc(r.reason)}</p>` : ''}</div><div class="aa-job-side"><span class="pill chk ${cls}">${text}</span>
         ${pick ? '<button type="button" class="btn small aa-mark" data-rapplied title="You sent it yourself (or the site confirmed it by email): mark it applied">✓ I applied</button>' : ''}</div></li>`;
     }).join('');
@@ -2320,7 +2348,7 @@
 
   function renderTailor(card, m) {
     const box = card.querySelector('.tailor-box');
-    if (m.tailored && !m.ats?.checks) setTimeout(() => fillAts([m])); // after the box is drawn: its score fills in
+    if (!(m.ats?.v >= ATS_V)) setTimeout(() => fillAts([m])); // after the box is drawn: its score fills in
     const t = m.tailored;
     const desc = m.description || m.job.snippet || '';
     const short = String(m.description || '').length < 400;

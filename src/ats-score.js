@@ -12,7 +12,7 @@ import { parseExperience } from './resume-parse.js';
 import { titleWords } from './titles.js';
 import { SKILL_INDEX } from './skills-data.js';
 
-export const ATS_V = 2; // 2: + checks (job title, years, readable resume)
+export const ATS_V = 4; // 2: + checks (job title, years, readable resume); 3: the posting's keywords kept (`kw`); 4: the title check reads the tailored headline too, `skills` {have, miss}
 const LEVEL = new Set(['senior', 'junior', 'lead', 'staff', 'principal', 'chief', 'head', 'entry', 'level', 'mid',
   'intern', 'remote', 'hybrid', 'onsite', 'contract', 'contractor', 'temporary', 'part', 'time', 'full', 'us', 'usa',
   '1', '2', '3', '4', '5', 'new', 'grad']);
@@ -75,7 +75,7 @@ export function resumeReadability(text) {
  * resume's own job titles; years = the years the job asks for against the profile's (else the resume's dates);
  * readable = the uploaded resume's text (resumeReadability).
  */
-export function atsChecks(profile = {}, job = {}, description = '') {
+export function atsChecks(profile = {}, job = {}, description = '', tailored = '') {
   const original = String(profile.resumeText || '');
   const out = [];
   if (!original.trim()) return out;
@@ -85,8 +85,10 @@ export function atsChecks(profile = {}, job = {}, description = '') {
     const label = String(job.title).split(/\s[-–—|:]\s|\(|\[|,/)[0].trim().replace(/^((senior|sr\.?|junior|jr\.?|lead|staff|principal)\s+)+/i, '');
     const same = titles.find((t) => { const w = new Set(titleWords(t)); return role.every((x) => w.has(x)); });
     const list = titles.slice(0, 3).map((t) => `"${t}"`).join(', ');
+    const inTailored = !same && tailored && titlePieces(tailored).some((w) => role.every((x) => w.has(x)));
     out.push(same
       ? { kind: 'title', ok: true, text: `Job title: your resume shows "${same}", the same role as "${label}".` }
+      : inTailored ? { kind: 'title', ok: true, text: `Job title: the tailored resume's headline says "${label}" (your titles: ${list}).` }
       : { kind: 'title', ok: false, text: `Job title: the job is "${label}"; your resume's titles are ${list}. Recruiters often search by title: if your work fits, use the job's words in your headline or summary (only if true).` });
   }
   const req = requiredYears({ title: job.title || '', description });
@@ -108,6 +110,11 @@ export function atsChecks(profile = {}, job = {}, description = '') {
 
 /** The keywords a job asks for: [{ key, label, weight, kind: skill | title | phrase, words? }]. */
 export function atsKeywords(job = {}, description = '', { have = new Set(), extra = [] } = {}) {
+  return withExtra(baseKeywords(job, description, { have }), extra);
+}
+
+/** The posting's own keywords: its skills and the role in its title. */
+export function baseKeywords(job = {}, description = '', { have = new Set() } = {}) {
   const out = [];
   const seen = new Set();
   const optional = optionalSkills(description, { skills: have });
@@ -122,6 +129,13 @@ export function atsKeywords(job = {}, description = '', { have = new Set(), extr
     const label = String(job.title).split(/\s[-–—|:]\s|\(|\[|,/)[0].trim().replace(/^((senior|sr\.?|junior|jr\.?|lead|staff|principal)\s+)+/i, '');
     out.push({ key: `title:${role.join(' ')}`, label, weight: 2, kind: 'title', words: role });
   }
+  return out;
+}
+
+/** + the tailoring's "words to use" that aren't keywords yet (skills from the catalog, else phrases of ≤ 4 words). */
+function withExtra(base, extra = []) {
+  const out = [...base];
+  const seen = new Set(base.map((k) => k.key));
   for (const raw of extra.slice(0, 15)) {
     const text = String(raw || '').trim();
     if (!text || text.length > 40) continue;
@@ -139,16 +153,55 @@ export function atsKeywords(job = {}, description = '', { have = new Set(), extr
   return out;
 }
 
+// kept on the job as short strings: "2s:react", "2t:frontend engineer|Frontend Engineer"
+const packKw = (list) => list.map((k) => `${k.weight}${k.kind[0]}:${k.kind === 'skill' ? k.key : `${k.words.join(' ')}|${k.label}`}`);
+function unpackKw(list) {
+  const out = [];
+  for (const x of Array.isArray(list) ? list : []) {
+    const m = String(x).match(/^(\d)([stp]):(.*)$/);
+    if (!m) continue;
+    const weight = Number(m[1]);
+    if (m[2] === 's') { out.push({ key: m[3], label: skillInfo(m[3]).display, weight, kind: 'skill' }); continue; }
+    const [w, label] = m[3].split('|');
+    const kind = m[2] === 't' ? 'title' : 'phrase';
+    out.push({ key: `${kind}:${w}`, label: label || w, weight, kind, words: w.split(' ') });
+  }
+  return out;
+}
+
+// the skills a resume names, remembered for the last few resumes (a queue scores many jobs against the same one)
+const memo = new Map();
+function resumeSkills(text) {
+  if (!memo.has(text)) {
+    if (memo.size > 20) memo.delete(memo.keys().next().value);
+    memo.set(text, new Set(detectSkills(text).map((s) => s.name)));
+  }
+  return memo.get(text);
+}
+
+/**
+ * The fit a job shows: the ATS match of the resume that would be sent (the tailored one once there is one). null when
+ * the posting names no skills (a link with only its title: one title match would read as 100 %).
+ */
+export const atsFit = (ats) => (!ats || (Array.isArray(ats.kw) && !ats.kw.some((k) => /^\d+s:/.test(k))) ? null : ats.after ?? ats.before ?? null);
+/** The job with that fit (unchanged without an ATS match: no resume, nothing to look for). */
+export const withAtsFit = (job, ats) => (atsFit(ats) == null || job?.fit === atsFit(ats) ? job : { ...job, fit: atsFit(ats) });
+
 /** One resume against the keywords: { score 0-100, found: [label], missing: [label], foundKeys: Set }. */
+/** The title-like pieces of a text (a line, or a part of one between | • · —; ≤ 8 words, not a sentence) as word sets. */
+function titlePieces(text) {
+  return String(text || '').split('\n').flatMap((l) => l.split(/\s*[|•·—–]\s*/))
+    .filter((l) => l.trim().split(/\s+/).length <= 8 && !/[.!?]\s*$/.test(l)) // titles, not sentences
+    .map((l) => new Set(titleWords(l)));
+}
+
 export function scoreText(keywords, text) {
-  const skills = new Set(detectSkills(String(text || '')).map((s) => s.name));
+  const skills = resumeSkills(String(text || ''));
   const words = titleWords(text);
   const joined = ` ${words.join(' ')} `;
   // the role counts when one title holds all its words (a line, or a part of one between | • · —), not words strewn
   // over the page: "Software Engineer | React, TypeScript" is no "React Developer"
-  const lines = String(text || '').split('\n').flatMap((l) => l.split(/\s*[|•·—–]\s*/))
-    .filter((l) => l.trim().split(/\s+/).length <= 8 && !/[.!?]\s*$/.test(l)) // titles, not sentences
-    .map((l) => new Set(titleWords(l)));
+  const lines = titlePieces(text);
   let total = 0;
   let got = 0;
   const found = [];
@@ -182,7 +235,7 @@ function sigOf(...parts) {
 }
 
 const inputs = (profile, match) => ({
-  description: String(match.description || match.job?.description || ''),
+  description: String(match.description || match.job?.description || match.job?.snippet || ''),
   original: String(profile?.resumeText || ''),
   tailored: String(match.resume?.text || ''),
   extra: Array.isArray(match.tailored?.keywords) ? match.tailored.keywords : [],
@@ -193,34 +246,46 @@ const inputs = (profile, match) => ({
  * look for). before = the profile's resume, after = the tailored resume (null until there is one); found / missing
  * from the tailored resume when there is one; gained = keywords the tailoring added.
  */
-export function atsFor(profile, match) {
-  const { description, original, tailored, extra } = inputs(profile, match);
+export function atsFor(profile, match, { description: listing = '' } = {}) {
+  const got = inputs(profile, match);
+  const { original, tailored, extra } = got;
   if (!original.trim() && !tailored.trim()) return null;
-  const have = new Set(detectSkills(original).map((s) => s.name));
-  const keywords = atsKeywords(match.job || {}, description, { have, extra });
+  // the posting's keywords: kept from the longest text seen (the full listing when the job was found; a queued job
+  // keeps only a snippet of it), worked out again when a longer description turns up
+  const description = listing.length > got.description.length ? listing : got.description;
+  const old = match.ats?.v === ATS_V && Array.isArray(match.ats.kw) ? match.ats : null;
+  const reuse = old && (old.dl || 0) >= description.length;
+  const base = reuse ? unpackKw(old.kw) : baseKeywords(match.job || {}, description, { have: resumeSkills(original) });
+  const keywords = withExtra(base, extra);
   if (!keywords.length) return null;
+  const kw = packKw(base);
   const before = original.trim() ? scoreText(keywords, original) : null;
   const after = tailored.trim() ? scoreText(keywords, tailored) : null;
   const last = after || before;
   return {
     v: ATS_V,
-    sig: sigOf(ATS_V, description, original, tailored, match.job?.title, extra.join('|'), profile?.yearsExperience),
+    sig: sigOf(ATS_V, kw.join(','), original, tailored, extra.join('|'), profile?.yearsExperience),
+    kw,
+    dl: reuse ? old.dl : description.length,
     before: before?.score ?? null,
     after: after?.score ?? null,
     found: last.found.slice(0, MAX_LIST),
     missing: last.missing.slice(0, MAX_LIST),
     gained: after && before ? keywords.filter((k) => after.foundKeys.has(k.key) && !before.foundKeys.has(k.key)).map((k) => k.label).slice(0, MAX_LIST) : [],
     keywords: keywords.length,
-    checks: atsChecks(profile, match.job || {}, description),
+    // the posting's skills alone (no title, no tailoring phrases): the job card's skill chips and "lacks …"
+    skills: {
+      have: keywords.filter((k) => k.kind === 'skill' && last.foundKeys.has(k.key)).sort((a, b) => b.weight - a.weight).map((k) => k.label).slice(0, 8),
+      miss: keywords.filter((k) => k.kind === 'skill' && !last.foundKeys.has(k.key)).sort((a, b) => b.weight - a.weight).map((k) => k.label).slice(0, 6),
+    },
+    checks: atsChecks(profile, match.job || {}, description, tailored),
     at: new Date().toISOString(),
   };
 }
 
 /** The ATS match to save when the stored one is missing or out of date, else undefined (nothing to write). */
 export function atsUpdate(profile, match) {
-  const { description, original, tailored, extra } = inputs(profile, match);
-  const sig = sigOf(ATS_V, description, original, tailored, match.job?.title, extra.join('|'), profile?.yearsExperience);
-  if (match.ats && match.ats.v === ATS_V && match.ats.sig === sig) return undefined;
   const ats = atsFor(profile, match);
+  if (ats && match.ats?.v === ATS_V && match.ats.sig === ats.sig) return undefined;
   return ats || match.ats ? ats : undefined; // nothing before, nothing now: no write
 }

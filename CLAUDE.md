@@ -283,6 +283,21 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   dates, `resumeReadability` (little text = scanned, garbled chars, s p a c e d letters, run-together words, no
   section headings, no email; also returned by `POST /api/resume/parse` as `readability` -> editor warning). Chip
   "· ⚠ n", Tailor box list. test/ats-score.test.js
+  Fit = ATS (2026-12-22 user request "make the fit score based on ATS score and the tailored resume score up the ATS";
+  ATS_V 4): `atsFit(ats)` = after ?? before, null when the posting named no skills (`kw` without "s:" = a bare link:
+  one title match would read 100 %) -> `withAtsFit(job, ats)` sets `job.fit`: queueJobs scores every queued job at
+  once (description = full ?? listing), tailorMatch, prepare, profile PUT, recheck, resume refresh, `POST
+  /api/profiles/:id/ats` (no ids = all new/saved; returns `fit`). `ats.kw` = the posting's packed keywords
+  ("2s:react", "2t:frontend engineer|Frontend Engineer") + `dl`, reused unless a longer description shows up;
+  `ats.skills` {have, miss} (no title/phrases) -> card skill chips + "lacks". Title check passes when the TAILORED
+  headline holds the role. Boost (tailor.js, not in resume mode `prompt`; RULES_RESUME_VERSION 4): `atsBoost` adds
+  the job's skills the PROFILE has (skills, knownSkills, resume) that the tailored resume lacks (≤ 12, `putSkill` into
+  its group) + headline = `backedRole` (job title without level/notes, only when its noun is one of the person's own
+  resume titles and every word is backed by own titles/skills/category; their own level) -> one "Headline:" note,
+  `resume.boosted`; AI resume prompt gets `<ats_keywords>` has="yes|no" (RESUME_RULES: use yes ones as the posting
+  writes them, never add no). Dashboard: `fitRing(f, m)` "ATS" label + tooltip (before/after, missing), 0 with no
+  skills -> "–"; `atsChip` only when tailored or warnings; `fillAts` asks for every listed job with `ats.v < ATS_V`
+  (dashboard const, keep equal) and repaints `[data-fit-for]`.
 - `src/applied.js` — applied before (2026-12-22 user request "Don't search job links that you've already applied
   before"): `wasApplied` (status applied/interview/offer/rejected or appliedAt), `jobKeys` (url, companyUrl, apply
   links (normalizeUrl), title|company, `roleKey` = company without Inc/LLC… + sorted title words without "(Remote)"-style

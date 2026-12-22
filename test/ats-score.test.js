@@ -116,7 +116,12 @@ test('tailoring saves the ATS match; a new resume re-scores it; the fill-in rout
   const csv = 'title,company,url,location,workType\nSenior Frontend Engineer,Acme,https://boards.greenhouse.io/acme/jobs/2001,Remote,remote\n';
   assert.equal((await alice.post(`/api/profiles/${p.id}/import`, { text: csv })).json.added, 1);
   const [job] = (await alice.get(`/api/profiles/${p.id}/matches?limit=5`)).json.matches;
-  assert.equal(job.ats, undefined);
+  // queued: scored at once; here only the title is known (a link), so the fit isn't that one keyword's score
+  assert.ok(job.ats && job.ats.after === null, JSON.stringify(job.ats));
+  const { atsFit } = await import('../src/ats-score.js');
+  assert.equal(atsFit(job.ats), null, JSON.stringify(job.ats.kw));
+  assert.equal(atsFit({ ...job.ats, kw: ['2t:frontend engineer|Frontend Engineer'] }), null);
+  assert.equal(atsFit({ ...job.ats, kw: ['2t:frontend engineer|Frontend Engineer', '1s:react'], before: 50 }), 50);
 
   const desc = `${DESC}\n${'Ship a fast, accessible web app with React and TypeScript for millions of people. '.repeat(6)}`;
   const r = await alice.post(`/api/matches/${job.id}/tailor`, { description: desc, resume: true });
@@ -125,6 +130,8 @@ test('tailoring saves the ATS match; a new resume re-scores it; the fill-in rout
   assert.ok(a && a.before != null && a.after != null, JSON.stringify(a));
   assert.ok(a.after >= a.before, `${a.before} → ${a.after}`);
   assert.ok(a.missing.includes('AWS'));
+  assert.ok(a.skills.miss.includes('AWS') && a.skills.have.includes('React') && !a.skills.have.some((x) => /Engineer/.test(x)), JSON.stringify(a.skills));
+  assert.equal(r.json.match.job.fit, a.after, 'fit = the tailored resume\'s ATS match');
   assert.ok(a.checks.some((x) => x.kind === 'readable'), JSON.stringify(a.checks));
   const up = await alice.post('/api/resume/parse', { text: `${RESUME}\n${'Shipped React and Node.js features. '.repeat(12)}` });
   assert.equal(up.status, 200, up.body);
@@ -150,4 +157,46 @@ test('tailoring saves the ATS match; a new resume re-scores it; the fill-in rout
   // ⚡ re-check hands the scores back with the checks
   const rc = (await alice.post(`/api/profiles/${p.id}/recheck`, {})).json;
   assert.ok(rc.matches.every((x) => 'ats' in x));
+});
+
+test('a higher ATS match, truthfully: skills they have and a title they can back', async () => {
+  const { atsBoost, backedRole } = await import('../src/tailor.js');
+  const { scoreText, atsKeywords } = await import('../src/ats-score.js');
+  const resumeText = `Sam Rivers\nSenior Software Engineer\nsam@example.com\n\nExperience\nSenior Software Engineer | Birch Payments | 2020 – Present\n• Built React and TypeScript screens\n\nSkills\nReact, TypeScript, Node.js, PostgreSQL, Docker`;
+  const profile = { skills: ['react', 'typescript', 'node', 'postgres', 'docker', 'graphql'], resumeText };
+  const job = { title: 'Frontend Engineer (Remote)', description: 'You will build with React, TypeScript and GraphQL. Experience with Kubernetes.' };
+
+  // the title: the noun (Engineer) is theirs, Frontend is backed by React; their level, not the posting's
+  assert.equal(backedRole(profile, job), 'Senior Frontend Engineer');
+  assert.equal(backedRole(profile, { title: 'Data Scientist' }), '', 'never a role they have not had');
+  assert.equal(backedRole(profile, { title: 'iOS Engineer' }), '', 'iOS is not among their skills');
+  assert.equal(backedRole({ ...profile, resumeText: '' }, job), '', 'no resume titles: nothing to back it');
+
+  const resume = { engine: 'ai', changes: ['Put React first'], doc: {
+    name: 'Sam Rivers', headline: 'Senior Software Engineer', contact: [], summary: 'Engineer.',
+    skills: [{ group: 'Frontend', items: ['React', 'TypeScript'] }],
+    experience: [{ title: 'Senior Software Engineer', company: 'Birch Payments', dates: '2020 – Present', location: '', bullets: ['Built React and TypeScript screens'] }],
+    education: [], extra: [],
+  } };
+  const out = atsBoost(resume, profile, job);
+  assert.deepEqual(out.boosted.skills, ['GraphQL'], 'on the profile and asked for; Kubernetes is not theirs');
+  assert.ok(out.doc.skills.flat().some((g) => g.items.includes('GraphQL')));
+  assert.ok(!out.text.includes('Kubernetes'));
+  assert.equal(out.doc.headline, 'Senior Frontend Engineer | Senior Software Engineer');
+  assert.equal(out.changes[0], 'Put React first');
+  assert.ok(out.changes.some((c) => /Added GraphQL .*ATS keywords/.test(c)) && out.changes.some((c) => /^Headline/.test(c)), JSON.stringify(out.changes));
+  assert.equal(resume.doc.skills[0].items.length, 2, 'the input is left alone');
+  // the score goes up
+  const kws = atsKeywords(job, job.description, { have: new Set(profile.skills) });
+  const { resumePlainText } = await import('../src/resume-doc.js');
+  const pct = (t) => scoreText(kws, t).score;
+  assert.ok(pct(out.text) > pct(resumePlainText(resume.doc)), `${pct(resumePlainText(resume.doc))} → ${pct(out.text)}`);
+  // the title check: a warning for the uploaded resume, fine once the tailored headline says it
+  const { atsChecks } = await import('../src/ats-score.js');
+  assert.equal(atsChecks(profile, job, '').find((c) => c.kind === 'title').ok, false);
+  assert.match(atsChecks(profile, job, '', out.text).find((c) => c.kind === 'title' && c.ok).text, /tailored resume's headline says "Frontend Engineer"/);
+  // one note on the headline: the rules' own "Headline: …" line gives way
+  assert.equal(atsBoost({ ...resume, changes: ['Headline: your title with React'] }, profile, job).changes.filter((c) => /^Headline/.test(c)).length, 1);
+  // nothing to add: the same object back
+  assert.equal(atsBoost(out, profile, job), out);
 });

@@ -414,7 +414,10 @@ test('Tailor the resume: rules and Claude, file downloads, auto bid', async () =
   assert.deepEqual(m.resume.changes.slice(0, 2), ['Put Azure and ASP.NET Core first', 'Led with the Azure migration bullet']);
   assert.deepEqual(m.resume.added, ['SQL Server']);
   assert.ok(m.resume.doc.skills.some((g) => /database/i.test(g.group) && g.items.includes('SQL Server')), JSON.stringify(m.resume.doc.skills));
-  assert.match(m.resume.changes[2], /Added SQL Server to the skills/);
+  assert.ok(m.resume.changes.some((c) => /Added SQL Server to the skills/.test(c)), JSON.stringify(m.resume.changes));
+  // ATS: React is on the profile and the job asks for it, but the AI's resume left it out -> put back, said why
+  assert.ok(m.resume.changes.some((c) => /Added React to the skills: on your profile.*ATS keywords/.test(c)), JSON.stringify(m.resume.changes));
+  assert.ok(!m.resume.added.includes('React'), 'not counted as a skill they lack');
   assert.match(m.resume.text, /SQL Server/);
   const resumeCall = claudeCalls().slice(-2).map((c) => JSON.parse(c.body)).find((b) => b.output_config.format.schema.properties.experience);
   assert.match(resumeCall.system, /Never add employers/);

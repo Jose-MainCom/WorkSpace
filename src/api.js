@@ -103,7 +103,7 @@ import { matchesToCsv } from './output.js';
 import { setupWarnings } from './platform.js';
 import { keysView, saveKeys, testKey, refreshQuotas } from './user-keys.js';
 import { filterMatches, sortMatches, facets, hasFilters } from './queue-filter.js';
-import { atsUpdate, resumeReadability } from './ats-score.js';
+import { atsUpdate, resumeReadability, withAtsFit } from './ats-score.js';
 import { rememberApplied } from './applied.js';
 import { parseJob, tailorMatch, saveTailored, tailorView, saveTailorSettings, testTailor, listModels, loadDescription, cleanDescription, jobFromFields, MAX_DESCRIPTION, refreshedRulesResume, refitJob, findCompanyForm, autoFormOf, tailorSettings, addedSkillLimit, withSkillLimit, resumeRules } from './tailor.js';
 import { resumePdf, resumeDocx, resumePlainText, letterPdf, letterDocx, letterPlainText } from './resume-doc.js';
@@ -543,10 +543,12 @@ export async function handleApi(req, res, url, ctx) {
         for (const x of matches.filter((y) => y.profileId === p.id && ['new', 'saved'].includes(y.status))) {
           const job = refitJob(saved, x);
           const check = x.check && applyCheck(saved, { ...x, job });
-          const fitSame = same([job.fit, job.missingSkills, job.matchedSkills], [x.job.fit, x.job.missingSkills, x.job.matchedSkills]);
+          const fitSame = same([job.missingSkills, job.matchedSkills], [x.job.missingSkills, x.job.matchedSkills]);
           const checkSame = !check || same({ ...check, at: 0 }, { ...x.check, at: 0 });
-          const ats = x.ats || x.tailored ? atsUpdate(saved, { ...x, job }) : undefined; // a new resume: a new "before"
-          if (!fitSame || !checkSame || ats !== undefined) matches.update(x.id, { job, ...(check && !checkSame && { check }), ...(ats !== undefined && { ats }) });
+          const ats = atsUpdate(saved, { ...x, job }); // a new resume: a new score
+          const fitted = withAtsFit(job, ats !== undefined ? ats : x.ats); // the fit shown = the ATS match
+          const fitSame2 = fitSame && fitted.fit === x.job.fit;
+          if (!fitSame2 || !checkSame || ats !== undefined) matches.update(x.id, { job: fitted, ...(check && !checkSame && { check }), ...(ats !== undefined && { ats }) });
         }
         return json(res, 200, { profile: profileView(saved) }), true;
       }
@@ -659,18 +661,19 @@ export async function handleApi(req, res, url, ctx) {
         }
         return json(res, 200, { ids: done, status: undo === true ? 'restored' : 'applied' }), true;
       }
-      // ATS match scores of tailored jobs that have none yet or an outdated one (tailored before it existed, a resume
-      // changed): free, no AI. { ids? } = only those jobs. -> { matches: [{ id, ats }] }
+      // ATS match scores (= the jobs' fit) for jobs that have none yet or an outdated one (queued before it existed, a
+      // resume changed): free, no AI. { ids? } = only those jobs, else every new/saved one. -> { matches: [{ id, ats, fit }] }
       if (seg[3] === 'ats' && seg.length === 4 && m === 'POST') {
         if (ctx.rateLimited(`ats:${user.id}`, 30)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
         const body = await readJson(req);
         const only = Array.isArray(body.ids) ? new Set(body.ids.slice(0, 1000).map(String)) : null;
         const out = [];
-        for (const x of matches.filter((y) => y.profileId === p.id && (y.tailored || y.resume) && (!only || only.has(y.id)))) {
+        for (const x of matches.filter((y) => y.profileId === p.id && (only ? only.has(y.id) : ['new', 'saved'].includes(y.status)))) {
           const ats = atsUpdate(p, x);
           if (ats === undefined) continue;
-          matches.update(x.id, { ats });
-          out.push({ id: x.id, ats });
+          const job = withAtsFit(x.job, ats);
+          matches.update(x.id, { ats, ...(job !== x.job && { job }) });
+          out.push({ id: x.id, ats, fit: job.fit ?? null });
         }
         return json(res, 200, { matches: out }), true;
       }
@@ -764,7 +767,8 @@ export async function handleApi(req, res, url, ctx) {
       } catch (e) { console.warn(`[prepare] form questions for ${item.id}: ${e.message}`); }
       const check = applyCheck(p, item);
       const ats = atsUpdate(p, item); // jobs tailored earlier get theirs here
-      item = matches.update(item.id, { check, ...(ats !== undefined && { ats }) });
+      const job = withAtsFit(item.job, ats !== undefined ? ats : item.ats);
+      item = matches.update(item.id, { check, ...(ats !== undefined && { ats }), ...(job !== item.job && { job }) });
       return json(res, 200, { match: item, check, tailored, note }), true;
     }
 
@@ -838,7 +842,7 @@ export async function handleApi(req, res, url, ctx) {
       const fresh = refreshedRulesResume(item, profiles.get(item.profileId));
       if (fresh) {
         const ats = atsUpdate(profiles.get(item.profileId), { ...item, resume: fresh });
-        item = matches.update(item.id, { resume: fresh, ...(ats !== undefined && { ats }) });
+        item = matches.update(item.id, { resume: fresh, ...(ats !== undefined && { ats, job: withAtsFit(item.job, ats) }) });
       }
       const kind = resumeFile[1];
       const doc = { name: profiles.get(item.profileId).fullName, ...item.resume.doc };
@@ -1050,11 +1054,14 @@ function recheckProfile(user, p) {
     const next = { ...x, job, ...(resume && { resume }) };
     const check = applyCheck(p, next);
     const patch = {};
-    if (!same([job.fit, job.missingSkills, job.matchedSkills], [x.job.fit, x.job.missingSkills, x.job.matchedSkills])) patch.job = job;
+    if (!same([job.missingSkills, job.matchedSkills], [x.job.missingSkills, x.job.matchedSkills])) patch.job = job;
     if (resume) patch.resume = resume;
     if (!same({ ...check, at: 0 }, { ...x.check, at: 0 })) patch.check = check;
     const ats = atsUpdate(p, next);
     if (ats !== undefined) patch.ats = ats;
+    const fitted = withAtsFit(patch.job || x.job, ats !== undefined ? ats : x.ats); // the fit shown = the ATS match
+    if (fitted.fit !== x.job.fit) patch.job = fitted;
+    else if (patch.job) patch.job = { ...patch.job, fit: x.job.fit };
     const saved = Object.keys(patch).length ? matches.update(x.id, patch) : x;
     if (patch.resume || patch.check) changed++;
     levels[saved.check.level] = (levels[saved.check.level] || 0) + 1;
