@@ -9,6 +9,13 @@
 // persistDb() writes just the items it changed before the response goes out (see server.js).
 // Upstash takes at most 10 MB a request (answers included): collections are read in pages (HSCAN), writes are sent
 // in pieces, and items over 1 KB are stored deflated ("z1:" + base64; plain JSON is still read), about half the size.
+//
+// Only what changed (2026-12-22: 4 GB of Redis traffic, mostly whole-queue reloads): every write is one atomic script
+// (WRITE_SCRIPT) that also notes the ids it changed in a sorted set `<name>:log` (score = the revision). An instance a
+// few revisions behind fetches just those ids (ZRANGEBYSCORE + HMGET) instead of the whole hash. `<name>:logrev` = the
+// last revision the log covers, `<name>:logfrom` = the log is complete after this revision. A full reload is still
+// used when the instance is new, behind the log's start, or a write wasn't logged (an older deployment, a failed
+// script): the log never decides alone.
 
 import { readFileSync, writeFileSync, renameSync, mkdirSync, chmodSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -24,6 +31,8 @@ const PACKED = 'z1:';
 const PACK_FROM = 1024; // smaller items stay plain JSON
 const PAGE_ITEMS = 100; // items a read page: ~3 MB at most (the largest queued jobs are ~30 KB)
 const MAX_BYTES = 4_000_000; // a write request, well under Upstash's 10 MB
+const LOG_KEEP = 20_000; // revisions the change log covers (older entries pruned; instances further behind reload all)
+const MAX_STEP_IDS = 1500; // more changed ids than this: a full reload instead
 /** An item as stored in Redis: JSON, deflated when it is big. */
 export function packValue(item) {
   const json = JSON.stringify(item);
@@ -152,30 +161,76 @@ export class Collection {
     this.dirty.clear();
   }
 
-  /** Commands that write this collection's changes, or [] when nothing changed. */
-  writeCommands() {
+  get logKey() { return redisKey(`${this.remote}:log`); }
+  get logRevKey() { return redisKey(`${this.remote}:logrev`); }
+  get logFromKey() { return redisKey(`${this.remote}:logfrom`); }
+
+  /** This collection's changes in pieces of ≤ MAX_BYTES / 2: [{ sets: [[id, value]], dels: [id] }], [] when none. */
+  writePieces() {
     if (!this.dirty.size) return [];
-    const sets = [];
-    const del = [];
+    const pieces = [{ sets: [], dels: [] }];
     let size = 0;
     for (const id of this.dirty) {
       const it = this.items.get(id);
       this.plain.delete(id);
-      if (!it) { del.push(id); continue; }
+      if (!it) { pieces[0].dels.push(id); continue; }
       const v = packValue(it);
       const b = Buffer.byteLength(v) + id.length + 6;
-      // several HSETs when the changes are big (each one goes in its own request if need be)
-      if (!sets.length || size + b > MAX_BYTES / 2) { sets.push(['HSET', this.hashKey]); size = 0; }
-      sets.at(-1).push(id, v);
+      if (pieces.at(-1).sets.length && size + b > MAX_BYTES / 2) { pieces.push({ sets: [], dels: [] }); size = 0; }
+      pieces.at(-1).sets.push([id, v]);
       size += b;
     }
-    return [
-      ...sets,
-      ...(del.length ? [['HDEL', this.hashKey, ...del]] : []),
-      ['INCR', this.revKey],
-    ];
+    return pieces;
+  }
+
+  /** One piece written and logged atomically (answer: the new revision). */
+  logged({ sets, dels }) {
+    return ['EVAL', WRITE_SCRIPT, '5', this.hashKey, this.revKey, this.logKey, this.logRevKey, this.logFromKey,
+      String(sets.length), String(LOG_KEEP), ...sets.flat(), ...dels];
+  }
+
+  /** The same changes without the log (when the script can't run): readers then reload the whole collection. */
+  unlogged(pieces) {
+    const sets = pieces.filter((p) => p.sets.length).map((p) => ['HSET', this.hashKey, ...p.sets.flat()]);
+    const dels = pieces.flatMap((p) => p.dels);
+    return [...sets, ...(dels.length ? [['HDEL', this.hashKey, ...dels]] : []), ['INCR', this.revKey]];
+  }
+
+  /** Items another instance changed (ids from the log), fetched and put in place. */
+  applyChanged(ids, values) {
+    ids.forEach((id, i) => {
+      const raw = values[i];
+      this.plain.delete(id);
+      if (raw == null) { this.items.delete(id); return; } // deleted
+      try { this.items.set(id, unpackValue(raw)); } catch { return; }
+      if (String(raw).length >= PACK_FROM && !String(raw).startsWith(PACKED)) this.plain.set(id, String(raw));
+    });
   }
 }
+
+// KEYS: hash, rev, log, logrev, logfrom. ARGV: number of sets, LOG_KEEP, id1, value1, …, then the ids to delete.
+// Redis runs a script whole, so a revision and its log entries always appear together. When the last revision before
+// this one wasn't logged (first use, an older deployment's write), the log only counts from here (logfrom).
+export const WRITE_SCRIPT = `local rev = redis.call('INCR', KEYS[2])
+local last = tonumber(redis.call('GET', KEYS[4]) or '-1')
+if last ~= rev - 1 then redis.call('SET', KEYS[5], rev - 1) end
+local n = tonumber(ARGV[1])
+for i = 3, 2 + 2 * n, 2 do
+  redis.call('HSET', KEYS[1], ARGV[i], ARGV[i + 1])
+  redis.call('ZADD', KEYS[3], rev, ARGV[i])
+end
+for i = 3 + 2 * n, #ARGV do
+  redis.call('HDEL', KEYS[1], ARGV[i])
+  redis.call('ZADD', KEYS[3], rev, ARGV[i])
+end
+redis.call('SET', KEYS[4], rev)
+local keep = tonumber(ARGV[2])
+local from = tonumber(redis.call('GET', KEYS[5]) or '0')
+if rev - keep > from then
+  redis.call('ZREMRANGEBYSCORE', KEYS[3], '-inf', rev - keep)
+  redis.call('SET', KEYS[5], rev - keep)
+end
+return rev`;
 
 const NAMES = ['users', 'profiles', 'matches', 'shared', 'shares'];
 let db = null;
@@ -205,19 +260,48 @@ export async function syncDb() {
   const d = getDb();
   const cols = NAMES.map((n) => d[n]);
   const fresh = randomUUID() + randomUUID();
-  const [secretSet, secret, ...revs] = await redis([
+  // three commands whatever the number of collections: the secret, then every revision and log mark in one MGET
+  const [secretSet, secret, meta] = await redis([
     ['SET', redisKey('session-secret'), fresh, 'NX'],
     ['GET', redisKey('session-secret')],
-    ...cols.map((c) => ['GET', c.revKey]),
+    ['MGET', ...cols.flatMap((c) => [c.revKey, c.logRevKey, c.logFromKey])],
   ]);
   void secretSet;
-  const stale = cols.map((c, i) => [c, revs[i] ?? '0']).filter(([c, rev]) => c.rev !== rev);
-  if (stale.length) {
-    const all = await Promise.all(stale.map(([c]) => readHash(c.hashKey)));
-    stale.forEach(([c, rev], i) => {
-      // keep this request's own unsaved changes (there are none at the start of a request)
-      if (!c.dirty.size) c.loadFrom(all[i], rev);
-    });
+  const full = [];
+  const step = [];
+  cols.forEach((c, i) => {
+    const [rev = '0', logRev, logFrom] = [meta[3 * i] ?? '0', meta[3 * i + 1], meta[3 * i + 2]];
+    if (c.rev === String(rev) || c.dirty.size) return; // current (or, never at a request's start, unsaved changes)
+    const canStep = c.rev != null && logRev != null && logFrom != null && String(logRev) === String(rev)
+      && Number(c.rev) >= Number(logFrom) && Number(c.rev) < Number(rev);
+    (canStep ? step : full).push([c, String(rev)]);
+  });
+  if (step.length) {
+    try {
+      // ids changed after the revision this instance has (their latest revision as the score)
+      const logs = await redis(step.map(([c]) => ['ZRANGEBYSCORE', c.logKey, `(${c.rev}`, '+inf', 'WITHSCORES']));
+      for (const [k, [c, rev]] of step.entries()) {
+        const flat = logs[k] || [];
+        const ids = [];
+        let top = Number(rev);
+        for (let j = 0; j + 1 < flat.length; j += 2) { ids.push(String(flat[j])); top = Math.max(top, Number(flat[j + 1])); }
+        if (ids.length > MAX_STEP_IDS) { full.push([c, rev]); continue; }
+        for (let j = 0; j < ids.length; j += PAGE_ITEMS) {
+          const part = ids.slice(j, j + PAGE_ITEMS);
+          const [values] = await redis([['HMGET', c.hashKey, ...part]]);
+          c.applyChanged(part, values || []);
+        }
+        c.rev = String(top); // every write up to `top` was complete when the log was read (scripts run whole)
+      }
+    } catch (e) {
+      console.error(`Storage: reading the change log failed, loading everything (${e.message})`);
+      for (const x of step) if (!full.includes(x)) full.push(x);
+    }
+  }
+  if (full.length) {
+    // the revision read before the scan: changes made during it are fetched again next time (from the log)
+    const all = await Promise.all(full.map(([c]) => readHash(c.hashKey)));
+    full.forEach(([c, rev], i) => c.loadFrom(all[i], rev));
   }
   await packOldItems(cols);
   return { secret };
@@ -253,17 +337,37 @@ export async function persistDb() {
   if (!redisConfigured() || !db) return;
   const cols = NAMES.map((n) => db[n]).filter((c) => c.dirty.size);
   if (!cols.length) return;
-  const cmds = cols.map((c) => c.writeCommands());
+  const pieces = cols.map((c) => c.writePieces());
+  if (!scriptsOff) {
+    const cmds = cols.flatMap((c, k) => pieces[k].map((p) => c.logged(p)));
+    try {
+      const revs = (await redisInPieces(cmds)).map(Number);
+      let i = 0;
+      cols.forEach((c, k) => {
+        const mine = revs.slice(i, i += pieces[k].length);
+        // only our writes since we loaded: we're current; otherwise the next sync fetches what changed (from the log)
+        if (c.rev != null && mine.every((r, j) => r === Number(c.rev) + 1 + j)) c.rev = String(mine.at(-1));
+        c.dirty.clear();
+      });
+      return;
+    } catch (e) {
+      if (!/^Redis: /.test(e.message)) throw e; // Redis unreachable: the request fails as before
+      // the script was refused: write without the log (idempotent: same values again), readers reload in full
+      scriptsOff = true;
+      console.error(`Storage: change log not written, plain writes from now on (${e.message})`);
+    }
+  }
+  const cmds = cols.map((c, k) => c.unlogged(pieces[k]));
   const out = await redisInPieces(cmds.flat());
   let i = 0;
   cols.forEach((c, k) => {
     i += cmds[k].length;
     const rev = String(out[i - 1]); // INCR answer
-    // Our write is the only change since we loaded: we're current. Otherwise reload next time.
     c.rev = c.rev != null && Number(rev) === Number(c.rev) + 1 ? rev : null;
     c.dirty.clear();
   });
 }
+let scriptsOff = false; // set when Redis refused WRITE_SCRIPT (this instance writes without the log)
 
 export function flushDb() {
   if (!db) return;

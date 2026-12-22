@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { client } from './helpers.js';
+import { WRITE_SCRIPT } from '../src/store.js';
 
 const tmp = mkdtempSync(path.join(tmpdir(), 'jc-vercel-'));
 const realFetch = globalThis.fetch;
@@ -16,6 +17,9 @@ let redisCalls = 0;
 let hscans = 0;
 let biggest = 0; // the largest request body seen (bytes)
 let refuse = null; // [status, body]: the fake Upstash refuses every request (a plan limit)
+let zranges = 0;
+let failWrites = false; // the write script is refused (Redis without scripting)
+let answered = 0; // bytes of answers sent (Upstash bills the traffic)
 function run([cmd, key, ...args]) {
   switch (cmd) {
     case 'GET': return kv.has(key) ? kv.get(key) : null;
@@ -40,9 +44,33 @@ function run([cmd, key, ...args]) {
       hscans++;
       return [String(at + n >= all.length ? 0 : at + n), all.slice(at, at + n).flat()];
     }
-    case 'EVAL': { // only the store's pack script: HSET field new IF it still holds old
-      const [script, , hash, ...argv] = [key, ...args];
-      assert.match(script, /redis\.call\('HGET'/);
+    case 'MGET': return [key, ...args].map((k) => (kv.has(k) ? kv.get(k) : null));
+    case 'HMGET': return args.map((f) => kv.get(key)?.get(f) ?? null);
+    case 'ZADD': { const z = kv.get(key) || new Map(); z.set(args[1], Number(args[0])); kv.set(key, z); return 1; }
+    case 'ZREMRANGEBYSCORE': { const z = kv.get(key); let n = 0; for (const [m, sc] of z || []) if (sc <= Number(args[1])) { z.delete(m); n++; } return n; }
+    case 'ZRANGEBYSCORE': { // (min +inf WITHSCORES only
+      zranges++;
+      const min = Number(String(args[0]).replace('(', ''));
+      return [...(kv.get(key) || new Map())].filter(([, sc]) => sc > min).sort((x, y) => x[1] - y[1]).flatMap(([m, sc]) => [m, String(sc)]);
+    }
+    case 'EVAL': {
+      const [script, , ...rest] = [key, ...args];
+      if (script === WRITE_SCRIPT) { // the store's logged write, step by step as the Lua does it
+        if (failWrites) throw new Error('ERR Error running script (call to f_x): @user_script:1: user_script:1: Script attempted to access a non local key');
+        const [hash, revKey, log, logRev, logFrom, nSets, keep, ...argv] = rest;
+        const rev = run(['INCR', revKey]);
+        const last = Number(kv.get(logRev) ?? -1);
+        if (last !== rev - 1) kv.set(logFrom, String(rev - 1));
+        const n = Number(nSets);
+        for (let i = 0; i < 2 * n; i += 2) { run(['HSET', hash, argv[i], argv[i + 1]]); run(['ZADD', log, String(rev), argv[i]]); }
+        for (const id of argv.slice(2 * n)) { run(['HDEL', hash, id]); run(['ZADD', log, String(rev), id]); }
+        kv.set(logRev, String(rev));
+        if (rev - Number(keep) > Number(kv.get(logFrom) ?? 0)) { run(['ZREMRANGEBYSCORE', log, '-inf', String(rev - Number(keep))]); kv.set(logFrom, String(rev - Number(keep))); }
+        return rev;
+      }
+      // else the store's pack script: HSET field new IF it still holds old
+      const [script2, , hash, ...argv] = [key, ...args];
+      assert.match(script2, /redis\.call\('HGET'/);
       const h = kv.get(hash);
       let n = 0;
       for (let i = 0; i < argv.length; i += 3) if (h?.get(argv[i]) === argv[i + 1]) { h.set(argv[i], argv[i + 2]); n++; }
@@ -64,7 +92,9 @@ const redisServer = http.createServer((req, res) => {
     const size = Math.max(Buffer.byteLength(body), Buffer.byteLength(JSON.stringify(out)));
     if (size > 10_485_760) out = out.map(() => ({ error: `ERR max request size exceeded. Limit: 10485760 bytes, Actual: ${size} bytes.` }));
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(out));
+    const text = JSON.stringify(out);
+    answered += Buffer.byteLength(text);
+    res.end(text);
   });
 });
 
@@ -330,4 +360,77 @@ test('a queue over Upstash\'s 10 MB a request: read in pages, written in pieces,
   assert.ok(biggest < 10_485_760, `largest request ${biggest} bytes`);
   kv.delete('jc:matches');
   run(['INCR', 'jc:matches:rev']);
+});
+
+test('another instance\'s change: only the changed jobs are fetched, not the whole queue (2026-12-22: 4 GB of traffic)', async () => {
+  const { packValue, unpackValue, getDb } = await import('../src/store.js');
+  const admin = client(base);
+  await admin.post('/api/auth/login', { email: 'boss@example.com', password: 'boss-password-123' });
+  const p = (await admin.post('/api/profiles', { label: 'Traffic', fullName: 'Boss', email: 'boss@example.com', skills: 'react' })).json.profile;
+  const rows = Array.from({ length: 60 }, (_, i) => `React Engineer ${i},Company ${i},https://boards.greenhouse.io/c${i}/jobs/${i}`);
+  assert.equal((await admin.post(`/api/profiles/${p.id}/import`, { text: `title,company,url\n${rows.join('\n')}\n` })).json.added, 60);
+  // jobs with long descriptions, as tailored ones are
+  for (const m of getDb().matches.filter((x) => x.profileId === p.id)) getDb().matches.update(m.id, { description: `Build things with React. ${'x'.repeat(6000)} ${m.id}` });
+  await admin.get('/api/me'); // saved (this instance's own writes keep it current)
+  const list = async () => (await admin.get(`/api/profiles/${p.id}/matches?limit=100`)).json.matches;
+  const [one, two] = (await list()).slice(0, 2);
+  const full = [...kv.get('jc:matches').values()].reduce((n, v) => n + v.length, 0);
+  const keys = ['jc:matches', 'jc:matches:rev', 'jc:matches:log', 'jc:matches:logrev', 'jc:matches:logfrom'];
+  const elsewhere = (sets, dels = []) => run(['EVAL', WRITE_SCRIPT, '5', ...keys, String(sets.length), '20000', ...sets.flatMap((x) => [x.id, packValue(x)]), ...dels]);
+  const counters = () => { hscans = 0; zranges = 0; answered = 0; };
+
+  // nothing changed: nothing read but the revisions
+  counters();
+  await list();
+  assert.deepEqual([hscans, zranges], [0, 0]);
+
+  // another instance saves one job and deletes another: this one fetches just those two
+  elsewhere([{ ...unpackValue(kv.get('jc:matches').get(one.id)), status: 'saved' }], [two.id]);
+  counters();
+  let now = await list();
+  assert.equal(now.find((x) => x.id === one.id).status, 'saved');
+  assert.ok(!now.some((x) => x.id === two.id), 'the deletion arrived');
+  assert.deepEqual([hscans, zranges], [0, 1], 'no full reload');
+  assert.ok(answered < full / 20, `${answered} bytes read, the queue is ${full}`);
+
+  // an older deployment writes without the log: the next sync can't trust the log and reloads in full
+  const h = kv.get('jc:matches');
+  h.set(one.id, JSON.stringify({ ...unpackValue(h.get(one.id)), status: 'skipped' }));
+  run(['INCR', 'jc:matches:rev']);
+  counters();
+  now = await list();
+  assert.equal(now.find((x) => x.id === one.id).status, 'skipped');
+  assert.ok(hscans > 0, 'full reload');
+
+  // the next logged write starts the log afresh; instances that loaded since step again
+  elsewhere([{ ...unpackValue(h.get(one.id)), notes: 'from elsewhere' }]);
+  counters();
+  now = await list();
+  assert.equal(now.find((x) => x.id === one.id).notes, 'from elsewhere');
+  assert.deepEqual([hscans, zranges], [0, 1]);
+
+  // an instance further behind than the log reaches reloads in full
+  const rev = Number(kv.get('jc:matches:rev'));
+  elsewhere([{ ...unpackValue(h.get(one.id)), notes: 'later' }]);
+  kv.set('jc:matches:logfrom', String(rev + 1)); // log pruned past this instance's revision
+  counters();
+  now = await list();
+  assert.equal(now.find((x) => x.id === one.id).notes, 'later');
+  assert.ok(hscans > 0 && zranges === 0, 'full reload');
+
+  // its own write keeps an instance current: no reading afterwards
+  assert.equal((await admin.patch(`/api/matches/${one.id}`, { status: 'saved' })).status, 200);
+  assert.ok(kv.get('jc:matches:log').get(one.id) === Number(kv.get('jc:matches:rev')), 'logged');
+  counters();
+  await list();
+  assert.deepEqual([hscans, zranges], [0, 0]);
+
+  // Redis refusing the script: the change is still saved (plain writes), and readers reload in full
+  failWrites = true;
+  const r = await admin.patch(`/api/matches/${one.id}`, { note: 'saved without the log' });
+  failWrites = false;
+  assert.equal(r.status, 200, r.body);
+  assert.equal(unpackValue(kv.get('jc:matches').get(one.id)).note, 'saved without the log');
+  await newInstance();
+  assert.equal((await list()).find((x) => x.id === one.id).note, 'saved without the log');
 });

@@ -24,6 +24,16 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   items ≥ 1 KB stored deflated (`packValue` "z1:"+base64, `unpackValue` reads plain JSON too; ~2× smaller).
   Old plain items: `packOldItems` (end of syncDb, one ≤4 MB piece a request) = EVAL PACK_SCRIPT compare-and-set,
   no rev bump (content unchanged). test/vercel.test.js fake Upstash enforces the 10 MB limit
+  Only what changed (2026-12-22, user: "4 GB bandwidth in Redis" = whole-queue reloads: any write made every other
+  instance reload the whole hash): writes = `WRITE_SCRIPT` (EVAL, atomic: INCR rev, HSET/HDEL, ZADD `<c>:log` id ->
+  rev, SET `<c>:logrev`; `<c>:logfrom` = log complete after it: set to rev-1 when the previous rev wasn't logged,
+  pruned past LOG_KEEP 20000 revs). syncDb = SET NX + GET secret + ONE MGET (rev/logrev/logfrom of all collections);
+  behind but `logrev == rev` and `c.rev >= logfrom` -> ZRANGEBYSCORE (c.rev +inf WITHSCORES + HMGET pages
+  (`applyChanged`, null = deleted), c.rev = max score; else full HSCAN reload (new instance, unlogged write from an
+  older deployment, > MAX_STEP_IDS 1500, log read error). persistDb: own consecutive revs keep the instance current,
+  else it steps next time; a Redis refusal of the script ("Redis: …" error) -> `scriptsOff`, plain HSET/HDEL/INCR
+  (idempotent rewrite; readers reload in full). Lua checked in Lua 5.1 (lupa, scratch only); the fake Upstash in
+  test/vercel.test.js mirrors it (MGET, HMGET, ZADD, ZRANGEBYSCORE, ZREMRANGEBYSCORE, `failWrites`, `answered` bytes)
   `src/platform.js` `setupWarnings()` -> admin overview `setup` (shown on Overview/Admin)
 - `src/server.js` — http server: `/api/search`, `/api/search.csv`, `/api/sources`, `/api/health`; TTL cache, per-IP rate limit, optional basic auth (env `AUTH_USER`/`AUTH_PASS`)
 - `src/collect.js` — `fetchAllDetailed` (parallel fetch, per-source errors, cache) and `filterJobs` (pure; drops
