@@ -25,7 +25,13 @@
 
   const BLOCKED = /(^|\.)(linkedin|indeed|ziprecruiter|glassdoor|dice)\.com$/i;
   const FORM_READY = 'input[type="email"], input[type="file"], input[name*="name" i], input[autocomplete="given-name"], textarea';
-  const DONE_TEXT = /thank(s| you) for (applying|your application|your interest)|application (has been |was )?(submitted|received)|we('ve| have) received your application|application complete/i;
+  // the site's "application sent" message. Only text that appeared after Submit counts: job descriptions often say
+  // "Thank you for your interest" already (doneCount() before Submit is the baseline).
+  const DONE_TEXT = /thank(s| you)( so much| very much)?,? for (applying|your application|submitting|your submission|your interest)|(your )?application (has been |was |is )?(successfully )?(submitted|received|sent|complete)|we('ve| have)? (successfully )?received your application|your application (is|has been) (in|on its way)|successfully (applied|submitted)|you('ve| have) (successfully )?applied|submission (received|successful|complete)/i;
+  const doneCount = () => (document.body?.innerText.match(new RegExp(DONE_TEXT.source, 'gi')) || []).length;
+  /** The site confirmed since `since` = { base: doneCount() then, url }: a new message, or any on the page it moved to. */
+  const confirmedSince = (since) => (since && location.href !== since.url ? doneCount() > 0 : doneCount() > (since?.base ?? 0));
+  const mark = () => ({ base: doneCount(), url: location.href });
   const send = (msg) => new Promise((resolve) => chrome.runtime.sendMessage(msg, (r) => resolve(r || { ok: false, error: chrome.runtime.lastError?.message || 'No answer from the extension.' })));
   const state = { data: null, report: null, cfg: {}, remembered: 0, smart: [], asked: new Set(), smartWhy: '' };
   // fields the person filled in themselves (the extension's own events aren't trusted, so they don't count)
@@ -49,6 +55,12 @@
       if (input) { touched.add(input); rememberSoon(900); } // the picked value shows a moment later
     }, true);
   }
+  // a switch the person flipped or a Yes / No button they pressed: remembered like any answer
+  document.addEventListener('click', (e) => {
+    if (!e.isTrusted || host?.contains(e.target)) return;
+    const el = JCFill.yesNoTarget(e.target);
+    if (el) { touched.add(el); rememberSoon(900); } // the new state shows a moment later
+  }, true);
   // 💾 remembered as soon as the person leaves a field they answered (change fires then; at once for lists and boxes)
   document.addEventListener('change', (e) => {
     if (e.isTrusted && e.target?.matches?.('input, textarea, select') && !host?.contains(e.target)) rememberSoon();
@@ -395,10 +407,11 @@
       <div class="b"><button class="a" data-act="auto-skip">Skip: I'll finish this one myself</button></div>`);
     send({ type: 'auto-wait', id: auto.matchId, reason });
     let out = 'timeout';
+    const since = mark();
     for (const end = Date.now() + WAIT_MINUTES * 60000; Date.now() < end;) {
       await sleep(1000);
       if (skipped) { out = 'skip'; break; }
-      if (DONE_TEXT.test(document.body?.innerText || '')) { out = 'done'; break; }
+      if (confirmedSince(since)) { out = 'done'; break; }
       if (ready()) { out = 'ok'; break; }
     }
     waitSkip = null;
@@ -480,19 +493,30 @@
       if (still) return stopFor(auto, still);
       secs = Math.min(secs, 3); // a solved CAPTCHA expires after about 2 minutes
     }
-    if (!(await countdown(secs))) return stopFor(auto, 'You stopped it.');
-    sessionStorage.setItem(AUTO_FLAG, JSON.stringify({ id: auto.matchId }));
+    if (!(await countdown(secs))) {
+      // the person clicked the site's Submit during the countdown: theirs is followed up, never a second one
+      if (state.personSince) return afterSubmit(auto, state.personSince);
+      return stopFor(auto, 'You stopped it.');
+    }
+    const since = mark();
+    sessionStorage.setItem(AUTO_FLAG, JSON.stringify({ id: auto.matchId, ...since }));
+    state.autoClick = true; // our own click: not the person's Submit (watchButtons)
     submitButton()?.click();
-    return afterSubmit(auto);
+    state.autoClick = false;
+    return afterSubmit(auto, since);
   }
 
-  /** After Submit (this page, or the next one if the site moved on): the site's confirmation, a CAPTCHA or errors. */
-  async function afterSubmit(auto) {
-    const needs = (reason) => { sessionStorage.removeItem(AUTO_FLAG); return stopFor(auto, reason); };
+  /**
+   * After Submit (this page, or the next one if the site moved on): the site's confirmation, a CAPTCHA or errors. No
+   * confirmation within the time: "needs you", but this tab keeps watching (lateWatch) and a confirmation that comes
+   * later still marks the job applied.
+   */
+  async function afterSubmit(auto, since) {
+    const needs = (reason) => { sessionStorage.removeItem(AUTO_FLAG); lateWatch(auto.matchId, since); return stopFor(auto, reason); };
     let limit = 30; // seconds for the site to confirm
     for (let t = 0; t < limit; t++) {
       await sleep(1000);
-      if (DONE_TEXT.test(document.body?.innerText || '')) return applied(auto);
+      if (confirmedSince(since)) return applied(auto);
       if (anyShown(CHALLENGE) || (anyShown(CAPTCHA) && !solved() && !invalid().length && t >= 2)) {
         const out = await waitForPerson(auto, 'A CAPTCHA appeared after Submit: solve it here.', () => !anyShown(CHALLENGE) && (solved() || !anyShown(CAPTCHA)));
         if (out !== 'ok') { sessionStorage.removeItem(AUTO_FLAG); return waitStop(auto, out); }
@@ -505,6 +529,30 @@
       if (t >= 4 && invalid().length) return needs('The site flagged some answers after Submit: fix them in this tab and submit again.');
     }
     return needs('No confirmation from the site after Submit: check this tab.');
+  }
+
+  // a job sent (by the run or the person) whose confirmation hasn't shown yet: watched for LATE_MINUTES more, here and
+  // on the page the site moves to (sessionStorage), then marked applied if the site confirms
+  const LATE = 'jc-late-confirm';
+  const LATE_MINUTES = 15;
+  function lateWatch(id, since) {
+    const late = { id, ...(since || mark()), until: Date.now() + LATE_MINUTES * 60000 };
+    sessionStorage.setItem(LATE, JSON.stringify(late));
+    watchLate(late);
+  }
+  let lateTimer = null;
+  function watchLate(late) {
+    clearInterval(lateTimer);
+    lateTimer = setInterval(async () => {
+      if (Date.now() > late.until) { clearInterval(lateTimer); sessionStorage.removeItem(LATE); return; }
+      if (!confirmedSince(late)) return;
+      clearInterval(lateTimer);
+      sessionStorage.removeItem(LATE);
+      const r = await send({ type: 'auto-result', id: late.id, status: 'applied', reason: 'The site confirmed it after the time was up.' });
+      // not a run's job (any more): marked applied all the same
+      if (!r.data?.handled) await send({ type: 'applied', id: late.id, confirmed: true });
+      panel('<p class="ok">✓ The site confirmed the application: marked applied in Job Collector.</p>', 'applied');
+    }, 2000);
   }
 
   // ------------------------------------------------------------ remembering the person's own answers
@@ -589,30 +637,61 @@
     if (watchButtons.on) return;
     watchButtons.on = true;
     const onStep = (isSubmit) => {
-      if (!state.data) return;
+      if (!state.data || state.autoClick) return;
       learn(); // before the page moves on (the extension's service worker finishes the request)
       // 🤖 paused on a CAPTCHA and the person clicked Submit themselves: the next page is followed up like an automatic Submit
-      if (isSubmit && state.waiting) sessionStorage.setItem(AUTO_FLAG, JSON.stringify({ id: state.waiting }));
-      if (isSubmit && state.cfg.markApplied && !state.cfg.auto && !state.data.page) {
-        sessionStorage.setItem(KEY(), state.data.match.id);
-        setTimeout(confirmIfDone, 4000);
+      if (isSubmit && state.waiting) { sessionStorage.setItem(AUTO_FLAG, JSON.stringify({ id: state.waiting, ...mark() })); return; }
+      // 🤖 the countdown is on and the person clicked Submit: the countdown stops and their Submit is followed up
+      if (isSubmit && countdownDone && state.cfg.auto) {
+        state.personSince = mark();
+        sessionStorage.setItem(AUTO_FLAG, JSON.stringify({ id: state.cfg.auto.matchId, ...state.personSince }));
+        countdownDone(false);
+        return;
+      }
+      // the person's own Submit (a job a run left for them included): marked applied once the site confirms
+      if (isSubmit && (state.cfg.markApplied || state.cfg.auto) && !state.data.page && !state.data.guess) {
+        sessionStorage.setItem(KEY(), JSON.stringify({ id: state.data.match.id, ...mark() }));
+        confirmSoon();
       }
     };
     document.addEventListener('click', (e) => {
+      if (!e.isTrusted) return; // the run's own Submit is followed up by afterSubmit()
       const b = e.target.closest?.('button, input[type="submit"], [role="button"]');
       if (!b || host?.contains(b)) return;
       const label = `${b.textContent || ''} ${b.value || ''} ${b.getAttribute('aria-label') || ''}`;
       if (!(b.type === 'submit' || STEP.test(label))) return;
       onStep(b.type === 'submit' || /submit|send application|apply now|complete application/i.test(label));
     }, true);
-    document.addEventListener('submit', () => onStep(true), true); // Enter in a field
+    document.addEventListener('submit', (e) => { if (e.isTrusted) onStep(true); }, true); // Enter in a field
   }
+  // the person's Submit: the confirmation is looked for every 2 s for a minute (uploads can take a while), and on the
+  // page the site moves to; after that, lateWatch() keeps an eye on it
+  let confirmTimer = null;
+  function confirmSoon() {
+    clearInterval(confirmTimer);
+    let n = 0;
+    confirmTimer = setInterval(async () => {
+      if (await confirmIfDone()) { clearInterval(confirmTimer); return; }
+      if (++n >= 30) {
+        clearInterval(confirmTimer);
+        const k = Object.keys(sessionStorage).find((x) => x.startsWith('jc-submitted:'));
+        if (k) { const sub = readSubmitted(k); sessionStorage.removeItem(k); if (sub) lateWatch(sub.id, sub); }
+      }
+    }, 2000);
+  }
+  const readSubmitted = (k) => {
+    const v = sessionStorage.getItem(k);
+    try { return JSON.parse(v); } catch { return v ? { id: v } : null; } // older versions kept the id only
+  };
+  /** The site confirmed the person's Submit: the job is marked applied. True when done. */
   async function confirmIfDone() {
-    const id = state.data?.match.id || Object.keys(sessionStorage).filter((k) => k.startsWith('jc-submitted:')).map((k) => sessionStorage.getItem(k))[0];
-    if (!id || !DONE_TEXT.test(document.body?.innerText || '')) return;
-    sessionStorage.removeItem(`jc-submitted:${id}`);
-    const r = await send({ type: 'applied', id });
-    panel(r.ok ? '<p class="ok">✓ Application sent. Marked applied in your Job Collector queue.</p>' : `<p class="bad">${esc(r.error)}</p>`, r.ok ? 'applied' : 'error', r.error);
+    const k = (state.data && sessionStorage.getItem(KEY()) != null && KEY()) || Object.keys(sessionStorage).find((x) => x.startsWith('jc-submitted:'));
+    const sub = k && readSubmitted(k);
+    if (!sub?.id || !confirmedSince(sub.url ? sub : null)) return false;
+    sessionStorage.removeItem(k);
+    const r = await send({ type: 'applied', id: sub.id, confirmed: true });
+    panel(r.ok ? `<p class="ok">✓ Application sent. Marked applied in your Job Collector queue.${r.data?.queued ? ' (Job Collector can\'t be reached right now: it is told as soon as it can.)' : ''}</p>` : `<p class="bad">${esc(r.error)}</p>`, r.ok ? 'applied' : 'error', r.error);
+    return true;
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
@@ -623,14 +702,23 @@
     if (msg?.type === 'jc-show' && lastHtml) { folded = false; drawBox(); reply({ ok: true }); }
   });
   // a confirmation page after Submit (same tab, same site): mark the job applied
-  if (Object.keys(sessionStorage).some((k) => k.startsWith('jc-submitted:'))) confirmIfDone();
+  if (window.top === window && Object.keys(sessionStorage).some((k) => k.startsWith('jc-submitted:'))) confirmSoon();
+  // a sent job still waiting for its confirmation (lateWatch)
+  if (window.top === window && sessionStorage.getItem(LATE)) {
+    try { watchLate(JSON.parse(sessionStorage.getItem(LATE))); } catch { sessionStorage.removeItem(LATE); }
+  }
   // 🤖 the page the site moved to after an automatic Submit
   const submitted = window.top === window && sessionStorage.getItem(AUTO_FLAG);
   if (submitted) {
     send({ type: 'config' }).then((c) => {
-      const id = JSON.parse(submitted).id;
-      if (c.ok && c.data.auto?.matchId === id) afterSubmit(c.data.auto);
-      else sessionStorage.removeItem(AUTO_FLAG);
+      let flag = {};
+      try { flag = JSON.parse(submitted); } catch { /* broken */ }
+      if (c.ok && flag.id && c.data.auto?.matchId === flag.id) afterSubmit(c.data.auto, flag.url ? flag : null);
+      else {
+        sessionStorage.removeItem(AUTO_FLAG);
+        // the run moved on meanwhile (its time was up): a confirmation here still counts
+        if (flag.id) lateWatch(flag.id, flag.url ? flag : null);
+      }
     });
   }
   run(false);

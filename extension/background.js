@@ -16,6 +16,9 @@ const PAUSE_MS = 6000; // between two applications
 const WATCHDOG = 'jc-run-watchdog';
 const JOB_MINUTES = 4; // a form that hasn't finished by then is left for the person
 const WAIT_MINUTES = 10; // how long a paused job (a CAPTCHA) waits for the person; content.js has the same number
+const RETRY = 'jc-retry-applied';
+const RETRY_DAYS = 7; // an "applied" Job Collector couldn't be told about is tried again every minute, this long
+const MAX_SENT = 2000;
 
 function base64(buf) {
   const bytes = new Uint8Array(buf);
@@ -63,6 +66,10 @@ function registerBridge() {
   return bridgeChain;
 }
 chrome.runtime.onInstalled.addListener(() => { registerBridge().catch(() => {}); });
+// "applied" answers still to deliver (the browser was closed meanwhile): keep trying
+chrome.runtime.onStartup.addListener(async () => {
+  if (Object.keys((await chrome.storage.local.get('pendingApplied')).pendingApplied || {}).length) chrome.alarms.create('jc-retry-applied', { periodInMinutes: 1 });
+});
 chrome.storage.onChanged.addListener((ch, area) => { if (area === 'sync' && ch.server) registerBridge().catch(() => {}); });
 
 const ports = new Set();
@@ -82,11 +89,20 @@ chrome.runtime.onConnect.addListener((port) => {
     try {
       if (m.cmd === 'ping') {
         const c = await cfg();
-        return answer(true, { version: chrome.runtime.getManifest().version, ready: Boolean(c.server && c.token), run: await view(), limit: c.dailyLimit, today: await appliedToday() });
+        const waiting = await pending();
+        return answer(true, { version: chrome.runtime.getManifest().version, ready: Boolean(c.server && c.token), run: await view(), limit: c.dailyLimit, today: await appliedToday(),
+          pending: Object.keys(waiting).length, pendingError: Object.values(waiting)[0]?.error || '' });
       }
       if (m.cmd === 'start') return answer(true, await startRun(m.data?.jobs));
       if (m.cmd === 'stop') return answer(true, await stopRun());
       if (m.cmd === 'focus') return answer(true, await focusCurrent());
+      // the person marked jobs applied on the Auto apply page (saved there): the run's results follow, never sent again
+      const ids = (Array.isArray(m.data?.ids) ? m.data.ids : []).filter((x) => typeof x === 'string').slice(0, 1000);
+      if (m.cmd === 'applied') {
+        for (const id of ids) await markedApplied(id, 'You marked it applied.', 'hand');
+        return answer(true, await view());
+      }
+      if (m.cmd === 'unapplied') { await forgetMarked(ids); return answer(true, await view()); }
       return answer(false, null, 'Unknown command.');
     } catch (e) { return answer(false, null, e.message); }
   });
@@ -130,9 +146,17 @@ async function startRun(jobs) {
   if (!left) throw new Error(`Today's limit is reached (${c.dailyLimit} applications). You can change it in the extension's Options.`);
   const ids = new Set();
   const all = (Array.isArray(jobs) ? jobs : []).filter((j) => j && typeof j.id === 'string' && typeof j.url === 'string' && !ids.has(j.id) && ids.add(j.id)).slice(0, 200); // each job once
-  const list = all.map((j) => ({ id: j.id, title: String(j.title || '').slice(0, 150), company: String(j.company || '').slice(0, 120), url: JCFill.applyFormUrl(j.url) }))
+  // never a second application: jobs this browser already sent (or the person marked applied), even when Job Collector
+  // didn't hear of it (it was unreachable: the "applied" is still being retried)
+  const sent = await sentIds();
+  const fresh = all.filter((j) => !sent[j.id]);
+  const list = fresh.map((j) => ({ id: j.id, title: String(j.title || '').slice(0, 150), company: String(j.company || '').slice(0, 120), url: JCFill.applyFormUrl(j.url) }))
     .filter((j) => j.url).slice(0, left);
-  if (!list.length) throw new Error('None of these jobs has a company application form the extension can submit (Greenhouse, Lever, Ashby, Workable).');
+  if (!list.length) {
+    throw new Error(fresh.length ? 'None of these jobs has a company application form the extension can submit (Greenhouse, Lever, Ashby, Workable).'
+      : 'This browser already sent all of these applications: they are being marked applied in Job Collector.');
+  }
+  if (fresh.length < all.length) for (const j of all) if (sent[j.id]) saveApplied(j.id); // tell Job Collector again
   const run = { active: true, jobs: list, results: [], i: -1, current: null, tabId: null, skipped: all.length - list.length,
     countdown: Math.min(Math.max(Number(c.countdown) || 10, 5), 60), startedAt: Date.now() };
   await setRun(run);
@@ -218,32 +242,114 @@ async function next() {
   await broadcast(run);
 }
 
+// ---------------------------------------------------------------- "applied", told to Job Collector for sure
+// A sent application must end up "applied" in Job Collector, or the job comes back to New / Saved (and Auto apply).
+// The request is tried at once; if Job Collector can't be reached (or answers with an error) it is kept in
+// `pendingApplied` and tried again every minute for RETRY_DAYS. `from` makes a late or repeated one harmless: it never
+// takes a job back from Interview, Offer… Jobs sent from this browser are remembered (`sentIds`), so a run never
+// submits them again, whatever the server says meanwhile.
+const sentIds = async () => (await chrome.storage.local.get('sentIds')).sentIds || {};
+const sentAt = (v) => (typeof v === 'number' ? v : v?.at || 0);
+/** how: 'sent' (submitted in this browser, or confirmed by the site) or 'hand' (marked applied on the Auto apply page). */
+async function rememberSent(id, how = 'sent') {
+  const sent = await sentIds();
+  if (sent[id]?.how === 'sent' && how === 'hand') return;
+  sent[id] = { at: Date.now(), how };
+  const keep = Object.entries(sent).sort((a, b) => sentAt(b[1]) - sentAt(a[1])).slice(0, MAX_SENT);
+  await chrome.storage.local.set({ sentIds: Object.fromEntries(keep) });
+}
+/** Undo of "mark applied" on the page: forgotten, unless this browser really sent it. */
+async function forgetMarked(ids) {
+  const sent = await sentIds();
+  for (const id of ids) if (sent[id]?.how === 'hand') delete sent[id];
+  await chrome.storage.local.set({ sentIds: sent });
+}
+const pending = async () => (await chrome.storage.local.get('pendingApplied')).pendingApplied || {};
+const setPending = (p) => chrome.storage.local.set({ pendingApplied: p });
+/** Tells Job Collector the job was applied to; true = done, false = kept for a retry. */
+async function saveApplied(id) {
+  await rememberSent(id);
+  try {
+    await call(`/api/matches/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status: 'applied', from: ['new', 'saved', 'skipped'] } });
+    const p = await pending();
+    if (p[id]) { delete p[id]; await setPending(p); }
+    return true;
+  } catch (e) {
+    if (e.status === 404) return true; // the job was removed from Job Collector: nothing to mark
+    const p = await pending();
+    p[id] ||= { since: Date.now() };
+    p[id].error = e.message;
+    await setPending(p);
+    await chrome.alarms.create(RETRY, { periodInMinutes: 1 });
+    return false;
+  }
+}
+async function retryApplied() {
+  const p = await pending();
+  for (const [id, it] of Object.entries(p)) {
+    if (Date.now() - it.since > RETRY_DAYS * 86400_000) { delete p[id]; continue; }
+    try {
+      await call(`/api/matches/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status: 'applied', from: ['new', 'saved', 'skipped'] } });
+      delete p[id];
+      await chrome.storage.local.set({ appliedEvent: { id, at: Date.now() } }); // open Job Collector pages update
+    } catch (e) {
+      if (e.status === 404) delete p[id];
+      else { it.error = e.message; break; } // still unreachable: the next minute
+    }
+  }
+  await setPending(p);
+  if (!Object.keys(p).length) await chrome.alarms.clear(RETRY);
+}
+
 /**
- * The person marked a job applied in a form's panel (or the site confirmed it): the Job Collector page hears of it
- * through bridge.js, which watches `appliedEvent` in storage (the service worker may have restarted since the page
- * connected, so its ports are gone). A run's "needs you" result for the job becomes "applied".
+ * The person marked a job applied (a form's panel, the site's confirmation after their own Submit, or Job Collector's
+ * Auto apply page): the Job Collector page hears of it through bridge.js, which watches `appliedEvent` in storage
+ * (the service worker may have restarted since the page connected, so its ports are gone). A run's "needs you" result
+ * for the job becomes "applied"; the run's current job is finished as applied.
  */
-async function markedApplied(id) {
+async function markedApplied(id, reason = 'You marked it applied.', how = 'sent') {
+  await rememberSent(id, how);
   await chrome.storage.local.set({ appliedEvent: { id, at: Date.now() } });
   const run = await getRun();
+  if (run?.active && run.current === id && !run.results.some((r) => r.id === id)) {
+    await finishJob(id, 'applied', reason, null, { saved: true });
+    return;
+  }
   const res = run?.results.find((r) => r.id === id);
   if (res && res.status !== 'applied') {
     res.status = 'applied';
-    res.reason = 'You marked it applied.';
+    res.reason = reason;
     await setRun(run);
     await broadcast(run);
   }
 }
 
-/** A job's outcome (content.js, the watchdog or a closed tab): applied | needs | error. Each job counts once. */
-async function finishJob(id, status, reason = '', tabId = null) {
+/**
+ * A job's outcome (content.js, the watchdog or a closed tab): applied | needs | error. Each job counts once, except
+ * that a later "applied" (the site confirmed after the time was up, or the person finished it in its tab) replaces
+ * "needs you" / "error".
+ */
+async function finishJob(id, status, reason = '', tabId = null, { saved = false } = {}) {
   const run = await getRun();
   const job = run?.jobs.find((j) => j.id === id);
-  if (!job || run.results.some((r) => r.id === id)) return;
+  if (!job) return false; // not this run's job (true = handled)
+  const before = run.results.find((r) => r.id === id);
+  if (before) {
+    if (status !== 'applied' || before.status === 'applied') return true;
+    before.status = 'applied';
+    before.reason = String(reason || 'The site confirmed it after all.').slice(0, 300);
+    await countApplied();
+    if (!saved) await saveApplied(id);
+    await chrome.storage.local.set({ appliedEvent: { id, at: Date.now() } });
+    if (tabId != null && tabId !== run.tabId) chrome.tabs.remove(tabId).catch(() => {});
+    await setRun(run);
+    await broadcast(run);
+    return true;
+  }
   run.results.push({ id, title: job.title, company: job.company, status, reason: String(reason).slice(0, 300) });
   if (status === 'applied') {
     await countApplied();
-    await call(`/api/matches/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status: 'applied' } }).catch(() => {});
+    if (!saved) await saveApplied(id);
     await chrome.storage.local.set({ appliedEvent: { id, at: Date.now() } });
     if (tabId != null) chrome.tabs.remove(tabId).catch(() => {});
   }
@@ -256,9 +362,11 @@ async function finishJob(id, status, reason = '', tabId = null) {
     await chrome.alarms.clear(WATCHDOG);
     setTimeout(next, PAUSE_MS);
   }
+  return true;
 }
 
 chrome.alarms.onAlarm.addListener(async (a) => {
+  if (a.name === RETRY) { await retryApplied(); return; }
   if (a.name !== WATCHDOG) return;
   const run = await getRun();
   if (!run?.active || !run.current) return;
@@ -390,10 +498,13 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       case 'letter': return call(`/api/matches/${encodeURIComponent(msg.id)}/cover-letter.pdf`, { raw: true });
       case 'answer': return call('/api/me/autofill/answer', { method: 'POST', body: { matchId: msg.id, questions: msg.questions, ...pageOf(msg) } });
       case 'learn': return call('/api/me/autofill/learn', { method: 'POST', body: { matchId: msg.id, answers: msg.answers, ...pageOf(msg) } });
+      // the person's ✓ Mark applied, or the site's confirmation after their own Submit
       case 'applied': {
-        const r = await call(`/api/matches/${encodeURIComponent(msg.id)}`, { method: 'PATCH', body: { status: 'applied' } });
-        await markedApplied(msg.id);
-        return r;
+        const id = String(msg.id || '');
+        if (!id || id.startsWith('profile:')) throw new Error('This page isn\'t a job in your queue.');
+        const ok = await saveApplied(id);
+        await markedApplied(id, msg.confirmed ? 'You sent it yourself: the site confirmed it.' : 'You marked it applied.');
+        return { queued: !ok };
       }
       case 'auto-wait': await waitFor(msg.id, msg.reason, sender.tab?.id); return { ok: true };
       case 'auto-resume': await resumed(msg.id); return { ok: true };
@@ -404,7 +515,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         const st = await tabState(Number(msg.tabId));
         return chrome.tabs.sendMessage(Number(msg.tabId), { type: 'jc-act', act: String(msg.act || '') }, { frameId: st?.frameId || 0 });
       }
-      case 'auto-result': await finishJob(msg.id, ['applied', 'needs', 'error'].includes(msg.status) ? msg.status : 'error', msg.reason, sender.tab?.id); return { ok: true };
+      case 'auto-result': return { handled: await finishJob(msg.id, ['applied', 'needs', 'error'].includes(msg.status) ? msg.status : 'error', msg.reason, sender.tab?.id) };
       default: throw new Error('Unknown request.');
     }
   })().then((data) => reply({ ok: true, data }), (e) => reply({ ok: false, error: e.message, status: e.status }));

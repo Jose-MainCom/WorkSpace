@@ -525,13 +525,137 @@
   function savedFor(data, out) {
     const company = data.match?.company || '';
     const learned = new Map((data.learned || []).map((a) => [a.q, a]));
-    return (el) => {
-      const a = learned.get(normQuestion(questionText(el), company));
+    return (el, text = questionText(el)) => {
+      const a = learned.get(normQuestion(text, company));
       if (!a) return null;
       const other = String(a.company || '').toLowerCase().trim();
       if (other.length >= 2 && other !== company.toLowerCase().trim() && a.value.toLowerCase().includes(other)) { out.stale++; return null; }
       return a;
     };
+  }
+
+  // ------------------------------------------------------------ switches and Yes / No buttons
+  // A yes/no question can also be a toggle switch (role="switch", or a checkbox drawn as one: on = Yes) or two buttons
+  // "Yes" / "No" instead of radios. Set from the person's saved answer or the profile (sponsorship, work authorization,
+  // relocation, 18+…, a privacy notice when Standard answers say so); each is decided once per page, so a later refill
+  // never flips what the person changed.
+  const SWITCHY = /switch|toggle/i;
+  const classOf = (n) => (typeof n?.className === 'string' ? n.className : n?.getAttribute?.('class') || '');
+  function isSwitch(el) {
+    if (el.getAttribute('role') === 'switch') return true;
+    if (el.tagName !== 'INPUT' || el.type !== 'checkbox') return false;
+    if (el.name && el.ownerDocument.querySelectorAll(`input[type="checkbox"][name="${CSS.escape(el.name)}"]`).length > 1) return false; // a list of boxes
+    return [el, el.parentElement, el.parentElement?.parentElement].some((n) => n && SWITCHY.test(`${classOf(n)} ${n.getAttribute('data-testid') || ''}`));
+  }
+  const switchOn = (el) => (el.tagName === 'INPUT' ? el.checked : el.getAttribute('aria-checked') === 'true');
+  // a cookie banner's switches ("Analytics cookies") are no application questions
+  const COOKIES = '[id*="cookie" i], [class*="cookie" i], [id*="onetrust" i], [class*="onetrust" i], [id*="consent-banner" i], [class*="consent-banner" i], [id*="cmp" i][role="dialog"]';
+  const switchBox = (el) => (visible(el) && el.getBoundingClientRect().width > 4 ? el : el.closest('label') || el.parentElement || el);
+  function findSwitches(doc) {
+    return [...doc.querySelectorAll('[role="switch"], input[type="checkbox"]')].filter((el) => isSwitch(el) && !el.disabled
+      && el.getAttribute('aria-disabled') !== 'true' && !isCaptcha(el) && !standIn(el) && !el.closest(COOKIES) && visible(switchBox(el)));
+  }
+  /** A switch's question: its own label ("I will require visa sponsorship") when it has one, else its box's. */
+  function switchQuestion(el) {
+    const own = el.tagName === 'INPUT' ? clean(el.closest('label')?.textContent || el.ownerDocument.querySelector(`label[for="${CSS.escape(el.id || '')}"]`)?.textContent || '') : '';
+    return own && !/^(yes|no|on|off)$/i.test(own) ? own : questionText(el);
+  }
+  const YES_TEXT = /^\s*yes\s*$/i;
+  const NO_TEXT = /^\s*no\s*$/i;
+  const PRESSABLE = 'button, [role="button"], [role="radio"]:not(input)';
+  const pressedFlag = (b) => ['aria-pressed', 'aria-checked', 'aria-selected'].some((a) => b.getAttribute(a) === 'true')
+    || /(^|[\s_-])(active|selected|checked|chosen)([\s_-]|$)|\bis-?(active|selected|checked)\b/i.test(classOf(b));
+  /** Which of a Yes/No pair is pressed: 'Yes', 'No' or ''. Also when only the pressed one wears an extra class. */
+  function pairValue(p) {
+    if (pressedFlag(p.yes)) return 'Yes';
+    if (pressedFlag(p.no)) return 'No';
+    const a = new Set(classOf(p.yes).split(/\s+/).filter(Boolean));
+    const b = new Set(classOf(p.no).split(/\s+/).filter(Boolean));
+    if (a.size > b.size && [...b].every((c) => a.has(c))) return 'Yes';
+    if (b.size > a.size && [...a].every((c) => b.has(c))) return 'No';
+    return '';
+  }
+  /** Yes / No button pairs (not radios): [{ box, yes, no }]. */
+  function yesNoPairs(doc) {
+    const out = [];
+    const seen = new Set();
+    for (const yes of doc.querySelectorAll(PRESSABLE)) {
+      if (!YES_TEXT.test(yes.textContent || '') || yes.disabled || !visible(yes) || yes.closest(COOKIES)) continue;
+      let box = yes.parentElement;
+      let no = null;
+      for (let i = 0; i < 3 && box && box !== doc.body && !no; i++) {
+        const btns = [...box.querySelectorAll(PRESSABLE)].filter(visible);
+        if (btns.length > 4) break;
+        no = btns.find((b) => b !== yes && NO_TEXT.test(b.textContent || '')) || null;
+        if (!no) box = box.parentElement;
+      }
+      if (!no || seen.has(box) || box.querySelector('input[type="radio"]')) continue; // radios are filled as radios
+      seen.add(box);
+      out.push({ box, yes, no });
+    }
+    return out;
+  }
+  /** The question above a Yes/No pair: the box's aria label, else the label / heading / text just before it. */
+  function pairQuestion(box) {
+    const doc = box.ownerDocument;
+    const aria = clean(box.getAttribute('aria-label') || byIds(doc, box.getAttribute('aria-labelledby')));
+    if (aria) return aria;
+    let node = box;
+    for (let i = 0; i < 5 && node && node !== doc.body; i++, node = node.parentElement) {
+      const lab = node.querySelector(':scope > label, :scope > legend, :scope > [class*="label" i], :scope > [class*="question" i], :scope > [class*="title" i], :scope > h3, :scope > h4, :scope > p');
+      const t = lab && !lab.contains(box) ? clean(lab.textContent) : '';
+      if (t && !YES_TEXT.test(t) && !NO_TEXT.test(t)) return t.slice(0, 400);
+      const prev = node.previousElementSibling;
+      const pt = prev && !prev.querySelector('input, select, textarea, button') ? clean(prev.textContent) : '';
+      if (pt && pt.length <= 400) return pt;
+    }
+    return '';
+  }
+  const pairRequired = (box, q) => /\*\s*$/.test(q) || box.getAttribute('aria-required') === 'true'
+    || Boolean(box.closest('fieldset, [class*="question" i], [class*="field" i]')?.querySelector('[class*="required" i]'));
+  const yesNoOf = (v) => {
+    const t = String(v ?? '').trim().toLowerCase();
+    return /^(yes|y|true|on|1)\b/.test(t) ? true : /^(no|n|false|off|0)\b/.test(t) ? false : null;
+  };
+  /** Yes (on: true) / No (on: false) for a yes/no question from the saved answer or the profile; null = left alone. */
+  function yesNoWant(q, el, f, saved) {
+    const a = saved(el, q);
+    if (a && yesNoOf(a.value) != null) return { on: yesNoOf(a.value), learned: a };
+    const all = `${q} | ${describe(el)}`.toLowerCase();
+    const key = keyFor(q) || keyFor(all);
+    if (key === 'skip') {
+      const k = eeoKeyFor(q, f);
+      return ['hispanic', 'transgender', 'disability'].includes(k) && ['yes', 'no'].includes(f.eeo?.[k]) ? { on: f.eeo[k] === 'yes', key: k } : null;
+    }
+    if (YES_NO.has(key) && yesNoOf(f[key]) != null) return { on: yesNoOf(f[key]), key };
+    if (f.acknowledgePolicies === 'yes' && POLICY.test(all) && !NOT_POLICY.test(all) && (isRequired(el) || /\*\s*$/.test(q))) return { on: true, key: 'policy' };
+    return null;
+  }
+  const decided = new WeakSet(); // switches and pairs already set on this page
+  function fillYesNo(doc, f, saved, out) {
+    const note = (want) => (want.learned ? out.learned.push(want.learned.label || want.learned.q) : out.filled.push(want.key));
+    for (const el of findSwitches(doc)) {
+      if (decided.has(el)) continue;
+      decided.add(el);
+      const q = switchQuestion(el);
+      const want = q && yesNoWant(q, el, f, saved);
+      if (!want) continue;
+      if (switchOn(el) !== want.on) el.click();
+      putByUs.set(el, want.on ? 'Yes' : 'No');
+      note(want);
+      mark(switchBox(el), true);
+    }
+    for (const p of yesNoPairs(doc)) {
+      if (decided.has(p.box) || pairValue(p)) continue;
+      const q = pairQuestion(p.box);
+      const want = q && yesNoWant(q, p.box, f, saved);
+      if (!want) continue; // the AI may answer it (openQuestions)
+      decided.add(p.box);
+      (want.on ? p.yes : p.no).click();
+      putByUs.set(p.box, want.on ? 'Yes' : 'No');
+      note(want);
+      mark(p.box, true);
+    }
   }
 
   function fillPage(doc, data, files = {}) {
@@ -622,6 +746,9 @@
         out.filled.push('policy');
       }
     }
+
+    // toggle switches and Yes / No buttons
+    fillYesNo(doc, f, saved, out);
 
     // files: the resume, and a cover letter where there's a file field for it but no text box. File inputs are often
     // hidden inside a "Choose a file or drop it here" box: the text around them says what they are for.
@@ -736,6 +863,14 @@
       const id = el.id || questionText(el).slice(0, 40);
       if (!todo.includes(id)) { todo.push(id); mark(el, false); }
     }
+    // a required Yes / No question nobody answered (one we pressed counts, even if the site's look doesn't tell)
+    for (const p of yesNoPairs(doc)) {
+      if (pairValue(p) || putByUs.has(p.box) || picked.has(p.box)) continue;
+      const q = pairQuestion(p.box);
+      if (!pairRequired(p.box, q)) continue;
+      const id = q.slice(0, 40) || 'Yes / No';
+      if (!todo.includes(id)) { todo.push(id); mark(p.box, false); }
+    }
     return todo;
   }
 
@@ -750,14 +885,14 @@
   function openQuestions(doc, skipLabels = new Set()) {
     asked = new Map();
     const out = [];
-    const add = (els, kind, options, combo = false) => {
-      const raw = questionText(els[0]);
+    const add = (els, kind, options, combo = false, yn = null) => {
+      const raw = yn ? yn.q : questionText(els[0]);
       const label = raw.replace(/\s*(\*|\((required|optional)\))\s*$/i, '').slice(0, 500);
       const all = `${raw} | ${describe(els[0])}`.toLowerCase();
       if (!label || label.length < 3 || skipLabels.has(label) || keyFor(all) === 'skip' || NEVER_LEARN.test(all)) return;
       if (out.some((q) => q.label === label && q.kind === kind)) return;
       const id = `q${out.length + 1}`;
-      asked.set(id, { els, kind, combo });
+      asked.set(id, { els, kind, combo, yn });
       const hint = ['text', 'textarea'].includes(kind) ? helpText(els[0]) : '';
       out.push({ id, label, ...(hint && { hint }), kind, options, required: els.some(isRequired), max: Number(els[0].maxLength) > 0 ? Number(els[0].maxLength) : 0, ...(combo && { combo: true }) });
     };
@@ -787,6 +922,17 @@
       const options = els.map(optionText);
       if (k.startsWith('checkbox:') && (els.length < 2 || CONSENT.test(`${questionText(els[0])} ${options.join(' ')}`))) continue; // a single box = a consent
       add(els, k.startsWith('radio:') ? 'radio' : 'checkbox', options.slice(0, 60));
+    }
+    // yes/no switches and button pairs the rules couldn't answer (never consents: those stay the person's)
+    for (const el of findSwitches(doc)) {
+      if (putByUs.has(el) || switchOn(el)) continue;
+      const q = switchQuestion(el);
+      if (q && !CONSENT.test(q)) add([el], 'radio', ['Yes', 'No'], false, { q, type: 'switch' });
+    }
+    for (const p of yesNoPairs(doc)) {
+      if (pairValue(p) || putByUs.has(p.box)) continue;
+      const q = pairQuestion(p.box);
+      if (q && !CONSENT.test(q)) add([p.box], 'radio', ['Yes', 'No'], false, { q, type: 'pair', yes: p.yes, no: p.no });
     }
     return out;
   }
@@ -820,6 +966,18 @@
         if (got) { putByUs.set(el, got); comboBox(el).style.outline = '2px solid #8b5cf6'; done.push({ label: q.label, source: a.source }); }
         continue;
       }
+      if (f.yn) {
+        const on = yesNoOf(a.value);
+        if (on == null || putByUs.has(el) || (f.yn.type === 'pair' && (pairValue(f.yn) || picked.has(el)))) continue;
+        if (f.yn.type === 'switch') { if (switchOn(el) !== on) el.click(); } else (on ? f.yn.yes : f.yn.no).click();
+        decided.add(el);
+        putByUs.set(el, on ? 'Yes' : 'No');
+        const shown = f.yn.type === 'switch' ? switchBox(el) : el;
+        shown.style.outline = '2px solid #8b5cf6';
+        shown.style.outlineOffset = '1px';
+        done.push({ label: q.label, source: a.source });
+        continue;
+      }
       if (f.kind === 'select') ok = !(el.value && el.selectedIndex > 0) && chooseOption(el, a.value, false);
       else if (f.kind === 'radio') {
         const r = f.els.find((x) => optionText(x).toLowerCase() === String(a.value).toLowerCase());
@@ -845,6 +1003,16 @@
     const out = new Map();
     for (const el of touched) {
       if (!el.isConnected || el.disabled) continue;
+      // a switch the person flipped, a Yes / No button pair they pressed (yesNoTarget)
+      if ((el.matches?.('[role="switch"], input[type="checkbox"]') && isSwitch(el)) || picked.has(el)) {
+        const label = picked.has(el) ? pairQuestion(el) : switchQuestion(el);
+        const value = picked.has(el) ? picked.get(el) : switchOn(el) ? 'Yes' : 'No';
+        const all = `${label} | ${describe(el)}`.toLowerCase();
+        if (label && keyFor(all) !== 'skip' && !NEVER_LEARN.test(all) && !CONSENT.test(label) && putByUs.get(el) !== value) {
+          out.set(label.toLowerCase(), { label: label.replace(/\s*(\*|\((required|optional)\))\s*$/i, '').slice(0, 300), kind: 'radio', value });
+        }
+        continue;
+      }
       if (isButtonCombo(el)) {
         const label = questionText(el);
         const value = buttonValue(el);
@@ -884,6 +1052,21 @@
     return [...out.values()];
   }
 
+  // the Yes / No the person pressed in each pair (content.js tells: yesNoTarget on their click)
+  const picked = new WeakMap();
+  /** For a click by the person: the switch, or the Yes / No pair's box (its answer noted), to remember; else null. */
+  function yesNoTarget(target) {
+    const sw = target?.closest?.('[role="switch"]');
+    if (sw) return sw;
+    const b = target?.closest?.(PRESSABLE);
+    if (!b || !(YES_TEXT.test(b.textContent || '') || NO_TEXT.test(b.textContent || ''))) return null;
+    const p = yesNoPairs(b.ownerDocument).find((x) => x.yes === b || x.no === b);
+    if (!p) return null;
+    picked.set(p.box, b === p.yes ? 'Yes' : 'No');
+    decided.add(p.box);
+    return p.box;
+  }
+
   // ------------------------------------------------------------ 🤖 automatic applying: which forms
   // One-page application forms that need no account: Greenhouse, Lever, Ashby, Workable. (Workday, SmartRecruiters…
   // have sign-ups and several steps: those are filled for the person, who submits.) Also used by background.js.
@@ -915,5 +1098,6 @@
   globalThis.JCFill = {
     RULES, keyFor, describe, contextText, normQuestion, questionText, fillPage, fillCombos, collectAnswers, bestOption, wantsFor, eeoKeyFor, eeoWants, setValue, setFile, dropFile, attached, asksResume,
     requiredLeft, openQuestions, loadComboOptions, applyAnswers, NEVER_LEARN, applyFormUrl, POLICY, NOT_POLICY, isCombo, comboValue,
+    yesNoTarget, findSwitches, yesNoPairs, yesNoOf,
   };
 })();

@@ -343,6 +343,7 @@
           <button type="button" class="btn small" id="aaSelAll">Select all</button>
           <button type="button" class="btn small" id="aaSelNone">Deselect all</button>
           <span class="meta" id="aaSelN" aria-live="polite">0 selected</span>
+          <button type="button" class="btn" id="aaSelApplied" disabled title="You already sent these: mark them applied">✓ Applied</button>
           <button type="button" class="btn" id="aaSelSkip" disabled title="Not for you: skip the jobs you ticked">Skip selected</button>
           <button type="button" class="primary" id="aaSelGo" disabled>Confirm selected</button>
         </div>
@@ -381,6 +382,14 @@
           <div class="aa-wait" id="aaAutoWait" role="alert" hidden><div><b>⏸ Waiting for you</b><p id="aaAutoWaitText"></p></div>
             <button type="button" class="btn primary" id="aaAutoFocus">Show the tab</button></div>
           <div class="aa-tiles small" id="aaAutoTiles"></div>
+          <p class="aa-pending" id="aaPending" role="status" hidden></p>
+          <!-- jobs the run left for you that you sent yourself (or that the site confirmed without the extension seeing it) -->
+          <div class="aa-selbar" id="aaRunSel" hidden>
+            <button type="button" class="btn small" id="aaRunAll">Select all that need you</button>
+            <button type="button" class="btn small" id="aaRunNone">Deselect all</button>
+            <span class="meta" id="aaRunN" aria-live="polite">0 selected</span>
+            <button type="button" class="primary" id="aaRunApplied" disabled title="You sent these yourself: mark them applied">✓ Mark selected applied</button>
+          </div>
           <ol class="aa-list" id="aaAutoList"></ol>
         </div>
       </div>
@@ -435,6 +444,21 @@
     <div class="aa-cta end">
       <button type="button" class="btn" id="aacCancel">Cancel</button>
       <button type="button" class="primary" id="aacGo" disabled>Confirm</button>
+    </div>
+  </dialog>
+
+  <!-- ⚡ Auto apply → Apply: jobs already applied to (sent, but still listed here) marked applied -->
+  <dialog class="aa-dialog" id="aaMarked" aria-labelledby="amkHead">
+    <h3 id="amkHead">✓ Mark jobs applied</h3>
+    <p class="hint">Already sent some of these (a run that didn't see the site's confirmation, or on your own)? Tick them:
+      they move to Applied and the extension never sends them again.</p>
+    <input type="search" id="amkFind" class="amk-find" placeholder="Search title or company…" aria-label="Search the jobs">
+    <div class="aa-selbar"><button type="button" class="btn small" id="amkAll">Select all shown</button>
+      <button type="button" class="btn small" id="amkNone">Deselect all</button><span class="meta" id="amkN" aria-live="polite"></span></div>
+    <ol class="amk-list" id="amkList"></ol>
+    <div class="aa-cta end">
+      <button type="button" class="btn" id="amkCancel">Cancel</button>
+      <button type="button" class="primary" id="amkGo" disabled>Mark applied</button>
     </div>
   </dialog>
 
@@ -827,6 +851,13 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
       <thead><tr><th>Name</th><th>Email</th><th>Company / note</th><th class="num">Profiles</th><th>Since</th><th>Status</th><th></th></tr></thead>
       <tbody id="userRows"></tbody>
     </table></div></div>
+    <div class="panel cleanup-panel" id="cleanupPanel">
+      <h3>Storage clean-up</h3>
+      <p class="hint">Removes what deleted profiles left in storage: their jobs, share links made for them and synced links
+        going into them. Gmail settings and everything of existing profiles stay. It also runs with the daily job.</p>
+      <p class="meta" id="cleanupInfo" role="status">Checking…</p>
+      <button type="button" class="btn danger" id="cleanupGo" disabled>Remove it</button>
+    </div>
   </section>
 </main>
 </div>

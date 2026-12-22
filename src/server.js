@@ -29,6 +29,7 @@ import { startGmailSync, gmailPass } from './gmail.js';
 import { googleConfigured } from './google.js';
 import { parseCookies, readSession, userFromToken, ensureAdmin, useSharedSecret, COOKIE } from './auth.js';
 import { startAutopilot, tick, dueProfiles } from './autopilot.js';
+import { cleanOrphans } from './cleanup.js';
 import { syncDb, persistDb, storageMode } from './store.js';
 import { redisConfigured } from './redis.js';
 import { setupWarnings } from './platform.js';
@@ -39,6 +40,7 @@ import { shareJobs, withSharedPrefs } from './shared-links.js';
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
 const CACHE_MINUTES = Number(process.env.CACHE_MINUTES || 30);
+const CACHE_MAX_ENTRIES = Number(process.env.CACHE_MAX_ENTRIES || 200); // search results per source and stack
 const RATE_LIMIT_PER_MIN = Number(process.env.RATE_LIMIT_PER_MIN || 20);
 const AUTH_USER = process.env.AUTH_USER || '';
 const AUTH_PASS = process.env.AUTH_PASS || '';
@@ -63,8 +65,15 @@ class TtlCache {
     return e.v;
   }
   set(k, v) {
-    this.map.set(k, { v, exp: Date.now() + this.ttl });
-    if (this.map.size > 500) this.map.delete(this.map.keys().next().value);
+    const now = Date.now();
+    this.map.delete(k); // newest last, so the oldest go first below
+    this.map.set(k, { v, exp: now + this.ttl });
+    // expired results are dropped as new ones come in (they used to stay until the same search ran again)
+    if (now - (this.swept || 0) > 60_000) {
+      this.swept = now;
+      for (const [key, e] of this.map) if (now > e.exp) this.map.delete(key);
+    }
+    while (this.map.size > CACHE_MAX_ENTRIES) this.map.delete(this.map.keys().next().value);
   }
 }
 const cache = new TtlCache(CACHE_MINUTES * 60_000);
@@ -319,7 +328,8 @@ async function cronRoute(req, res) {
   // start a profile only while there's time left to finish it
   const profiles = await tick({ cache, waitMs, deadline: start + budget - waitMs - 5000 });
   const gmail = await gmailPass({ deadline: start + budget - 15_000 });
-  return send(res, 200, { ok: true, profiles, gmail, stillDue: dueProfiles().length, ms: Date.now() - start });
+  const cleanup = cleanOrphans(); // data left by deleted profiles (src/cleanup.js)
+  return send(res, 200, { ok: true, profiles, gmail, cleanup, stillDue: dueProfiles().length, ms: Date.now() - start });
 }
 
 /**

@@ -215,7 +215,28 @@ export function decodeEntities(s) {
 
 /** HTML (possibly entity-encoded, as Greenhouse sends it) -> plain text, capped. */
 export function plainText(html, max = 6000) {
-  return stripHtml(decodeEntities(decodeEntities(html))).trim().slice(0, max);
+  return compactText(stripHtml(decodeEntities(decodeEntities(html))).trim(), max);
+}
+
+// Typographic marks -> plain ASCII. One ’ or — makes V8 keep the whole text at 2 bytes a character; most job texts
+// have one. Zero-width marks, emoji and their variation selectors are dropped.
+const ASCII_MARKS = {
+  '\u2018': "'", '\u2019': "'", '\u201a': "'", '\u2032': "'", '\u201c': '"', '\u201d': '"', '\u201e': '"', '\u2033': '"',
+  '\u2010': '-', '\u2011': '-', '\u2012': '-', '\u2013': '-', '\u2014': '-', '\u2015': '-', '\u2212': '-',
+  '\u2022': '*', '\u2023': '*', '\u2043': '*', '\u25aa': '*', '\u25cf': '*', '\u25e6': '*', '\u25a0': '*', '\u2219': '*',
+  '\u2026': '...', '\u2122': '(TM)', '\u2192': '->', '\u2190': '<-', '\u2713': 'v', '\u2714': 'v',
+  '\u00a0': ' ', '\u2002': ' ', '\u2003': ' ', '\u2007': ' ', '\u2009': ' ', '\u200a': ' ', '\u202f': ' ', '\u3000': ' ',
+};
+const MARKS = new RegExp(`[${Object.keys(ASCII_MARKS).join('')}]`, 'g');
+const DROP = /[\u200b-\u200d\u2060\ufeff\ufe0e\ufe0f]|\p{Extended_Pictographic}/gu;
+/**
+ * A job text as small as it can be held in memory (the company-board cache keeps ~30,000 of them): typographic marks
+ * made ASCII, cut to `max`, and copied so it is a flat 1-byte string when it can be (a slice would keep the whole
+ * original alive; V8 doesn't narrow a cleaned-up 2-byte string by itself).
+ */
+export function compactText(text, max = Infinity) {
+  const s = String(text ?? '').replace(MARKS, (c) => ASCII_MARKS[c]).replace(DROP, '').replace(/ {2,}/g, ' ').slice(0, max);
+  return /[^\x00-\xff]/.test(s) ? Buffer.from(s, 'utf8').toString('utf8') : Buffer.from(s, 'latin1').toString('latin1');
 }
 
 /** Find a pay range like "$150,000 - $190,000" or "$60–$75 per hour" in a description. */

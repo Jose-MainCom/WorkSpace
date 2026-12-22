@@ -57,6 +57,12 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   REFUSED (never allow job-board scraper actors). Quota = `GET /v2/users/me/limits` (free; user-keys `apifyLimits`,
   unit 'USD', in refreshQuotas + Check). Formats from Apify's docs; NOT tested live
 - `src/sources/boards.js` — per-ATS adapters, per-board cache + background refresh, discovery (`discoverFromJobs`) and name guessing (`guessCompany`)
+  Memory (2026-12-22 user request "reduce the memory usage"; the server was ~780 MB RSS): the board cache = ~32,000 tech
+  jobs from ~920 boards, ~160 M description chars = ~380 MB heap. normalize.js `compactText` (in `plainText`, so every
+  board text): typographic marks -> ASCII (one ’ made V8 store a text at 2 bytes a char: 88 % of them), emoji/zero-width
+  dropped, cut to 6000 and copied through Buffer (a 1-byte flat string; `.slice` kept the uncut original alive).
+  Search TTL cache: expired entries swept on set (≤ once a minute), CACHE_MAX_ENTRIES 200 (was 500, never swept);
+  `boardAllJobs` keeps BOARD_ALL_CACHE 10 whole boards (was 30). test/memory.test.js
 - `src/sources/websearch.js` — Google web results via Brave / SerpApi(engine=google) (`BRAVE_API_KEY`, `SERPAPI_KEY`;
   provider order brave, serpapi): `site:` queries per group (linkedin, indeed, ziprecruiter, boards, more), only single-job pages kept,
   title/company/location parsed from result title + URL. `wideOnly`: runs only when `opts.wide` (profile "Search now",
@@ -64,7 +70,11 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
 - `src/sites-cli.js` — `npm run sites -- list|add|guess|check|remove`
 - `src/store.js` — JSON-file collections (users, profiles, matches) in `DATA_DIR`, 0600, atomic writes
 - `src/auth.js` — scrypt passwords, HMAC-signed session cookie (no session store), hashed API tokens, login throttling, `ensureAdmin` (ADMIN_EMAIL/ADMIN_PASSWORD)
-- `src/api.js` — auth, profile, queue (`matches`) and admin routes; `src/profiles.js` — validation, profile→search options, cover letter/packet
+- `src/api.js` — auth, profile, queue (`matches`) and admin routes (profile DELETE = `deleteProfile`: its matches, its
+  share links, the owner's syncs into it and `gmail.profileId` -> null; Redis gets HDELs; test in vercel.test.js);
+  `src/cleanup.js` `cleanOrphans({dryRun})` (2026-12-22, leftovers of profiles deleted earlier): matches of missing
+  profiles (older than GRACE_MS 10 min: another instance's new profile), share links scoped to one, user syncs into
+  one; Gmail settings untouched. `GET|POST /api/admin/cleanup` (count / remove) -> Admin `#cleanupPanel`; /api/cron runs it; `src/profiles.js` — validation, profile→search options, cover letter/packet
 - `src/queue-filter.js` — Review & apply search/filter/sort (q with "phrases" and -exclude, platform, work, minFit,
   salary, since, sort) for `GET /api/profiles/:id/matches[.csv]` (+ `facets`, `matched`, `total`; `page`/`perPage` ->
   `page`, `pages`); UI toolbar + pager (`pg`, `renderPager`, per page in localStorage `jc.perPage`) in dashboard.js.
@@ -401,6 +411,26 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   Applied sync: background `markedApplied` writes `appliedEvent` to chrome.storage.local (also on a run's applied job);
   bridge.js listens -> page {jc:'from-ext', event:'applied', id} -> dashboard `appliedElsewhere` (dropRow, counts);
   the Auto apply panel also reloads its pool on `visibilitychange` (≥10 s apart). Extension 1.2.1
+  Sent but "needs you" (2026-12-21 user request: "submitted jobs sometimes not updated as applied"; ext 1.4.2):
+  background `saveApplied` = PATCH {status applied, from: [new, saved, skipped]} (api.js: `from` = only from those, so a
+  late one never takes back Interview…); a failure -> `pendingApplied` (storage.local) + alarm RETRY every minute ≤7
+  days (`retryApplied`, 404 = done, onStartup re-arms; ping returns `pending`, page `#aaPending`). `sentIds` {id: {at,
+  how sent|hand}} (≤2000): startRun never sends them again (re-sends the PATCH). `finishJob` returns handled and
+  upgrades a needs/error result to applied (counts it, closes that tab). content.js: DONE_TEXT wider + count-based
+  `confirmedSince(mark())` (more matches than before Submit, or another URL); `confirmSoon` 30×2 s, then `lateWatch`
+  (sessionStorage LATE, 15 min, survives navigation) -> 'auto-result' applied, else {type applied, confirmed}; the
+  person's own Submit on a run tab (countdown or "needs you") is watched too. Manual: `POST /api/profiles/:id/applied
+  {ids, undo?}` (new/saved/skipped -> applied, `appliedFrom`, `markedAt`; undo restores, drops appliedAt it set) <-
+  dashboard `markApplied` (run list needs/error rows: checkboxes + "✓ I applied", `#aaRunSel`; dialog `#aaMarked` from
+  the Apply step link "✓ Already applied to some of these?"; step 2 `#aaSelApplied`; flash Undo) + bridge cmd
+  'applied' (-> sentIds 'hand', run result applied) / 'unapplied'. `appliedElsewhere` now also PATCHes the server.
+  Switches / Yes-No buttons (same request: "switch button not filled"): fill.js `findSwitches` (role=switch, or a
+  lone checkbox with switch/toggle class; not cookie banners), `yesNoPairs` (two buttons Yes/No, no radios inside;
+  `pairValue` from aria-pressed/checked/selected or an extra class), `yesNoWant` (saved answer > YES_NO profile keys >
+  EEO yes/no > required policy when acknowledgePolicies), `fillYesNo` in fillPage (each decided once per page: a
+  person's flip stays); unknown ones -> openQuestions 'radio' [Yes, No] (`yn`) -> applyAnswers; requiredLeft counts
+  open required pairs; collectAnswers learns flipped switches / picked pairs (content.js click -> `yesNoTarget`).
+  Checked in headless Chrome on a fake form
   Cover letter files (2026-12-18, "can't attach the tailored letter"): `GET /api/matches/:id/cover-letter.pdf|docx|txt`
   (resume-doc.js `letterPdf`/`letterDocx`/`letterPlainText`, the resume's header; any job with `packet.coverLetter`,
   the profile's template too), named by profiles.js `coverLetterFileName(profile, match, kind)` (the uploaded resume's

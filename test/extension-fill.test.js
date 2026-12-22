@@ -182,3 +182,10 @@ test('basic fields and voluntary self-identification (2026-12-20: "Gender, Disab
   assert.equal(pick(dis, 'disability', { eeo: { disability: 'no' } }), dis[1]);
   assert.equal(pick(dis, 'disability', { eeo: { disability: 'yes' } }), dis[0]);
 });
+
+test('switches and Yes / No buttons read an answer as on / off (2026-12-21: "switch button not filled")', () => {
+  const { yesNoOf } = globalThis.JCFill;
+  for (const v of ['Yes', 'yes, I am', 'Y', 'true', 'on', '1']) assert.equal(yesNoOf(v), true, v);
+  for (const v of ['No', 'no thanks', 'N', 'false', 'off', '0']) assert.equal(yesNoOf(v), false, v);
+  for (const v of ['', null, undefined, 'Maybe', 'Not sure', 'Nope?']) assert.equal(yesNoOf(v), null, String(v));
+});

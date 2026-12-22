@@ -100,7 +100,13 @@ pages follow at once.
   job's restrictions, such as "no visa sponsorship".
 - When the site shows its "application received" page, it marks the job **applied** in Job Collector. You can also
   click **✓ Mark applied** in the sidebar. An open Job Collector page (⚡ Auto apply) takes the job off its lists at once
-  (bridge.js), and checks again whenever you come back to its tab.
+  (bridge.js), and checks again whenever you come back to its tab. The confirmation is watched for up to 15 minutes
+  after Submit, also when you click Submit yourself, and also in a run's tab left for you.
+- If Job Collector can't be reached at that moment, the "applied" is kept in the browser and sent again every minute
+  (for 7 days). A job this browser already sent is never sent again by a run.
+- **Toggle switches and Yes / No buttons** (1.4.2) are set like radio buttons: from your saved answer, else the
+  profile (sponsorship, work authorization, relocation, 18+…, a required privacy notice when Standard answers say
+  so). Others go to ✨ Smart answers. A switch or button you change yourself is never changed back, and is remembered.
 - Does nothing on LinkedIn, Indeed, ZipRecruiter, Glassdoor or Dice. Their terms forbid automated tools.
 
 ## Applying automatically (🤖 Start applying)
@@ -131,6 +137,10 @@ Rules it keeps:
 - **Daily limit** (25 by default) and the **countdown** are in the extension's Options. **■ Stop** in Job Collector
   stops the run; closing a job's tab skips that job; a job that takes over 4 minutes is skipped (10 more minutes while it waits on a CAPTCHA).
 - Keep Chrome open while it runs. You can use other tabs.
+- A job that ends in "needs you" although it was sent (the site's confirmation came late, or you finished it in its
+  tab) turns into "applied" by itself when the confirmation shows up. Otherwise, tick it in the run's list and click
+  **✓ I applied**, or use "✓ Already applied to some of these? Mark them applied" on the Apply step (also **✓
+  Applied** for ticked jobs in step 2). Marked jobs move to Applied and are never sent by a run.
 
 Setup, after updating: open `chrome://extensions` and click the extension's reload button, open its **Options** and
 click **Save** (this lets the Job Collector page talk to the extension), then reload the Job Collector page.

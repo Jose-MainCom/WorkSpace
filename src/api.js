@@ -13,7 +13,7 @@
 //   GET    /api/profiles/:id/matches?status=new     -> its apply queue (+ page, perPage -> page, pages; q, platform, work, minFit, salary, since, sort:
 //                                                      see queue-filter.js; facets = what the filter menus offer)
 //   GET    /api/profiles/:id/matches.csv?status=new -> the same as a CSV download (status may be a list; none = all)
-//   PATCH  /api/matches/:id   {status?, note?, coverLetter?, confirm?: [kind], unconfirm?: [kind]}  -> applied / skipped /
+//   PATCH  /api/matches/:id   {status?, from?: [status], note?, coverLetter?, confirm?: [kind], unconfirm?: [kind]}  -> applied / skipped /
 //                                                      interview …; edit the letter; "check first" reasons confirmed (or
 //                                                      not any more): all confirmed -> the job is ready to apply
 //   POST   /api/profiles/:id/confirm {items: [{id, kinds}]}  -> confirm reasons on many jobs at once (the same reason
@@ -37,6 +37,7 @@
 //                                                      "before you apply" check (apply-check.js). Never submits.
 //   GET|PUT /api/me/blocked-sites {sites}          -> job sites this account never searches (names or domains)
 //   POST   /api/profiles/:id/skip {ids, undo?}      -> ⚡ Auto apply: skip those jobs (new/saved -> skipped), or undo
+//   POST   /api/profiles/:id/applied {ids, undo?}   -> ⚡ Auto apply → Apply: mark those applied (new/saved/skipped), or undo
 //   POST   /api/profiles/:id/clear {status new|saved|skipped|'', q, platform, work, minFit, salary, since, keepOut, dryRun}
 //                                                   -> 🗑 remove those jobs (never applied ones); keepOut = later searches skip them
 //   DELETE /api/profiles/:id/cleared                -> let the cleared jobs come back in searches
@@ -57,6 +58,7 @@
 //   GET    /api/admin/users?status=pending          -> admin only
 //   PATCH  /api/admin/users/:id {status?, maxProfiles?}
 //   GET    /api/admin/overview
+//   GET|POST /api/admin/cleanup                     -> data left by deleted profiles: count it / remove it
 //   POST   /api/resume/parse  {filename, data (base64)} or {text}  -> skills, years, contact (file not stored)
 //   GET    /api/auth/providers                      -> { google } (no login needed)
 //   GET    /api/auth/google/start?mode=login|link|gmail, /api/auth/google/callback   (see google.js)
@@ -106,6 +108,7 @@ import { resumePdf, resumeDocx, resumePlainText, letterPdf, letterDocx, letterPl
 import { platformOf, normalizeUrl } from './normalize.js';
 import { hiddenMatch, blockedSites, cleanBlockedSites, KNOWN_SITES, MAX_BLOCKED } from './blocked-sites.js';
 import { activity } from './activity.js';
+import { cleanOrphans } from './cleanup.js';
 
 /** The sites hidden in a profile's queue: everyone's, plus its owner's own blocked sites. */
 const ownerBlocks = (p) => blockedSites(process.env, getDb().users.get(p.userId)?.blockedSites);
@@ -543,11 +546,7 @@ export async function handleApi(req, res, url, ctx) {
         }
         return json(res, 200, { profile: profileView(saved) }), true;
       }
-      if (seg.length === 3 && m === 'DELETE') {
-        profiles.remove(p.id);
-        matches.removeWhere((x) => x.profileId === p.id);
-        return json(res, 200, { ok: true }), true;
-      }
+      if (seg.length === 3 && m === 'DELETE') return json(res, 200, { ok: true, ...deleteProfile(p) }), true;
       if (seg[3] === 'skill-notes' && seg.length === 4 && m === 'POST') {
         if (ctx.rateLimited(`notes:${user.id}`, 6)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
         const body = await readJson(req);
@@ -634,6 +633,27 @@ export async function handleApi(req, res, url, ctx) {
           done.push(id);
         }
         return json(res, 200, { ids: done, status: undo === true ? 'restored' : 'skipped' }), true;
+      }
+      // ⚡ Auto apply → Apply: jobs the person applied to (a run that didn't hear the site's confirmation, or by hand)
+      // marked applied at once (new / saved / skipped -> applied), or undone right after
+      if (seg[3] === 'applied' && seg.length === 4 && m === 'POST') {
+        const { ids, undo } = await readJson(req, 200_000);
+        if (!Array.isArray(ids)) throw new UserError('ids: [id] expected.');
+        const done = [];
+        for (const id of [...new Set(ids.map(String))].slice(0, 1000)) {
+          const item = matches.get(id);
+          if (!item || item.profileId !== p.id) continue;
+          if (undo === true) {
+            if (item.status !== 'applied' || !item.appliedFrom) continue;
+            matches.update(id, { status: item.appliedFrom, appliedFrom: null, ...(item.appliedAt === item.markedAt && { appliedAt: null }), markedAt: null });
+          } else {
+            if (!['new', 'saved', 'skipped'].includes(item.status)) continue;
+            const at = new Date().toISOString();
+            matches.update(id, { status: 'applied', appliedFrom: item.status, statusBy: null, markedAt: at, ...(!item.appliedAt && { appliedAt: at }) });
+          }
+          done.push(id);
+        }
+        return json(res, 200, { ids: done, status: undo === true ? 'restored' : 'applied' }), true;
       }
       // settings changed (Tailor's number of added skills, the profile…): the prepared jobs checked again, free
       if (seg[3] === 'recheck' && seg.length === 4 && m === 'POST') {
@@ -846,7 +866,7 @@ export async function handleApi(req, res, url, ctx) {
     if (seg[1] === 'matches' && seg[2] && m === 'PATCH') {
       const item = matches.get(seg[2]);
       if (!item || !canAccess(user, profiles.get(item.profileId))) return json(res, 404, { error: 'No such match.' }), true;
-      const { status, note, coverLetter, opened, confirm, unconfirm } = await readJson(req, 20_000);
+      const { status, note, coverLetter, opened, confirm, unconfirm, from } = await readJson(req, 20_000);
       const patch = {};
       // "check first" reasons the person confirmed for this job (or takes back): the check's level follows
       if (Array.isArray(confirm) || Array.isArray(unconfirm)) Object.assign(patch, confirmPatch(item, confirm, unconfirm));
@@ -856,7 +876,9 @@ export async function handleApi(req, res, url, ctx) {
         if (!letter) throw new UserError('The cover letter is empty.');
         patch.packet = { ...item.packet, coverLetter: letter };
       }
-      if (status !== undefined) {
+      // `from`: change the status only when it is one of these now (the extension's "applied" can arrive late or twice:
+      // it never takes a job back from Interview, Offer…)
+      if (status !== undefined && !(Array.isArray(from) && !from.includes(item.status))) {
         if (!MATCH_STATUSES.includes(status)) throw new UserError(`Status must be one of ${MATCH_STATUSES.join(', ')}.`);
         patch.status = status;
         if (status !== item.status) patch.statusBy = null; // set by hand: not a reply's any more
@@ -887,6 +909,10 @@ export async function handleApi(req, res, url, ctx) {
           u = users.update(u.id, { maxProfiles: n });
         }
         return json(res, 200, { user: publicUser(u) }), true;
+      }
+      // Storage clean-up: jobs, share links and synced links of profiles that no longer exist
+      if (pathname === '/api/admin/cleanup' && (m === 'GET' || m === 'POST')) {
+        return json(res, 200, { ...cleanOrphans({ dryRun: m === 'GET' }), done: m === 'POST' }), true;
       }
       if (pathname === '/api/admin/overview' && m === 'GET') {
         const all = users.all();
@@ -958,6 +984,26 @@ function confirmPatch(item, confirm = [], unconfirm = []) {
   for (const k of (Array.isArray(confirm) ? confirm : []).slice(0, 20)) if (typeof k === 'string' && KIND.test(k) && !confirmed[k]) confirmed[k] = now;
   for (const k of (Array.isArray(unconfirm) ? unconfirm : []).slice(0, 20)) if (typeof k === 'string') delete confirmed[k];
   return { confirmed, ...(item.check && { check: withConfirmed(item.check, confirmed) }) };
+}
+
+/**
+ * A profile deleted with everything that only made sense with it, so nothing of it stays in storage (Redis on Vercel
+ * gets HDELs for each): its jobs, its share links (people syncing one see "The link was turned off"), the owner's
+ * synced links going into it, and the owner's Gmail alert import into it (then off).
+ */
+function deleteProfile(p) {
+  const { users, profiles, matches, shares } = getDb();
+  profiles.remove(p.id);
+  const jobs = matches.removeWhere((x) => x.profileId === p.id);
+  const links = shares.removeWhere((s) => s.profileId === p.id);
+  const owner = users.get(p.userId);
+  if (owner) {
+    const patch = {};
+    if ((owner.syncs || []).some((f) => f.profileId === p.id)) patch.syncs = owner.syncs.filter((f) => f.profileId !== p.id);
+    if (owner.gmail?.profileId === p.id) patch.gmail = { ...owner.gmail, profileId: null };
+    if (Object.keys(patch).length) users.update(owner.id, patch);
+  }
+  return { removed: { jobs, shareLinks: links } };
 }
 
 /**

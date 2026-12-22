@@ -212,7 +212,8 @@ export async function checkBoard(site, { all = false } = {}) {
 }
 
 // Every job on a board, not only the tech ones searches use: for finding one posting on its company's own board
-// (a "Manager, HRBP" job found elsewhere). A few boards kept for 30 minutes.
+// (a "Manager, HRBP" job found elsewhere). A few boards kept for 30 minutes (a big board is thousands of jobs).
+const ALL_CACHE_BOARDS = () => env('BOARD_ALL_CACHE', 10);
 const allCache = new Map(); // site id -> { jobs, at }
 export async function boardAllJobs(site) {
   const e = allCache.get(site.id);
@@ -220,7 +221,7 @@ export async function boardAllJobs(site) {
   const { jobs } = await limit(() => checkBoard(site, { all: true }));
   allCache.delete(site.id);
   allCache.set(site.id, { jobs, at: Date.now() });
-  while (allCache.size > 30) allCache.delete(allCache.keys().next().value);
+  while (allCache.size > ALL_CACHE_BOARDS()) allCache.delete(allCache.keys().next().value);
   return jobs;
 }
 

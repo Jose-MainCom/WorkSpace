@@ -151,6 +151,75 @@ test('data and logins survive a new instance; the admin is created once', async 
   assert.deepEqual((await cy.get('/api/profiles')).json.profiles, []);
 });
 
+test('a deleted profile leaves nothing in Redis: its jobs, its share links, syncs and the Gmail import into it', async () => {
+  const admin = client(base);
+  await admin.post('/api/auth/login', { email: 'boss@example.com', password: 'boss-password-123' });
+  const cy = client(base);
+  assert.equal((await cy.post('/api/auth/login', { email: 'cy@example.com', password: 'cy-password-123' })).status, 200);
+  const p = (await cy.post('/api/profiles', { label: 'Gone soon', fullName: 'Cy Test', email: 'cy@example.com', skills: 'react' })).json.profile;
+  const keep = (await cy.post('/api/profiles', { label: 'Kept', fullName: 'Cy Test', email: 'cy@example.com', skills: 'react' })).json.profile;
+  const csv = 'title,company,url\nReact Engineer,Acme,https://boards.greenhouse.io/acme/jobs/1\nReact Developer,Birch,https://jobs.lever.co/birch/2\n';
+  assert.equal((await cy.post(`/api/profiles/${p.id}/import`, { text: csv })).json.added, 2);
+  assert.equal((await cy.post('/api/shares', { profileId: p.id })).status, 201);
+  const kept = (await cy.post('/api/shares', { profileId: keep.id })).json.share;
+  // the admin's link, synced into the profile; Gmail alerts go into it too
+  await admin.post('/api/profiles', { label: 'Boss', fullName: 'Boss', email: 'boss@example.com', skills: 'react' });
+  const token = (await admin.post('/api/shares', {})).json.share.token;
+  assert.equal((await cy.post('/api/shares/sync', { link: token, profileId: p.id })).status, 200);
+  const { unpackValue } = await import('../src/store.js');
+  const users = kv.get('jc:users');
+  const [cyId, raw] = [...users].find(([, v]) => unpackValue(v).email === 'cy@example.com');
+  users.set(cyId, JSON.stringify({ ...unpackValue(raw), gmail: { status: 'ok', email: 'cy@example.com', profileId: p.id } }));
+  run(['INCR', 'jc:users:rev']);
+
+  const r = await cy.del(`/api/profiles/${p.id}`);
+  assert.equal(r.status, 200, r.body);
+  assert.deepEqual(r.json.removed, { jobs: 2, shareLinks: 1 });
+  const stored = (name) => [...(kv.get(`jc:${name}`) || new Map()).values()].map(unpackValue);
+  assert.ok(!stored('profiles').some((x) => x.id === p.id));
+  assert.ok(!stored('matches').some((x) => x.profileId === p.id), 'its jobs are deleted (HDEL)');
+  assert.deepEqual(stored('shares').filter((x) => x.ownerId === unpackValue(users.get(cyId)).id).map((x) => x.id), [kept.id], 'its share link is gone, the other stays');
+  const cyNow = unpackValue(users.get(cyId));
+  assert.deepEqual([cyNow.syncs, cyNow.gmail.profileId], [[], null]);
+});
+
+test('Admin → Storage clean-up: what profiles deleted earlier left in Redis is counted, then removed', async () => {
+  const admin = client(base);
+  await admin.post('/api/auth/login', { email: 'boss@example.com', password: 'boss-password-123' });
+  const { unpackValue, packValue } = await import('../src/store.js');
+  // left by a profile deleted before the clean-up existed: two jobs, a share link, a synced link (and Gmail, kept)
+  const old = new Date(Date.now() - 3600_000).toISOString();
+  const recent = new Date().toISOString();
+  const job = (id, at) => ({ id, profileId: 'gone-profile', status: 'new', job: { title: 'React Engineer', company: 'Acme', url: `https://example.com/${id}` }, createdAt: at, updatedAt: at });
+  kv.get('jc:matches').set('orphan-1', packValue(job('orphan-1', old)));
+  kv.get('jc:matches').set('orphan-2', packValue(job('orphan-2', old)));
+  kv.get('jc:matches').set('orphan-new', packValue(job('orphan-new', recent))); // maybe another instance's new profile
+  kv.get('jc:shares').set('orphan-share', packValue({ id: 'orphan-share', token: 'tok', ownerId: 'x', profileId: 'gone-profile', createdAt: old, updatedAt: old }));
+  const users = kv.get('jc:users');
+  const [cyId, raw] = [...users].find(([, v]) => unpackValue(v).email === 'cy@example.com');
+  users.set(cyId, JSON.stringify({ ...unpackValue(raw), syncs: [{ token: 'tok', profileId: 'gone-profile' }], gmail: { status: 'ok', profileId: 'gone-profile' } }));
+  for (const c of ['matches', 'shares', 'users']) run(['INCR', `jc:${c}:rev`]);
+  const jobsBefore = kv.get('jc:matches').size;
+
+  const cy = client(base);
+  await cy.post('/api/auth/login', { email: 'cy@example.com', password: 'cy-password-123' });
+  assert.equal((await cy.get('/api/admin/cleanup')).status, 403, 'admins only');
+  let r = await admin.get('/api/admin/cleanup');
+  assert.deepEqual([r.json.jobs, r.json.shareLinks, r.json.syncs, r.json.done], [2, 1, 1, false]);
+  assert.ok(r.json.bytes > 200);
+  assert.equal(kv.get('jc:matches').size, jobsBefore, 'counting changes nothing');
+
+  r = await admin.post('/api/admin/cleanup', {});
+  assert.deepEqual([r.json.jobs, r.json.shareLinks, r.json.syncs, r.json.done], [2, 1, 1, true]);
+  assert.ok(!kv.get('jc:matches').has('orphan-1') && !kv.get('jc:matches').has('orphan-2') && !kv.get('jc:shares').has('orphan-share'));
+  assert.ok(kv.get('jc:matches').has('orphan-new'), 'a job written in the last minutes is left for later');
+  const cyNow = unpackValue(users.get(cyId));
+  assert.deepEqual([cyNow.syncs, cyNow.gmail.profileId], [[], 'gone-profile'], 'Gmail settings are not touched');
+  assert.deepEqual((await admin.get('/api/admin/cleanup')).json.jobs, 0);
+  kv.get('jc:matches').delete('orphan-new');
+  run(['INCR', 'jc:matches:rev']);
+});
+
 test('changes made by another instance show up; unchanged collections are not reloaded', async () => {
   const admin = client(base);
   await admin.post('/api/auth/login', { email: 'boss@example.com', password: 'boss-password-123' });

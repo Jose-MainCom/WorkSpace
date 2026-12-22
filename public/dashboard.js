@@ -1299,6 +1299,8 @@
     $('aaSelGo').textContent = conf ? `Confirm selected (${conf})…` : 'Confirm selected';
     $('aaSelSkip').disabled = !n;
     $('aaSelSkip').textContent = n ? `Skip selected (${n})` : 'Skip selected';
+    $('aaSelApplied').disabled = !n;
+    $('aaSelApplied').textContent = n ? `✓ Applied (${n})` : '✓ Applied';
     $('aaSelAll').disabled = !all || n >= all;
     $('aaSelNone').disabled = !n;
   }
@@ -1320,6 +1322,7 @@
   });
   $('aaSelAll').onclick = () => { for (const m of pickable()) aa.selected.add(m.id); syncPicks(); };
   $('aaSelNone').onclick = () => { aa.selected.clear(); syncPicks(); };
+  $('aaSelApplied').onclick = () => markApplied([...aa.selected]).catch((err) => flash(err.message, true));
   /** A job applied to (or no longer to apply to): its row leaves the lists; tiles and counters follow. */
   function dropRow(id) {
     aa.selected.delete(id);
@@ -1516,7 +1519,7 @@
   // each company form in a background tab, fills it, attaches the tailored resume and submits it after a countdown.
   // A CAPTCHA pauses the run until the person solves it in that tab (run.waiting); questions it can't answer and errors
   // are left open for the person. LinkedIn / Indeed / ZipRecruiter forms are never submitted.
-  const ext = { pending: new Map(), n: 0, run: null, info: null, view: 'choices', seenApplied: new Set() };
+  const ext = { pending: new Map(), n: 0, run: null, info: null, view: 'choices', seenApplied: new Set(), picked: new Set() };
   window.addEventListener('message', (e) => {
     if (e.source !== window || e.origin !== location.origin || e.data?.jc !== 'from-ext') return;
     const m = e.data;
@@ -1527,12 +1530,20 @@
     if (m.event === 'run') onAutoRun(m.run);
     if (m.event === 'applied' && m.id) appliedElsewhere([String(m.id)]);
   });
-  /** Jobs marked applied outside this page (the extension's panel, a confirmation page, a run): out of the lists. */
-  function appliedElsewhere(ids) {
+  /**
+   * Jobs marked applied outside this page (the extension's panel, a confirmation page, a run): out of the lists. The
+   * page tells Job Collector too (its own login, not the extension's token): a job this page still holds as new /
+   * saved / skipped is saved as applied, so it can't come back if the extension's request didn't get through. `from`
+   * keeps it harmless (never back from Interview…). `saved`: this page already saved them.
+   */
+  function appliedElsewhere(ids, { saved = false } = {}) {
     let changed = false;
     for (const id of ids) {
       if (ext.seenApplied.has(id)) continue;
       ext.seenApplied.add(id);
+      if (!saved && ['new', 'saved', 'skipped'].includes(matchesById[id]?.status)) {
+        api(`/api/matches/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status: 'applied', from: ['new', 'saved', 'skipped'] } }).catch(() => {});
+      }
       if (matchesById[id]) matchesById[id] = { ...matchesById[id], status: 'applied' };
       dropRow(id);
       changed = true;
@@ -1606,7 +1617,8 @@
         <div class="aa-split-bar">${seg(j.eligible.length, 'auto', 'Sent for you')}${seg(j.yours.length, 'you', 'You apply')}${seg(j.blocked.length, 'stop', 'Need you first')}</div>
         <div class="aa-legend"><span><i class="auto"></i>🤖 ${j.eligible.length} can be sent for you</span><span><i class="you"></i>✋ ${j.yours.length} you apply to yourself${formTodo(j).length ? ` <button type="button" class="aa-link" data-findforms title="Looks for the same jobs on the companies' own Greenhouse, Lever, Ashby and Workable boards (free)">🔎 find their company forms</button>`
           : paidTodo(j).length ? ` <button type="button" class="aa-link" data-findforms="paid" title="Asks Google for Jobs for each job's apply links and keeps the company's own Greenhouse, Lever, Ashby or Workable form (same company and title only). One SerpApi request a job: your key, else the server's">🔎 ask Google for Jobs too (${paidTodo(j).length} credits)</button>` : ''}</span>
-          <span><i class="stop"></i>⛔ ${j.blocked.length} need you first${j.blocked.length ? ' <button type="button" class="aa-link" data-go="2">see why</button>' : ''}</span></div>`
+          <span><i class="stop"></i>⛔ ${j.blocked.length} need you first${j.blocked.length ? ' <button type="button" class="aa-link" data-go="2">see why</button>' : ''}</span></div>
+        <p class="aa-lastrun"><button type="button" class="aa-link" data-marked>✓ Already applied to some of these? Mark them applied</button>${lastRunLink()}</p>`
       : '<p class="aa-lead">No prepared jobs yet. <button type="button" class="btn" data-go="1">← 1 · Prepare</button></p>';
     $('aaAutoN').textContent = String(j.eligible.length);
     const guide = applyModeList().length;
@@ -1622,8 +1634,17 @@
   // …and those Google for Jobs wasn't asked about yet (for the form or the description): one credit each
   const paidTodo = (j) => j.yours.filter((m) => !autoUrl(m) && !recentDays(m.formLookup?.paidAt) && !/Google for Jobs/.test(m.descFrom || '')
     && !(m.descLookup && !m.descLookup.found && recentDays(m.descLookup.at)));
+  // the last run's results (kept by the extension until the next run) after the page was reloaded
+  const lastRunLink = () => {
+    const r = ext.info?.run;
+    if (!r || r.active || !r.results?.length) return '';
+    const left = r.results.filter((x) => x.status !== 'applied').length;
+    return ` · <button type="button" class="aa-link" data-lastrun>Last run: ${r.results.length - left} applied${left ? `, ${left} need you` : ''}</button>`;
+  };
   let formsBusy = false;
   $('aaSplit').addEventListener('click', async (e) => {
+    if (e.target.closest('[data-marked]')) { openMarked(); return; }
+    if (e.target.closest('[data-lastrun]')) { ext.view = 'run'; onAutoRun(ext.info.run); return; }
     const btn = e.target.closest('[data-findforms]');
     if (!btn || formsBusy) return;
     const paid = btn.dataset.findforms === 'paid';
@@ -1679,9 +1700,12 @@
     $('aaExt').innerHTML = `<span class="dot on"></span> Extension connected · <b>${left}</b> of ${i.limit} left today`;
   }
   async function checkExt() {
+    const had = Boolean(ext.info?.run);
     try { ext.info = await extCall('ping'); } catch (err) { ext.info = { error: err.message }; }
     renderExt();
     if (ext.info?.run?.active && !ext.run) { ext.view = 'run'; onAutoRun(ext.info.run); }
+    else if (!had && ext.info?.run && ext.view !== 'run' && !$('autoApply').hidden && aa.step === 3) renderApply(); // its "Last run" link
+    renderPending();
   }
   function onAutoRun(run) {
     ext.run = run;
@@ -1711,12 +1735,22 @@
       + `<div class="aa-tile warn"><b>${n('needs')}</b><span>✋ Needs you</span></div><div class="aa-tile bad"><b>${n('error')}</b><span>⚠ Error</span></div>`
       + `<div class="aa-tile"><b>${Math.max(0, run.total - run.done)}</b><span>⏳ To go</span></div>`;
     const label = { applied: ['ok', '✓ Applied'], needs: ['warn', '✋ Needs you'], error: ['bad', '⚠ Error'] };
+    // "needs you" / "error" rows: sent them yourself? Tick them (or ✓ on the row) and mark them applied
+    const open = new Set(run.results.filter((r) => r.status !== 'applied').map((r) => r.id));
+    for (const id of ext.picked) if (!open.has(id)) ext.picked.delete(id);
     $('aaAutoList').innerHTML = run.results.slice().reverse().map((r) => {
       const [cls, text] = label[r.status] || ['', r.status];
       const m = matchesById[r.id];
-      return `<li class="aa-job ${cls}">${fitRing(m?.job?.fit ?? null)}<div class="aa-job-main"><b>${esc(r.title)}</b><div class="meta">${esc(r.company || '')}</div>
-        ${r.reason ? `<p class="reason">${esc(r.reason)}</p>` : ''}</div><div class="aa-job-side"><span class="pill chk ${cls}">${text}</span></div></li>`;
+      const pick = open.has(r.id);
+      const picked = pick && ext.picked.has(r.id);
+      return `<li class="aa-job ${cls}${pick ? ' pickable' : ''}${picked ? ' picked' : ''}" data-id="${esc(r.id)}">
+        ${pick ? `<label class="aa-pick" title="Select"><input type="checkbox" data-rpick ${picked ? 'checked' : ''} aria-label="Select ${esc(r.title)}"></label>` : ''}
+        ${fitRing(m?.job?.fit ?? null)}<div class="aa-job-main"><b>${esc(r.title)}</b><div class="meta">${esc(r.company || '')}</div>
+        ${r.reason ? `<p class="reason">${esc(r.reason)}</p>` : ''}</div><div class="aa-job-side"><span class="pill chk ${cls}">${text}</span>
+        ${pick ? '<button type="button" class="btn small aa-mark" data-rapplied title="You sent it yourself (or the site confirmed it by email): mark it applied">✓ I applied</button>' : ''}</div></li>`;
     }).join('');
+    syncRunPicks(open.size);
+    renderPending();
     // applied jobs leave New / Saved
     appliedElsewhere(run.results.filter((r) => r.status === 'applied').map((r) => r.id));
     if (!run.active) { if (queueProfile) showQueue(queueProfile.id).catch(() => {}); return; }
@@ -1724,6 +1758,129 @@
     clearTimeout(ext.poll);
     ext.poll = setTimeout(() => extCall('ping').then((i) => { ext.info = i; onAutoRun(i.run); }).catch(() => {}), 5000);
   }
+  // ---- marking jobs applied by hand (the run left them for the person, or the extension's "applied" got lost)
+  function syncRunPicks(open = ext.run ? ext.run.results.filter((r) => r.status !== 'applied').length : 0) {
+    $('aaRunSel').hidden = !open;
+    const n = ext.picked.size;
+    $('aaRunN').textContent = `${n} selected of ${open}`;
+    $('aaRunApplied').disabled = !n;
+    $('aaRunApplied').textContent = n ? `✓ Mark ${plural(n, 'job')} applied` : '✓ Mark selected applied';
+    $('aaRunAll').disabled = !open || n >= open;
+    $('aaRunNone').disabled = !n;
+  }
+  $('aaAutoList').addEventListener('change', (e) => {
+    const box = e.target.closest('[data-rpick]');
+    if (!box) return;
+    const li = box.closest('[data-id]');
+    if (box.checked) ext.picked.add(li.dataset.id); else ext.picked.delete(li.dataset.id);
+    li.classList.toggle('picked', box.checked);
+    syncRunPicks();
+  });
+  $('aaAutoList').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-rapplied]');
+    if (b) markApplied([b.closest('[data-id]').dataset.id]).catch((err) => flash(err.message, true));
+  });
+  $('aaRunAll').onclick = () => {
+    for (const r of ext.run?.results || []) if (r.status !== 'applied') ext.picked.add(r.id);
+    if (ext.run) onAutoRun(ext.run);
+  };
+  $('aaRunNone').onclick = () => { ext.picked.clear(); if (ext.run) onAutoRun(ext.run); };
+  $('aaRunApplied').onclick = () => markApplied([...ext.picked]).catch((err) => flash(err.message, true));
+  // applications the extension sent that Job Collector hasn't heard of yet (it keeps trying every minute)
+  function renderPending() {
+    const n = ext.info?.pending || 0;
+    $('aaPending').hidden = !n;
+    if (n) $('aaPending').textContent = `⏳ ${plural(n, 'sent application')} not marked applied here yet: the extension keeps telling Job Collector every minute${ext.info.pendingError ? ` (last answer: ${ext.info.pendingError})` : ''}. They are never sent twice.`;
+  }
+
+  /**
+   * ✓ Applied, by hand: saved in Job Collector (this profile's jobs at once, others one by one), out of the lists, and
+   * the extension told (its run's results follow; it never sends them). Undo right after puts them back.
+   */
+  async function markApplied(ids, what = '') {
+    ids = [...new Set(ids.filter(Boolean))];
+    if (!ids.length) return;
+    const before = Object.fromEntries(ids.map((id) => [id, matchesById[id]?.status || 'new']));
+    let bulk = [];
+    if (queueProfile) {
+      try {
+        bulk = (await api(`/api/profiles/${encodeURIComponent(queueProfile.id)}/applied`, { method: 'POST', body: { ids } })).ids;
+      } catch (err) {
+        if (err.status === 404 && /unknown endpoint/i.test(err.message)) throw new Error('The server is running older code than this page: restart it (stop it, then run "npm start" again) and reload the page.');
+        throw err;
+      }
+    }
+    const done = [...bulk];
+    for (const id of ids.filter((x) => !bulk.includes(x))) { // another profile's job (an older run), or already applied
+      try {
+        const r = await api(`/api/matches/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status: 'applied', from: ['new', 'saved', 'skipped'] } });
+        if (r.match?.status === 'applied') { matchesById[id] = r.match; done.push(id); }
+      } catch { /* removed meanwhile */ }
+    }
+    if (!done.length) { flash('Nothing to mark: those jobs are already applied or gone.'); return; }
+    for (const id of done) { ext.picked.delete(id); ext.seenApplied.delete(id); }
+    extCall('applied', { ids: done }).then((info) => { if (info) onAutoRun(info); }).catch(() => {});
+    appliedElsewhere(done, { saved: true });
+    if (aa.step === 2) { renderReasons(); if (!$('aaList').querySelector('li[data-id]')) renderReview(); }
+    const one = done.length === 1 ? matchesById[done[0]]?.job : null;
+    flash(`✓ Marked ${one ? `"${one.title}"` : plural(done.length, 'job')} applied${what}.`, false, 12000, bulk.length ? {
+      label: 'Undo',
+      run: async () => {
+        try {
+          const u = await api(`/api/profiles/${encodeURIComponent(queueProfile.id)}/applied`, { method: 'POST', body: { ids: bulk, undo: true } });
+          for (const id of u.ids) { if (matchesById[id]) matchesById[id] = { ...matchesById[id], status: before[id] }; ext.seenApplied.delete(id); }
+          extCall('unapplied', { ids: u.ids }).catch(() => {});
+          counts();
+          await loadMatches().catch(() => {});
+          if (aa.step === 2) renderReview();
+          if (aa.step === 3) renderApply();
+          flash(`${plural(u.ids.length, 'job')} back.`);
+        } catch (err) { flash(err.message, true); }
+      },
+    } : undefined);
+  }
+
+  // the dialog: any job still listed in Auto apply (new / saved), searched and ticked
+  const amk = { picked: new Set() };
+  const amkShown = () => {
+    const q = $('amkFind').value.trim().toLowerCase();
+    return aaCandidates().filter((m) => !q || `${m.job.title} ${m.job.company || ''}`.toLowerCase().includes(q)).sort(byBest);
+  };
+  function renderMarked() {
+    const list = amkShown();
+    $('amkList').innerHTML = list.length ? list.map((m) => `<li><label><input type="checkbox" data-id="${esc(m.id)}" ${amk.picked.has(m.id) ? 'checked' : ''}>
+      <span><b>${esc(m.job.title)}</b><span class="meta"> · ${esc(m.job.company || '')}</span></span>
+      <span class="meta">${esc(m.check ? ({ ready: 'ready', review: 'check first', blocked: 'needs you' }[m.check.level] || '') : 'not prepared')}</span></label></li>`).join('')
+      : '<li class="meta">No jobs match.</li>';
+    $('amkN').textContent = `${amk.picked.size} selected`;
+    $('amkGo').disabled = !amk.picked.size;
+    $('amkGo').textContent = amk.picked.size ? `✓ Mark ${plural(amk.picked.size, 'job')} applied` : 'Mark applied';
+  }
+  function openMarked() {
+    amk.picked = new Set();
+    $('amkFind').value = '';
+    renderMarked();
+    $('aaMarked').showModal();
+    $('amkFind').focus();
+  }
+  $('amkFind').addEventListener('input', renderMarked);
+  $('amkList').addEventListener('change', (e) => {
+    const id = e.target.dataset?.id;
+    if (!id) return;
+    if (e.target.checked) amk.picked.add(id); else amk.picked.delete(id);
+    $('amkN').textContent = `${amk.picked.size} selected`;
+    $('amkGo').disabled = !amk.picked.size;
+    $('amkGo').textContent = amk.picked.size ? `✓ Mark ${plural(amk.picked.size, 'job')} applied` : 'Mark applied';
+  });
+  $('amkAll').onclick = () => { for (const m of amkShown()) amk.picked.add(m.id); renderMarked(); };
+  $('amkNone').onclick = () => { amk.picked.clear(); renderMarked(); };
+  $('amkCancel').onclick = () => $('aaMarked').close();
+  $('amkGo').onclick = async () => {
+    const ids = [...amk.picked];
+    $('aaMarked').close();
+    try { await markApplied(ids); renderApply(); } catch (err) { flash(err.message, true); }
+  };
+
   $('aaAutoWarn').onchange = () => renderApply();
   $('aaAutoGo').onclick = async () => {
     const { eligible } = autoJobs();
@@ -3148,6 +3305,7 @@
       b.classList.toggle('on', b.dataset.v === adminStatus);
       b.onclick = () => { adminStatus = b.dataset.v; showAdmin(); };
     });
+    showCleanup();
     const { users } = await api(`/api/admin/users${adminStatus ? `?status=${adminStatus}` : ''}`);
     $('userRows').innerHTML = users.map((u) => {
       const actions = u.role === 'admin' ? '<span class="meta">admin</span>' : [
@@ -3163,6 +3321,27 @@
       </tr>`;
     }).join('') || '<tr><td colspan="7" class="off">No accounts here.</td></tr>';
   }
+  // Storage clean-up (GET counts, POST removes): data left by deleted profiles
+  const kb = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+  const leftText = (c) => [c.jobs && plural(c.jobs, 'job'), c.shareLinks && plural(c.shareLinks, 'share link'), c.syncs && plural(c.syncs, 'synced link')].filter(Boolean).join(', ');
+  async function showCleanup() {
+    try {
+      const c = await api('/api/admin/cleanup');
+      const what = leftText(c);
+      $('cleanupInfo').textContent = what ? `Left by deleted profiles: ${what} (about ${kb(c.bytes)}).` : 'Nothing left by deleted profiles.';
+      $('cleanupGo').disabled = !what;
+    } catch (e) { $('cleanupInfo').textContent = e.message; }
+  }
+  $('cleanupGo').onclick = async () => {
+    if (!confirm('Remove the data left by deleted profiles? This can\'t be undone.')) return;
+    $('cleanupGo').disabled = true;
+    try {
+      const c = await api('/api/admin/cleanup', { method: 'POST', body: {} });
+      flash(leftText(c) ? `Removed ${leftText(c)}.` : 'Nothing to remove.');
+    } catch (e) { flash(e.message, true); }
+    showCleanup();
+  };
+
   $('userRows').addEventListener('click', async (e) => {
     const b = e.target.closest('[data-user]');
     if (!b) return;

@@ -763,7 +763,19 @@ button.aa-tile:hover { border-color: var(--line-2); }
 /* ⚡ Auto apply → Check first: confirm reasons (picked jobs, or every job with the same reason) -> Ready */
 .aa-selbar { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; margin-bottom: 10px; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--panel-2); }
 .aa-selbar[hidden] { display: none; }
-.aa-selbar #aaSelSkip { margin-left: auto; }
+.aa-selbar #aaSelApplied { margin-left: auto; }
+.aa-selbar #aaRunApplied { margin-left: auto; }
+.aa-run .aa-selbar { margin: 10px 0 8px; }
+.aa-job .aa-mark { margin-top: 4px; }
+.aa-pending { margin: 10px 0 0; padding: 8px 12px; border-radius: var(--radius-sm); font-size: 13px; background: var(--warn-tint); border: 1px solid var(--warn-line); }
+.aa-pending[hidden] { display: none; }
+.aa-lastrun { margin-top: 8px; font-size: 13px; }
+.amk-find { width: 100%; margin: 10px 0 8px; }
+.amk-list { list-style: none; margin: 0 0 12px; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 46vh; overflow: auto; }
+.amk-list label { display: grid; grid-template-columns: 20px 1fr auto; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); font-size: 13px; cursor: pointer; }
+.amk-list label:has(input:checked) { border-color: var(--accent); background: var(--panel-2); }
+.amk-list input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.amk-list .meta { white-space: nowrap; }
 .aa-job.pickable { grid-template-columns: 22px 58px 1fr auto; }
 .aa-pick { display: flex; align-items: center; height: 58px; cursor: pointer; }
 .aa-pick input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); cursor: pointer; }
@@ -976,3 +988,8 @@ body.loading .topbar::after { content: ''; position: absolute; left: 0; right: 0
 .empty::before { content: attr(data-icon); display: block; font-size: 28px; margin-bottom: 6px; opacity: .8; }
 .empty:not([data-icon])::before { content: '🗂'; }
 @media (max-width: 1000px) { .activity { grid-template-columns: 1fr; } }
+
+/* Admin → Storage clean-up */
+.cleanup-panel { margin-top: 20px; }
+.cleanup-panel h3 { margin: 0 0 6px; }
+.cleanup-panel #cleanupInfo { margin: 10px 0 12px; }
