@@ -267,6 +267,22 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   apply-check's 'skillgap' uses `skillGapAt(resume.addLimit)`) in the tailored resume's skills (`resume.added`, a changes line, check warning "Added to your tailored resume").
     Auto bid = profile `auto.tailor` off|letter|all + `auto.tailorMax`: `queueJobs` marks the best new matches
   `tailorPending` (+ keeps `description`), `tick()` runs `tailorPendingMatches({deadline})`. Never submits anything
+- `src/ats-score.js` — ATS match (2026-12-22 user request "add the ATS match score"; pure, free): `atsKeywords` = the
+  posting's catalog skills (title/tags 2, description 1; nice-to-haves / other choices left out via skills.js
+  `optionalSkills`), the title's role words (`roleWords`, level words dropped, 2), the tailoring's "words to use" that
+  aren't skills (phrases ≤ 4 words, 1); `scoreText` (detectSkills + titles.js `titleWords`, phrases contiguous) ->
+  `atsFor(profile, match)` = `match.ats` {v, sig, before (profile.resumeText), after (match.resume.text), found, missing,
+  gained, keywords}. Set by tailorMatch (saveTailored), prepare, recheck, profile PUT (new resume), resume refresh;
+  `atsUpdate` writes only when `sig` (FNV of the inputs) changed. `POST /api/profiles/:id/ats {ids?}` fills in older
+  tailored jobs (dashboard `fillAts` after each list load / Tailor box). UI: `atsChip` ("ATS 67 → 100%") on queue cards
+  + Review rows (`[data-ats-for]`), `atsBox` bars + "Added by tailoring" / "Still missing" in the Tailor box. An
+  estimate (most ATSs don't score). Title keyword = all role words inside ONE title-like piece (a line or a part
+  between | • · — of ≤ 8 words, not a sentence). Checks (ATS_V 2, user "yes, add" 2026-12-22): `atsChecks` ->
+  `ats.checks` [{kind title|years|readable, ok, text}]: the job's role among `resumeTitles` (title line under the name,
+  parseExperience titles, "Title — Company — Dates" lines), `requiredYears` vs profile.yearsExperience else the resume's
+  dates, `resumeReadability` (little text = scanned, garbled chars, s p a c e d letters, run-together words, no
+  section headings, no email; also returned by `POST /api/resume/parse` as `readability` -> editor warning). Chip
+  "· ⚠ n", Tailor box list. test/ats-score.test.js
 - `src/apply-check.js` — ⚡ Auto apply (Review & apply): `applyCheck(profile, match)` -> `match.check` {level ready|review|
   blocked, blockers, warnings (`SOFT_WARNINGS` skills/shortdesc still = ready; years, worktype, location, salary, clearance, citizenship, sponsorship, degree,
   certification, travel, language, shift, drug), study, how (where/how to apply per site)}. Saving a profile (PUT) re-fits its new/saved jobs (`refitJob`, resume

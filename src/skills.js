@@ -169,7 +169,7 @@ const HEADING = (line) => line.length <= 60 && (/:\s*$/.test(line) || !/[.,;]/.t
  * Description-only skills the candidate doesn't need to show: the ones in "nice to have" lines (or under such a
  * heading), and the alternatives on a line that offers a choice ("React, Angular or Vue") when they have one of them.
  */
-function optionalSkills(description, candidate) {
+export function optionalSkills(description, candidate) {
   const out = new Set();
   let nice = false;
   // the description's own lines (HTML blocks become lines), then its sentences

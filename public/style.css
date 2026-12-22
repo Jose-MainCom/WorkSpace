@@ -1026,3 +1026,30 @@ body.loading .topbar::after { content: ''; position: absolute; left: 0; right: 0
 .cleanup-panel { margin-top: 20px; }
 .cleanup-panel h3 { margin: 0 0 6px; }
 .cleanup-panel #cleanupInfo { margin: 10px 0 12px; }
+
+/* ATS match: the posting's keywords found in the resume, before → after tailoring (dashboard atsChip / atsBox) */
+.pill.ats { font-weight: 600; font-variant-numeric: tabular-nums; border: 1px solid var(--line-2); background: var(--panel); color: var(--text-2); }
+.pill.ats.hi { background: var(--ok-tint); color: var(--ok); border-color: var(--ok-line); }
+.pill.ats.mid { background: var(--warn-tint); color: var(--warn); border-color: var(--warn-line); }
+.pill.ats.lo { background: var(--err-tint); color: var(--err); border-color: var(--err-line); }
+.ats-slot:empty { display: none; }
+.ats-box { margin: 4px 0 12px; }
+.ats-box:empty { display: none; }
+.ats-box h4 .meta { font-weight: 400; }
+.ats-rows { display: grid; gap: 6px; max-width: 520px; margin: 6px 0 8px; }
+.ats-row { display: grid; grid-template-columns: 120px 1fr 44px; align-items: center; gap: 10px; font-size: 13px; color: var(--text-2); }
+.ats-row b { text-align: right; font-variant-numeric: tabular-nums; color: var(--text); }
+.ats-bar { height: 8px; border-radius: 999px; background: var(--panel-3); overflow: hidden; }
+.ats-bar i { display: block; height: 100%; border-radius: 999px; background: var(--muted); }
+.ats-row.after .ats-bar i.hi { background: var(--ok); }
+.ats-row.after .ats-bar i.mid { background: var(--warn); }
+.ats-row.after .ats-bar i.lo { background: var(--err); }
+.ats-row.before .ats-bar i { background: var(--line-2); }
+.ats-checks { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; }
+.ats-checks li { display: flex; gap: 8px; font-size: 13px; line-height: 1.4; color: var(--text-2); }
+.ats-checks li span { flex: none; width: 16px; font-weight: 700; }
+.ats-checks li.ok span { color: var(--ok); }
+.ats-checks li.warn { color: var(--text); }
+.ats-checks li.warn span { color: var(--warn); }
+.site-msg.warn { background: var(--warn-tint); border: 1px solid var(--warn-line); border-radius: 8px; padding: 8px 10px; color: var(--text); }
+.site-msg.warn ul { margin: 4px 0 0; padding-left: 18px; }

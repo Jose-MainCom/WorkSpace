@@ -583,6 +583,11 @@
     $('pResumeMsg').className = 'site-msg';
     $('pResumeMsg').textContent = `Found ${r.skills.length} skills${r.years != null ? `, ${r.years} years (${r.level})` : ''}.`
       + ` Top 10 went into Skills, the rest into Other skills.${filled.length ? ` Also filled: ${filled.join(', ')}.` : ''} Check them, then save.`;
+    // what applicant systems would trip over in this file (the text read from it is what they get too)
+    if (r.readability?.length) {
+      $('pResumeMsg').className = 'site-msg warn';
+      $('pResumeMsg').innerHTML = `${esc($('pResumeMsg').textContent)}<br><b>⚠ This file may not read cleanly in applicant systems:</b><ul>${r.readability.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`;
+    }
   }
   $('pResumeFile').addEventListener('change', (e) => {
     const file = e.target.files[0];
@@ -871,6 +876,48 @@
   });
 
   let matchesById = {}; // every job seen in this profile's queue (this page, and ⚡ Auto apply's list)
+
+  // ---- ATS match: the posting's keywords found in the resume, before (uploaded) → after (tailored). An estimate.
+  const atsTone = (n) => (n >= 75 ? 'hi' : n >= 50 ? 'mid' : 'lo');
+  function atsChip(m) {
+    const a = m.ats;
+    if (!a || (a.before == null && a.after == null)) return '';
+    const last = a.after ?? a.before;
+    const tip = `ATS match (an estimate): ${a.after != null && a.before != null ? `${a.before}% of the posting's keywords in your resume, ${a.after}% in the tailored one` : `${last}% of the posting's keywords in your resume`}.${a.missing?.length ? ` Missing: ${a.missing.slice(0, 6).join(', ')}.` : ''}`;
+    const warn = (a.checks || []).filter((c) => !c.ok);
+    return `<span class="pill ats ${atsTone(last)}" title="${esc(tip + warn.map((c) => `\n⚠ ${c.text}`).join(''))}">ATS ${a.after != null && a.before != null && a.after !== a.before ? `${a.before} → ${a.after}%` : `${last}%`}${warn.length ? ` · ⚠ ${warn.length}` : ''}</span>`;
+  }
+  const atsSlot = (m) => `<span class="ats-slot" data-ats-for="${esc(m.id)}">${atsChip(m)}</span>`;
+  function atsBox(m) {
+    const a = m.ats;
+    if (!a) return m.tailored ? '<p class="meta">Working out the ATS match…</p>' : '';
+    const bar = (label, n, cls) => (n == null ? '' : `<div class="ats-row ${cls}"><span>${label}</span><div class="ats-bar" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${n}" aria-label="${esc(label)}"><i class="${atsTone(n)}" style="width:${n}%"></i></div><b>${n}%</b></div>`);
+    const chips = (list, cls, mark) => list.map((x) => `<span class="sk ${cls}">${mark} ${esc(x)}</span>`).join('');
+    return `<h4>ATS match <span class="meta">the posting's ${plural(a.keywords, 'keyword')} found in your resume · an estimate (most applicant systems don't score)</span></h4>
+      <div class="ats-rows">${bar('Your resume', a.before, 'before')}${bar('Tailored resume', a.after, 'after')}</div>
+      ${a.after == null && a.before != null ? '<p class="meta">Tick "the resume too" and tailor again to see the tailored resume\'s score.</p>' : ''}
+      ${a.gained?.length ? `<div class="aa-skills"><span class="meta">Added by tailoring:</span> ${chips(a.gained, 'add', '+')}</div>` : ''}
+      ${a.missing?.length ? `<div class="aa-skills"><span class="meta">Still missing:</span> ${chips(a.missing, 'miss', '✗')}</div>` : ''}
+      ${a.checks?.length ? `<ul class="ats-checks">${a.checks.map((c) => `<li class="${c.ok ? 'ok' : 'warn'}"><span aria-hidden="true">${c.ok ? '✓' : '⚠'}</span>${esc(c.text)}</li>`).join('')}</ul>` : ''}`;
+  }
+  // jobs tailored before the score existed (or after a resume change): worked out once, free, then shown in place
+  const atsAsked = new Set();
+  async function fillAts(list) {
+    if (!queueProfile) return;
+    const ids = list.filter((m) => (m.tailored || m.resume) && !m.ats?.checks && !atsAsked.has(m.id)).map((m) => m.id); // none, or from before the checks
+    if (!ids.length) return;
+    for (const id of ids) atsAsked.add(id);
+    try {
+      const r = await api(`/api/profiles/${encodeURIComponent(queueProfile.id)}/ats`, { method: 'POST', body: { ids } });
+      for (const x of r.matches) if (matchesById[x.id]) { matchesById[x.id] = { ...matchesById[x.id], ats: x.ats }; paintAts(x.id); }
+    } catch { /* shown next time */ }
+  }
+  function paintAts(id) {
+    const m = matchesById[id];
+    if (!m) return;
+    for (const el of document.querySelectorAll(`[data-ats-for="${CSS.escape(id)}"]`)) el.innerHTML = atsChip(m);
+    for (const el of document.querySelectorAll(`[data-ats-box="${CSS.escape(id)}"]`)) el.innerHTML = atsBox(m);
+  }
   // pages: back to page 1 whenever the stage, a filter or the sort changes
   const pg = { page: 1, perPage: Number(localStorage.getItem('jc.perPage')) || 20, key: '' };
   async function loadMatches() {
@@ -888,6 +935,7 @@
     setHighlight();
     renderFacets(f, matched, total);
     for (const m of matches) matchesById[m.id] = m;
+    fillAts(matches);
     renderPager(data);
     // ⚡ Auto apply, when open, follows the stage and the filters
     if (!$('autoApply').hidden && !aa.running) { await loadPool().catch(() => {}); aaGo(aa.step); }
@@ -925,6 +973,7 @@
           ${m.foundBy === 'gmail' ? `<span class="pill alert" title="From a job-alert email in your Gmail">${esc(PLATFORM[j.platform] || j.platform)} alert</span>` : ''}
           ${m.foundBy === 'added' ? '<span class="pill added" title="You added this job from its description">added by you</span>' : ''}
           ${m.tailored ? `<span class="pill tailored" title="Cover letter tailored to this job ${esc(day(m.tailored.at))}">✨ tailored</span>` : ''}
+          ${m.tailored || m.ats ? atsSlot(m) : ''}
           ${m.tailorPending ? '<span class="pill pending" title="Auto bid: tailoring in the background, check back in a few minutes">⏳ tailoring soon</span>' : ''}
           ${m.tailorError ? `<span class="pill bad" title="${esc(m.tailorError)}">tailoring failed</span>` : ''}
           ${m.check ? checkPill(m.check) : ''}
@@ -988,6 +1037,7 @@
     const { matches } = await api(`/api/profiles/${encodeURIComponent(queueProfile.id)}/matches?${ps}`);
     for (const m of matches) matchesById[m.id] = m;
     aa.pool = matches.map((m) => m.id);
+    fillAts(matches);
   }
   const aaCandidates = () => aa.pool.map((id) => matchesById[id]).filter((m) => m && ['new', 'saved'].includes(m.status));
   const LEVEL_ORDER = { ready: 0, review: 1, blocked: 2 };
@@ -1275,6 +1325,7 @@
       </div>
       <div class="aa-job-side">
         <span class="pill chk ${v.cls}">${v.icon} ${v.label}</span>
+        ${atsSlot(m)}
         <span class="aa-how" title="${esc(c.how)}">${auto ? '🤖 can be sent for you' : `✋ you apply on ${esc(site)}`}</span>
         <div class="tags">
           ${j.companyUrl ? `<a class="btn small" href="${esc(safeUrl(j.companyUrl))}" target="_blank" rel="noopener noreferrer" data-aa="open" title="The same job on the company's own careers site">Company site ↗</a>` : `<a class="btn small" href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer" data-aa="open">Open ↗</a>`}
@@ -2269,6 +2320,7 @@
 
   function renderTailor(card, m) {
     const box = card.querySelector('.tailor-box');
+    if (m.tailored && !m.ats?.checks) setTimeout(() => fillAts([m])); // after the box is drawn: its score fills in
     const t = m.tailored;
     const desc = m.description || m.job.snippet || '';
     const short = String(m.description || '').length < 400;
@@ -2293,6 +2345,7 @@
             ${t.keywords?.length ? `<p class="meta">Words to use: ${esc(t.keywords.join(', '))}</p>` : ''}
           </div>
         </div>
+        <div class="ats-box" data-ats-box="${esc(m.id)}">${atsBox(m)}</div>
         ${t.whyThisJob ? `<h4>Why do you want this job? <button type="button" class="btn small" data-copy="${esc(t.whyThisJob)}">Copy</button></h4><pre>${esc(t.whyThisJob)}</pre>` : ''}
         <h4>Cover letter <span class="meta">edit it if you like, then save</span></h4>
         <textarea class="tb-letter" rows="12" maxlength="6000">${esc(m.packet.coverLetter)}</textarea>

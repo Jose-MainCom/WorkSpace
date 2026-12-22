@@ -26,6 +26,7 @@
 // Raw HTTP on purpose: the project has no npm dependencies (CLAUDE.md), so no SDKs.
 // The description is pasted by the user and is passed to the AI as data inside tags, never as instructions.
 
+import { atsFor } from './ats-score.js';
 import { detectWorkType, parseSalary, payRange, platformOf, decodeEntities, normalizeUrl } from './normalize.js';
 import { jobSkills, jobFit, candidateFrom, skillInfo, requiredYears, sections, readResume, canonicalSkill } from './skills.js';
 import { resumePlainText, contactOf } from './resume-doc.js';
@@ -1340,7 +1341,10 @@ Never invent experience, employers, degrees, numbers or skills that the profile 
   }
   if (resume?.engine === 'rules' && plan.settings.resumeInstructions) notes.push(`Your resume ${promptMode(plan.settings) ? 'prompt needs' : 'instructions need'} an AI service (Settings → Tailor): the built-in rules only reorder the skills.`);
   if (!pasted && !loaded?.description) notes.push(`Only the listing's short snippet was available. ${loaded?.why || 'Paste the full description for a better letter and resume.'}`);
-  return { jobPatch, description, tailored: { ...tailored, at: new Date().toISOString() }, resume, note: [note, ...notes].filter(Boolean).join(' ') };
+  const done = { ...tailored, at: new Date().toISOString() };
+  // the ATS match, before (the uploaded resume) → after (the tailored one)
+  const ats = atsFor(profile, { ...match, job: { ...match.job, ...jobPatch }, description, tailored: done, resume: resume || match.resume });
+  return { jobPatch, description, tailored: done, resume, ats, note: [note, ...notes].filter(Boolean).join(' ') };
 }
 
 /** Save a tailorMatch result on the match. */
@@ -1350,6 +1354,7 @@ export function saveTailored(item, r) {
     job: { ...item.job, ...r.jobPatch },
     tailored: r.tailored,
     ...(r.resume && { resume: r.resume }),
+    ...(r.ats !== undefined && { ats: r.ats }),
     packet: { ...item.packet, coverLetter: r.tailored.coverLetter },
     tailorPending: null,
     tailorError: null,

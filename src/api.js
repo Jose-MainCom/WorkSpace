@@ -103,6 +103,7 @@ import { matchesToCsv } from './output.js';
 import { setupWarnings } from './platform.js';
 import { keysView, saveKeys, testKey, refreshQuotas } from './user-keys.js';
 import { filterMatches, sortMatches, facets, hasFilters } from './queue-filter.js';
+import { atsUpdate, resumeReadability } from './ats-score.js';
 import { parseJob, tailorMatch, saveTailored, tailorView, saveTailorSettings, testTailor, listModels, loadDescription, cleanDescription, jobFromFields, MAX_DESCRIPTION, refreshedRulesResume, refitJob, findCompanyForm, autoFormOf, tailorSettings, addedSkillLimit, withSkillLimit, resumeRules } from './tailor.js';
 import { resumePdf, resumeDocx, resumePlainText, letterPdf, letterDocx, letterPlainText } from './resume-doc.js';
 import { platformOf, normalizeUrl } from './normalize.js';
@@ -467,7 +468,8 @@ export async function handleApi(req, res, url, ctx) {
       } else throw new UserError('Upload a resume file or paste its text.');
       const r = readResume(text);
       if (!r.skills.length) throw new UserError('No technical skills found in this resume. Check the file, or type your skills in.');
-      return json(res, 200, r), true;
+      // what an applicant system would trip over in this file's text (shown under the upload)
+      return json(res, 200, { ...r, readability: resumeReadability(text) }), true;
     }
 
     // ------------------------------------------------------------ profiles
@@ -542,7 +544,8 @@ export async function handleApi(req, res, url, ctx) {
           const check = x.check && applyCheck(saved, { ...x, job });
           const fitSame = same([job.fit, job.missingSkills, job.matchedSkills], [x.job.fit, x.job.missingSkills, x.job.matchedSkills]);
           const checkSame = !check || same({ ...check, at: 0 }, { ...x.check, at: 0 });
-          if (!fitSame || !checkSame) matches.update(x.id, { job, ...(check && !checkSame && { check }) });
+          const ats = x.ats || x.tailored ? atsUpdate(saved, { ...x, job }) : undefined; // a new resume: a new "before"
+          if (!fitSame || !checkSame || ats !== undefined) matches.update(x.id, { job, ...(check && !checkSame && { check }), ...(ats !== undefined && { ats }) });
         }
         return json(res, 200, { profile: profileView(saved) }), true;
       }
@@ -655,6 +658,21 @@ export async function handleApi(req, res, url, ctx) {
         }
         return json(res, 200, { ids: done, status: undo === true ? 'restored' : 'applied' }), true;
       }
+      // ATS match scores of tailored jobs that have none yet or an outdated one (tailored before it existed, a resume
+      // changed): free, no AI. { ids? } = only those jobs. -> { matches: [{ id, ats }] }
+      if (seg[3] === 'ats' && seg.length === 4 && m === 'POST') {
+        if (ctx.rateLimited(`ats:${user.id}`, 30)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
+        const body = await readJson(req);
+        const only = Array.isArray(body.ids) ? new Set(body.ids.slice(0, 1000).map(String)) : null;
+        const out = [];
+        for (const x of matches.filter((y) => y.profileId === p.id && (y.tailored || y.resume) && (!only || only.has(y.id)))) {
+          const ats = atsUpdate(p, x);
+          if (ats === undefined) continue;
+          matches.update(x.id, { ats });
+          out.push({ id: x.id, ats });
+        }
+        return json(res, 200, { matches: out }), true;
+      }
       // settings changed (Tailor's number of added skills, the profile…): the prepared jobs checked again, free
       if (seg[3] === 'recheck' && seg.length === 4 && m === 'POST') {
         if (ctx.rateLimited(`recheck:${user.id}`, 30)) return json(res, 429, { error: 'Too many re-checks: wait a minute.' }), true;
@@ -744,7 +762,8 @@ export async function handleApi(req, res, url, ctx) {
         if (pre && !pre.error) item = matches.update(item.id, { formQuestions: pre.formQuestions, formGaps: pre.formGaps, formAnswers: pre.formAnswers });
       } catch (e) { console.warn(`[prepare] form questions for ${item.id}: ${e.message}`); }
       const check = applyCheck(p, item);
-      item = matches.update(item.id, { check });
+      const ats = atsUpdate(p, item); // jobs tailored earlier get theirs here
+      item = matches.update(item.id, { check, ...(ats !== undefined && { ats }) });
       return json(res, 200, { match: item, check, tailored, note }), true;
     }
 
@@ -816,7 +835,10 @@ export async function handleApi(req, res, url, ctx) {
       if (!item.resume?.doc) return json(res, 404, { error: 'This job has no tailored resume yet: click ✨ Tailor on it.' }), true;
       // made by older built-in rules: made again in the current layout (the same skills added)
       const fresh = refreshedRulesResume(item, profiles.get(item.profileId));
-      if (fresh) item = matches.update(item.id, { resume: fresh });
+      if (fresh) {
+        const ats = atsUpdate(profiles.get(item.profileId), { ...item, resume: fresh });
+        item = matches.update(item.id, { resume: fresh, ...(ats !== undefined && { ats }) });
+      }
       const kind = resumeFile[1];
       const doc = { name: profiles.get(item.profileId).fullName, ...item.resume.doc };
       const file = resumeFileName(profiles.get(item.profileId), item, kind); // the name of the resume they uploaded
@@ -1028,10 +1050,12 @@ function recheckProfile(user, p) {
     if (!same([job.fit, job.missingSkills, job.matchedSkills], [x.job.fit, x.job.missingSkills, x.job.matchedSkills])) patch.job = job;
     if (resume) patch.resume = resume;
     if (!same({ ...check, at: 0 }, { ...x.check, at: 0 })) patch.check = check;
+    const ats = atsUpdate(p, next);
+    if (ats !== undefined) patch.ats = ats;
     const saved = Object.keys(patch).length ? matches.update(x.id, patch) : x;
     if (patch.resume || patch.check) changed++;
     levels[saved.check.level] = (levels[saved.check.level] || 0) + 1;
-    out.push({ id: saved.id, check: saved.check, confirmed: saved.confirmed, ...(saved.formGaps && { formGaps: saved.formGaps }) });
+    out.push({ id: saved.id, check: saved.check, confirmed: saved.confirmed, ats: saved.ats || null, ...(saved.formGaps && { formGaps: saved.formGaps }) });
   }
   return { matches: out, changed, levels };
 }
