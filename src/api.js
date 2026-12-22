@@ -10,7 +10,7 @@
 //   POST   /api/profiles                            -> create
 //   GET|PUT|DELETE /api/profiles/:id
 //   POST   /api/profiles/:id/run                    -> run its search now
-//   GET    /api/profiles/:id/matches?status=new     -> its apply queue (+ page, perPage -> page, pages; q, platform, work, minFit, salary, since, sort:
+//   GET    /api/profiles/:id/matches?status=new     -> its apply queue (+ page, perPage -> page, pages; q, platform, work, minFit, salary, since, posted, sort:
 //                                                      see queue-filter.js; facets = what the filter menus offer)
 //   GET    /api/profiles/:id/matches.csv?status=new -> the same as a CSV download (status may be a list; none = all)
 //   PATCH  /api/matches/:id   {status?, from?: [status], note?, coverLetter?, confirm?: [kind], unconfirm?: [kind]}  -> applied / skipped /
@@ -38,7 +38,7 @@
 //   GET|PUT /api/me/blocked-sites {sites}          -> job sites this account never searches (names or domains)
 //   POST   /api/profiles/:id/skip {ids, undo?}      -> ⚡ Auto apply: skip those jobs (new/saved -> skipped), or undo
 //   POST   /api/profiles/:id/applied {ids, undo?}   -> ⚡ Auto apply → Apply: mark those applied (new/saved/skipped), or undo
-//   POST   /api/profiles/:id/clear {status new|saved|skipped|'', q, platform, work, minFit, salary, since, keepOut, dryRun}
+//   POST   /api/profiles/:id/clear {status new|saved|skipped|'', q, platform, work, minFit, salary, since, posted, keepOut, dryRun}
 //                                                   -> 🗑 remove those jobs (never applied ones); keepOut = later searches skip them
 //   DELETE /api/profiles/:id/cleared                -> let the cleared jobs come back in searches
 //   GET    /api/profiles/:id/resume.pdf|.docx|.txt  -> the profile's resume as a file (no job): the extension attaches it
@@ -238,11 +238,14 @@ export async function handleApi(req, res, url, ctx) {
       getDb().users.update(user.id, { shared: { ...(user.shared || {}), seenAt: new Date().toISOString() } });
       return json(res, 200, { ok: true }), true;
     }
-    // Overview charts: found / applied per week and where the jobs came from (the profiles the member sees)
+    // Overview charts: found / applied per day, week, month or year (?unit=, count=, offset= minutes east of UTC for
+    // the person's midnight) and where the jobs came from (the profiles the member sees)
     if (pathname === '/api/me/activity' && m === 'GET') {
       const ids = new Set(profilesFor(user).map((p) => p.id));
-      const weeks = Math.min(Math.max(Number(url.searchParams.get('weeks')) || 8, 4), 26);
-      return json(res, 200, activity(getDb().matches.filter((x) => ids.has(x.profileId)), { weeks })), true;
+      const q = url.searchParams;
+      return json(res, 200, activity(getDb().matches.filter((x) => ids.has(x.profileId)), {
+        unit: q.get('unit') || 'week', count: q.get('count') || q.get('weeks') || undefined, offset: Number(q.get('offset')) || 0,
+      })), true;
     }
     if (pathname === '/api/shared/summary' && m === 'GET') {
       return json(res, 200, sharedSummary(user)), true;
@@ -604,7 +607,7 @@ export async function handleApi(req, res, url, ctx) {
         const statuses = asked ? [asked] : CLEARABLE_STATUSES;
         const blocked = ownerBlocks(p);
         const stage = matches.filter((x) => x.profileId === p.id && statuses.includes(x.status) && !x.appliedAt && !hiddenMatch(x, blocked));
-        const filters = Object.fromEntries(['q', 'platform', 'work', 'minFit', 'salary', 'since']
+        const filters = Object.fromEntries(['q', 'platform', 'work', 'minFit', 'salary', 'since', 'posted']
           .filter((k) => body[k] !== undefined && body[k] !== '').map((k) => [k, Array.isArray(body[k]) ? body[k].join(',') : String(body[k])]));
         const list = filterMatches(stage, filters);
         const byStatus = {};

@@ -6,7 +6,7 @@
 
   // Which sidebar entry a URL belongs to.
   function navKey() {
-    if (location.pathname !== '/app.html') return location.pathname === '/' || location.pathname === '/index.html' ? 'search' : '';
+    if (location.pathname !== '/app.html') return '';
     const view = location.hash.slice(1).split('/')[0] || 'overview';
     return { edit: 'profiles' }[view] || view;
   }
@@ -22,9 +22,8 @@
       ${item('overview', '/app.html#overview', 'Overview', ico('▦'))}
       <div class="side-group">Workflow</div>
       ${item('profiles', '/app.html#profiles', 'Profiles &amp; resume', num(1))}
-      ${item('search', '/', 'Find jobs', num(2))}
-      ${item('queue', '/app.html#queue', 'Review &amp; apply', num(3))}
-      ${item('pipeline', '/app.html#pipeline', 'Track applications', num(4))}
+      ${item('queue', '/app.html#queue', 'Review &amp; apply', num(2))}
+      ${item('pipeline', '/app.html#pipeline', 'Track applications', num(3))}
       <div class="side-group">Settings</div>
       ${item('tailor', '/app.html#tailor', 'Tailor (AI)', ico('✨'))}
       ${item('shared', '/app.html#shared', 'JobLink Shared', ico('🔗'))}

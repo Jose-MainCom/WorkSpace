@@ -9,6 +9,7 @@
 //   minFit   resume fit at least this many % (jobs without a fit are left out when > 0)
 //   salary   "listed" = salary shown; a number = pays at least that much a year (top of the range)
 //   since    found in the last N days
+//   posted   posted in the last N days (the job's own date; jobs without one are left out)
 //   sort     best (the search's order: newest run first, best first within it) | found | posted | fit | salary | company
 
 export const SORTS = ['best', 'found', 'posted', 'fit', 'salary', 'company'];
@@ -47,6 +48,8 @@ export function filterMatches(items, params = {}, now = Date.now()) {
   const minPay = salary && salary !== 'listed' ? Number(salary) || 0 : 0;
   const days = Number(params.since) || 0;
   const cutoff = days > 0 ? now - days * 86400000 : 0;
+  const postedDays = Number(params.posted) || 0;
+  const postedCutoff = postedDays > 0 ? now - postedDays * 86400000 : 0;
 
   return items.filter((m) => {
     const j = m.job || {};
@@ -56,6 +59,7 @@ export function filterMatches(items, params = {}, now = Date.now()) {
     if (salary === 'listed' && j.salaryMin == null && j.salaryMax == null) return false;
     if (minPay && !(topPay(j) >= minPay)) return false;
     if (cutoff && time(m.createdAt) < cutoff) return false;
+    if (postedCutoff && !(time(j.postedAt) >= postedCutoff)) return false;
     if (want.length || not.length) {
       const h = haystack(m);
       if (!want.every((w) => h.includes(w)) || not.some((w) => h.includes(w))) return false;
@@ -93,4 +97,4 @@ export function facets(items) {
 }
 
 /** Are any filters set (besides the sort)? */
-export const hasFilters = (p = {}) => ['q', 'platform', 'work', 'minFit', 'salary', 'since'].some((k) => String(p[k] ?? '').trim() !== '');
+export const hasFilters = (p = {}) => ['q', 'platform', 'work', 'minFit', 'salary', 'since', 'posted'].some((k) => String(p[k] ?? '').trim() !== '');

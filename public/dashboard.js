@@ -4,6 +4,13 @@
   const safeUrl = (u) => (/^https?:\/\//i.test(u || '') ? u : '#');
   const k = (n) => (n == null ? '' : `$${Math.round(n / 1000)}k`);
   const day = (iso) => (iso ? new Date(iso).toLocaleDateString() : '');
+  // a job's posted date: "today", "yesterday", "5 days ago", else the date (local calendar days)
+  const ago = (iso) => {
+    const t = new Date(iso);
+    if (Number.isNaN(t.getTime())) return '';
+    const n = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(t).setHours(0, 0, 0, 0)) / 86400000);
+    return n <= 0 ? 'today' : n === 1 ? 'yesterday' : n <= 30 ? `${n} days ago` : t.toLocaleDateString();
+  };
   const when = (iso) => (iso ? new Date(iso).toLocaleString() : 'never');
   // a company's badge: its initials on a color picked from its name (the same company always gets the same one)
   function avatar(name) {
@@ -122,15 +129,26 @@
   }
 
   // ---------------------------------------------------------------- Overview charts
-  const MON = (iso) => new Date(`${iso}T12:00:00Z`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-  /** Columns per week (one series): 4px rounded tops on one baseline, the latest week labelled, a tooltip on hover. */
-  function weekColumns(box, title, rows, field, unit) {
+  // by day, week, month or year (src/activity.js; 2026-12-22 user request), the unit kept in localStorage
+  const ACT = {
+    day: { per: 'day', n: '14 days', now: 'today', label: (iso) => MON(iso), tip: (iso) => MON(iso) },
+    week: { per: 'week', n: '8 weeks', now: 'this week', label: (iso) => MON(iso), tip: (iso) => `Week of ${MON(iso)}` },
+    month: { per: 'month', n: '12 months', now: 'this month', label: (iso) => monthName(iso, iso.slice(5, 7) === '01'), tip: (iso) => monthName(iso, true, 'long') },
+    year: { per: 'year', n: '5 years', now: 'this year', label: (iso) => iso.slice(0, 4), tip: (iso) => iso.slice(0, 4) },
+  };
+  const MON = (iso) => new Date(`${iso}T12:00:00Z`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  const monthName = (iso, withYear, len = 'short') => new Date(`${iso}T12:00:00Z`).toLocaleDateString(undefined, { month: len, ...(withYear && { year: len === 'long' ? 'numeric' : '2-digit' }), timeZone: 'UTC' });
+  let actUnit = (() => { try { return localStorage.getItem('jc.activityUnit') || 'week'; } catch { return 'week'; } })();
+  if (!ACT[actUnit]) actUnit = 'week';
+  /** Columns per period (one series): 4px rounded tops on one baseline, the latest one labelled, a tooltip on hover. */
+  function periodColumns(box, title, rows, field, unit, u) {
     const W = 300; const H = 118; const top = 14; const base = 96;
     const max = Math.max(1, ...rows.map((r) => r[field]));
     const band = W / rows.length;
-    const bw = Math.min(22, band - 8);
+    const bw = Math.min(22, band - Math.min(8, band / 3));
     const total = rows.reduce((n, r) => n + r[field], 0);
     const last = rows.at(-1)[field];
+    const every = rows.length > 8 ? Math.ceil(rows.length / 7) : rows.length > 6 ? 2 : 1; // axis labels that fit
     const bars = rows.map((r, i) => {
       const v = r[field];
       const h = v ? Math.max(3, ((base - top) * v) / max) : 0;
@@ -140,13 +158,13 @@
       const path = h ? `M${x},${base} V${y + rad} Q${x},${y} ${x + rad},${y} H${x + bw - rad} Q${x + bw},${y} ${x + bw},${y + rad} V${base} Z` : '';
       return `<g data-i="${i}"><path class="bar-m" d="${path}"></path><rect class="bar-hit" x="${i * band}" y="${top - 10}" width="${band}" height="${base - top + 10}"></rect>
         ${i === rows.length - 1 && v ? `<text class="val" x="${x + bw / 2}" y="${y - 4}" text-anchor="middle">${v}</text>` : ''}
-        ${i % 2 === rows.length % 2 ? '' : `<text class="axis" x="${x + bw / 2}" y="${base + 14}" text-anchor="middle">${esc(MON(r.start))}</text>`}</g>`;
+        ${(rows.length - 1 - i) % every ? '' : `<text class="axis" x="${x + bw / 2}" y="${base + 14}" text-anchor="middle">${esc(u.label(r.start))}</text>`}</g>`;
     }).join('');
-    box.innerHTML = `<h3>${esc(title)}</h3><div class="big">${total}<small>${esc(unit)} in 8 weeks · ${last} this week</small></div>
-      <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)}: ${rows.map((r) => `week of ${MON(r.start)} ${r[field]}`).join(', ')}">
+    box.innerHTML = `<h3>${esc(title)}</h3><div class="big">${total}<small>${esc(unit)} in ${u.n} · ${last} ${u.now}</small></div>
+      <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)}: ${rows.map((r) => `${u.tip(r.start)} ${r[field]}`).join(', ')}">
         <line class="gl" x1="0" x2="${W}" y1="${base}" y2="${base}"></line>${bars}</svg>
-      <details><summary>Numbers</summary><table><thead><tr><th>Week of</th><th class="n">${esc(unit)}</th></tr></thead><tbody>
-        ${rows.map((r) => `<tr><td>${esc(MON(r.start))}</td><td class="n">${r[field]}</td></tr>`).join('')}</tbody></table></details>`;
+      <details><summary>Numbers</summary><table><thead><tr><th>${esc(u.per[0].toUpperCase() + u.per.slice(1))}</th><th class="n">${esc(unit)}</th></tr></thead><tbody>
+        ${rows.map((r) => `<tr><td>${esc(u.tip(r.start))}</td><td class="n">${r[field]}</td></tr>`).join('')}</tbody></table></details>`;
     const svg = box.querySelector('svg');
     const tip = document.createElement('div');
     tip.className = 'chart-tip';
@@ -160,27 +178,41 @@
       g.querySelector('.bar-m').classList.add('hot');
       const rect = g.querySelector('.bar-hit').getBoundingClientRect();
       const host = box.getBoundingClientRect();
-      tip.textContent = `Week of ${MON(r.start)}: ${r[field]} ${unit}`;
+      tip.textContent = `${u.tip(r.start)}: ${r[field]} ${unit}`;
       tip.style.left = `${rect.left - host.left + rect.width / 2}px`;
       tip.style.top = `${svg.getBoundingClientRect().top - host.top + 4}px`;
       tip.hidden = false;
     });
     svg.addEventListener('mouseleave', () => { tip.hidden = true; box.querySelectorAll('.bar-m.hot').forEach((b) => b.classList.remove('hot')); });
   }
-  function sourceBars(box, sources, total) {
+  function sourceBars(box, sources, total, span = '') {
     const max = Math.max(1, ...sources.map((x) => x.count));
-    box.innerHTML = `<h3>Where the jobs came from</h3><div class="big">${sources.length ? esc(sources[0].name) : '–'}<small>${sources.length ? `${Math.round((sources[0].count / Math.max(total, 1)) * 100)}% of ${total} jobs` : 'no jobs yet'}</small></div>
+    box.innerHTML = `<h3>Where the jobs came from</h3><div class="big">${sources.length ? esc(sources[0].name) : '–'}<small>${sources.length ? `${Math.round((sources[0].count / Math.max(total, 1)) * 100)}% of ${total} jobs${span ? ` in ${span}` : ''}` : 'no jobs yet'}</small></div>
       ${sources.length ? `<ul class="src-list">${sources.map((x) => `<li title="${esc(x.name)}: ${x.count} jobs"><span class="nm">${esc(x.name)}</span>
         <span class="tr"><i style="width:${(x.count / max) * 100}%"></i></span><span class="n">${x.count}</span></li>`).join('')}</ul>` : '<div class="chart-empty">Run a search to see where jobs come from.</div>'}`;
   }
   async function showActivity() {
+    const u = ACT[actUnit];
+    for (const b of document.querySelectorAll('#activityUnit [data-unit]')) {
+      b.classList.toggle('on', b.dataset.unit === actUnit);
+      b.setAttribute('aria-pressed', String(b.dataset.unit === actUnit));
+    }
+    $('activityRange').textContent = `The last ${u.n}, every profile`;
     try {
-      const a = await api('/api/me/activity');
-      weekColumns($('chFound'), 'Jobs found per week', a.weeks, 'found', 'jobs');
-      weekColumns($('chApplied'), 'Applications sent per week', a.weeks, 'applied', 'applied');
+      const a = await api(`/api/me/activity?unit=${actUnit}&offset=${-new Date().getTimezoneOffset()}`);
+      $('activity').hidden = false;
+      periodColumns($('chFound'), `Jobs found per ${u.per}`, a.periods, 'found', 'jobs', u);
+      periodColumns($('chApplied'), `Applications sent per ${u.per}`, a.periods, 'applied', 'applied', u);
       sourceBars($('chSources'), a.sources, a.totals.found);
     } catch { $('activity').hidden = true; }
   }
+  $('activityUnit').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-unit]');
+    if (!b || b.dataset.unit === actUnit) return;
+    actUnit = b.dataset.unit;
+    try { localStorage.setItem('jc.activityUnit', actUnit); } catch { /* not kept */ }
+    showActivity();
+  });
 
   // ---------------------------------------------------------------- routing
   // #overview, #profiles, #edit/<id>, #queue[/<id>], #pipeline, #tailor, #account, #admin
@@ -234,7 +266,7 @@
   async function showOverview() {
     if (me.role === 'admin') api('/api/admin/overview').then((o) => showSetup(o.setup)).catch(() => {});
     header('Overview', `Welcome back, ${me.name.split(' ')[0]}. Here is where every profile stands.`, [['Workspace']],
-      '<a class="btn" href="/">Find jobs</a><a class="primary" href="#edit/new">+ New profile</a>');
+      '<a class="btn" href="#queue">Review &amp; apply</a><a class="primary" href="#edit/new">+ New profile</a>');
     const [{ profiles }, replies] = await Promise.all([api('/api/profiles'), api('/api/gmail/replies').catch(() => null)]);
     showSharedAlert();
     showActivity();
@@ -258,11 +290,9 @@
       { done: profiles.length > 0 && hasResume, title: 'Profile & resume', text: 'Create a profile and upload the resume: skills and contact details are read from it.',
         state: profiles.length ? `${profiles.length} profile${profiles.length === 1 ? '' : 's'}${hasResume ? ', resume read' : ', no resume yet'}` : 'Not started',
         cta: profiles.length ? '<a class="btn" href="#profiles">Manage profiles</a>' : '<a class="primary" href="#edit/new">Create profile</a>' },
-      { done: searched, title: 'Find jobs', text: 'Search now, or let autopilot search on a schedule. Job boards, Google, LinkedIn, Indeed and Gmail alerts.',
-        state: searched ? `${auto} on autopilot` : 'No search yet',
-        cta: profiles.length ? `<a class="btn" href="#queue/${esc(profiles[0].id)}">Search now</a>` : '<a class="btn" href="/">Try a search</a>' },
-      { done: applied, title: 'Review & apply', text: 'Tailor each match, apply (the extension fills company forms), then mark it applied.',
-        state: `${sum('new')} waiting for review`, cta: '<a class="btn" href="#queue">Open queue</a>' },
+      { done: applied, title: 'Review & apply', text: 'Search now or let autopilot search on a schedule, tailor each match, then apply (the extension fills company forms and marks them applied).',
+        state: searched ? `${sum('new')} waiting for review · ${auto} on autopilot` : 'No search yet',
+        cta: profiles.length ? `<a class="btn" href="#queue/${esc(profiles[0].id)}">${searched ? 'Open queue' : 'Search now'}</a>` : '<a class="btn" href="#edit/new">Create a profile first</a>' },
       { done: sum('interview') + sum('offer') > 0, title: 'Track applications', text: 'Move applications through interview and offer on the board.',
         state: `${sum('applied')} applied · ${plural(sum('interview'), 'interview')}`, cta: '<a class="btn" href="#pipeline">Open board</a>' },
     ];
@@ -642,7 +672,7 @@
       // #queue with no profile: the last one opened, else the first.
       profileCache = (await api('/api/profiles')).profiles;
       if (!profileCache.length) {
-        header('Review & apply', 'Step 3: the jobs found for each profile', [['Workflow'], ['3 · Review & apply']]);
+        header('Review & apply', 'Step 2: the jobs found for each profile', [['Workflow'], ['2 · Review & apply']]);
         $('queueInfo').textContent = '';
         $('queueTabs').innerHTML = '';
         $('queueProfileSel').innerHTML = '';
@@ -666,7 +696,7 @@
     localStorage.setItem('jc.queueProfile', id);
     const p = queueProfile;
     $('queueTitle').textContent = `Apply queue: ${p.label}`;
-    header(p.label, `Step 3: review the matches for ${p.fullName}, apply on the job site, then mark them`, [['Workflow'], ['3 · Review & apply', '#queue'], [p.label]]);
+    header(p.label, `Step 2: search, review the matches for ${p.fullName} and apply`, [['Workflow'], ['2 · Review & apply', '#queue'], [p.label]]);
     if (!profileCache.some((x) => x.id === p.id)) profileCache = (await api('/api/profiles')).profiles;
     $('queueProfileSel').innerHTML = profileCache.map((x) => `<option value="${esc(x.id)}">${esc(x.label)}</option>`).join('');
     $('queueProfileSel').value = p.id;
@@ -688,21 +718,21 @@
   }
   $('queueProfileSel').addEventListener('change', () => { location.hash = `queue/${$('queueProfileSel').value}`; });
 
-  const NEXT_STEP = { new: 'Open it, then apply on the job site', saved: 'Apply, then mark it applied', applied: 'Waiting for an answer', interview: 'Interviewing', offer: 'Offer received' };
+  const NEXT_STEP = { new: 'Open it, then apply on the job site', saved: 'Apply on the job site', applied: 'Waiting for an answer', interview: 'Interviewing', offer: 'Offer received' };
 
   // ---------------------------------------------------------------- queue search and filters
   // Filtered on the server (queue-filter.js), so the CSV export downloads exactly what is listed. The filters
   // stay set while you switch stages and profiles.
   const WORK_TYPES = ['remote', 'hybrid', 'onsite'];
-  const qf = { q: '', platform: '', work: [], minFit: '', salary: '', since: '', sort: 'best' };
-  const filtersOn = () => Boolean(qf.q.trim() || qf.platform || qf.work.length || qf.minFit || qf.salary || qf.since);
+  const qf = { q: '', platform: '', work: [], minFit: '', salary: '', since: '', posted: '', sort: 'best' };
+  const filtersOn = () => Boolean(qf.q.trim() || qf.platform || qf.work.length || qf.minFit || qf.salary || qf.since || qf.posted);
   function queueParams() {
     const ps = new URLSearchParams();
     if (queueStatus) ps.set('status', queueStatus);
     if (qf.q.trim()) ps.set('q', qf.q.trim());
     if (qf.platform) ps.set('platform', qf.platform);
     if (qf.work.length) ps.set('work', qf.work.join(','));
-    for (const key of ['minFit', 'salary', 'since']) if (qf[key]) ps.set(key, qf[key]);
+    for (const key of ['minFit', 'salary', 'since', 'posted']) if (qf[key]) ps.set(key, qf[key]);
     if (qf.sort !== 'best') ps.set('sort', qf.sort);
     return ps;
   }
@@ -729,7 +759,7 @@
     $('qfWork').innerHTML = WORK_TYPES.map((w) => `<button type="button" class="toggle ${qf.work.includes(w) ? 'on' : ''}" data-w="${w}" aria-pressed="${qf.work.includes(w)}">`
       + `${w[0].toUpperCase()}${w.slice(1)}<span class="n">${f.workType[w] || 0}</span></button>`).join('');
     $('qfFit').hidden = !f.withFit && !qf.minFit;
-    for (const id of ['qfSite', 'qfFit', 'qfSalary', 'qfSince']) $(id).classList.toggle('on', Boolean($(id).value));
+    for (const id of ['qfSite', 'qfFit', 'qfSalary', 'qfSince', 'qfPosted']) $(id).classList.toggle('on', Boolean($(id).value));
     const where = queueStatus ? `in ${STATUS_LABEL[queueStatus]}` : 'in the whole queue';
     $('qfCount').innerHTML = filtersOn()
       ? `<b>${matched}</b> of ${plural(total, 'job')} ${esc(where)} match`
@@ -749,7 +779,7 @@
     if (e.key === 'Escape' && $('qfText').value) { e.preventDefault(); $('qfText').value = ''; qf.q = ''; reload(); }
   });
   $('queueFilters').addEventListener('submit', (e) => { e.preventDefault(); qf.q = $('qfText').value; reload(); });
-  for (const [id, key] of [['qfSite', 'platform'], ['qfFit', 'minFit'], ['qfSalary', 'salary'], ['qfSince', 'since'], ['qfSort', 'sort']]) {
+  for (const [id, key] of [['qfSite', 'platform'], ['qfFit', 'minFit'], ['qfSalary', 'salary'], ['qfSince', 'since'], ['qfPosted', 'posted'], ['qfSort', 'sort']]) {
     $(id).addEventListener('change', () => { qf[key] = $(id).value; reload(); });
   }
   $('qfWork').addEventListener('click', (e) => {
@@ -760,8 +790,8 @@
     reload();
   });
   function clearFilters() {
-    Object.assign(qf, { q: '', platform: '', work: [], minFit: '', salary: '', since: '' });
-    for (const id of ['qfText', 'qfFit', 'qfSalary', 'qfSince']) $(id).value = '';
+    Object.assign(qf, { q: '', platform: '', work: [], minFit: '', salary: '', since: '', posted: '' });
+    for (const id of ['qfText', 'qfFit', 'qfSalary', 'qfSince', 'qfPosted']) $(id).value = '';
     reload();
   }
   $('qfClear').onclick = clearFilters;
@@ -778,7 +808,7 @@
       if (qf.q.trim()) body.q = qf.q.trim();
       if (qf.platform) body.platform = qf.platform;
       if (qf.work.length) body.work = qf.work.join(',');
-      for (const key of ['minFit', 'salary', 'since']) if (qf[key]) body[key] = qf[key];
+      for (const key of ['minFit', 'salary', 'since', 'posted']) if (qf[key]) body[key] = qf[key];
     }
     return body;
   };
@@ -959,7 +989,7 @@
         : {
           new: '<strong>Nothing new to review</strong>Click "Search now" for a deep search, or turn on autopilot in the profile.',
           saved: '<strong>No saved jobs</strong>Jobs you open from "New" move here until you mark them applied.',
-          applied: '<strong>No applications yet</strong>After applying on the job site, click "Mark applied".',
+          applied: '<strong>No applications yet</strong>Jobs you apply to land here: the extension marks them when a form is sent, or use ⚡ Auto apply / the Track board.',
         }[queueStatus] || '<strong>Nothing here</strong>';
       $('queueList').innerHTML = `<div class="empty" data-icon="${total && filtersOn() ? '🔍' : { new: '✨', saved: '📌', applied: '📨' }[queueStatus] || '🗂'}">${msg}</div>`;
       return;
@@ -972,7 +1002,7 @@
           ${avatar(j.company)}
           <div>
             <h3><a href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer" data-act="open">${hl(j.title)}</a></h3>
-            <div class="meta">${hl(j.company || '')}${j.location ? ` · ${hl(j.location)}` : ''} · <span class="pill platform">${esc(platformName(j.platform || j.source))}</span> · found ${esc(day(m.createdAt))}</div>
+            <div class="meta">${hl(j.company || '')}${j.location ? ` · ${hl(j.location)}` : ''} · <span class="pill platform">${esc(platformName(j.platform || j.source))}</span>${j.postedAt ? ` · <span class="posted" title="Posted ${esc(day(j.postedAt))}">posted ${esc(ago(j.postedAt))}</span>` : ''} · found ${esc(day(m.createdAt))}</div>
           </div>
         </div>
         <div class="right">
@@ -1000,7 +1030,6 @@
           <button type="button" class="btn tailor-btn" data-act="tailor" title="Read the job description and tailor the cover letter, answers and resume to it">✨ Tailor</button>
           ${m.resume ? `<a class="btn" href="${resumeUrl(m, 'pdf')}" download title="The resume tailored for this job, ready to upload">⤓ Resume</a>` : ''}
           ${m.packet?.coverLetter ? `<a class="btn" href="${letterUrl(m, 'pdf')}" download title="The cover letter as a PDF, ready to attach">⤓ Cover letter</a>` : ''}
-          ${['new', 'saved'].includes(m.status) ? '<button type="button" class="btn good" data-act="applied">✓ Mark applied</button>' : ''}
           ${m.status === 'new' ? '<button type="button" class="btn ghost" data-act="skip">Skip</button>' : ''}
           <span class="meta">${esc(NEXT_STEP[m.status] || '')}</span>
         </div>
@@ -1847,7 +1876,7 @@
     const paid = btn.dataset.findforms === 'paid';
     const list = paid ? paidTodo(autoJobs()) : formTodo(autoJobs());
     if (!list.length) return;
-    if (paid && !confirm(`Ask Google for Jobs about ${plural(list.length, 'job')}?\n\nUses up to ${list.length} SerpApi requests (your key from Settings → Gmail & account, else the server's). Only the company's own Greenhouse, Lever, Ashby or Workable form is kept, for the same company and title.`)) return;
+    if (paid && !confirm(`Ask Google for Jobs about ${plural(list.length, 'job')}?\n\nUses up to ${list.length} SerpApi requests (the server's key, or one you saved earlier). Only the company's own Greenhouse, Lever, Ashby or Workable form is kept, for the same company and title.`)) return;
     formsBusy = true;
     let found = 0;
     let asked = 0;
@@ -1856,7 +1885,7 @@
         flash(`🔎 Looking for company forms${paid ? ' on Google for Jobs' : ''}: ${i + 1} of ${list.length} (${found} found)…`, false, 0);
         try {
           const r = await api(`/api/matches/${encodeURIComponent(m.id)}/form`, { method: 'POST', body: paid ? { paid: true } : {} });
-          if (r.noKey) throw new Error('No SerpApi key: add one in Settings → Gmail & account → Job-search API keys (free plan), then try again.');
+          if (r.noKey) throw new Error('No SerpApi key: the server needs one (SERPAPI_KEY in its settings) to ask Google for Jobs.');
           if (r.error && !r.paid) throw new Error(`${r.error}. Stopped after ${plural(asked, 'job')}.`);
           matchesById[m.id] = r.match;
           if (r.paid) asked++;
@@ -2494,8 +2523,6 @@
           matchesById[m.id] = r.match;
         }
         download(letterUrl(m, el.dataset.kind === 'docx' ? 'docx' : 'pdf'));
-      } else if (act === 'applied') {
-        await setStatus(m.id, 'applied');
       } else if (act === 'skip') {
         await setStatus(m.id, 'skipped');
       }
@@ -2539,7 +2566,7 @@
   ];
   let boardItems = {};
   async function showBoard() {
-    header('Track applications', 'Step 4: every application from Saved to Offer, across your profiles', [['Workflow'], ['4 · Track applications']]);
+    header('Track applications', 'Step 3: every application from Saved to Offer, across your profiles', [['Workflow'], ['3 · Track applications']]);
     const { profiles } = await api('/api/profiles');
     const sel = $('boardProfile');
     const keep = sel.value;
@@ -2547,7 +2574,7 @@
     sel.value = profiles.some((p) => p.id === keep) ? keep : '';
     const shown = sel.value ? profiles.filter((p) => p.id === sel.value) : profiles;
     const lists = await Promise.all(shown.map((p) =>
-      api(`/api/profiles/${encodeURIComponent(p.id)}/matches?status=${COLUMNS.map((c) => c.key).join(',')}&limit=500`)
+      api(`/api/profiles/${encodeURIComponent(p.id)}/matches?status=${COLUMNS.map((c) => c.key).join(',')}&limit=500${$('boardPosted').value ? `&posted=${encodeURIComponent($('boardPosted').value)}` : ''}`)
         .then((r) => r.matches.map((m) => ({ ...m, profileLabel: p.label })))));
     const all = lists.flat().sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt));
     boardItems = Object.fromEntries(all.map((m) => [m.id, m]));
@@ -2560,6 +2587,7 @@
             <a class="c-title" href="${esc(safeUrl(m.job.url))}" target="_blank" rel="noopener noreferrer">${esc(m.job.title)}</a>
             <div class="c-meta">${esc(m.job.company || '')}${m.job.location ? ` · ${esc(m.job.location)}` : ''}</div>
             <div class="c-meta">${esc(PLATFORM[m.job.platform] || m.job.platform || m.job.source || '')}${shown.length > 1 ? ` · ${esc(m.profileLabel)}` : ''}${m.appliedAt ? ` · applied ${esc(day(m.appliedAt))}` : ''}</div>
+            ${m.job.postedAt ? `<div class="c-meta" title="Posted ${esc(day(m.job.postedAt))}">posted ${esc(ago(m.job.postedAt))}</div>` : ''}
             ${m.lastReply ? `<div class="c-reply" title="${esc(m.replies?.[0]?.subject || '')}">${kindChip(m.lastReply.kind, m.replies?.[0]?.verified !== false)} ${esc(day(m.lastReply.at))}</div>` : ''}
             <div class="c-foot">
               ${m.job.fit != null ? `<span class="fit ${m.job.fit >= 70 ? 'hi' : m.job.fit >= 40 ? 'mid' : 'lo'}">${m.job.fit}%</span>` : '<span></span>'}
@@ -2570,6 +2598,7 @@
     }).join('');
   }
   $('boardProfile').addEventListener('change', () => showBoard().catch((e) => flash(e.message, true)));
+  $('boardPosted').addEventListener('change', () => showBoard().catch((e) => flash(e.message, true)));
 
   // Replies to applications, read from Gmail (src/gmail-replies.js): numbers, the latest replies (each on its job;
   // "Not this job" undoes a wrong match) and the ones no job was found for (pick the job, or dismiss).
@@ -3050,7 +3079,9 @@
     for (const [id, group, credits] of [['keyList', 'search', 'Free credits left'], ['tailorKeyList', 'tailor', 'Usage']]) {
       // the Tailor page shows only the AI service picked there
       // (an AI service marked `listed` shows in the job-search list too: APIKey.fan)
-      const list = Object.entries(keys).filter(([s, k]) => ((k.group || 'search') === group || (group === 'search' && k.listed))
+      // retired services (no longer offered) show only while a saved key is there, so it can be removed
+      const list = Object.entries(keys).filter(([s, k]) => (!k.retired || k.set || k.unreadable)
+        && ((k.group || 'search') === group || (group === 'search' && k.listed))
         && (group !== 'tailor' || s === tsProvider()));
       if ($(id)) $(id).innerHTML = group === 'tailor' && providerOf(tsProvider()).serverOnly ? '' : keyRows(list, credits);
     }
@@ -3073,11 +3104,11 @@
             <span class="meta">Free: ${esc(k.free)}</span></div>
         </form>` : '';
       return `<div class="key-row" role="row" data-service="${esc(service)}">
-        <div class="key-name" role="cell"><b>${esc(k.label)}</b><div class="meta">${esc(k.adds)}${link}</div></div>
+        <div class="key-name" role="cell"><b>${esc(k.label)}</b><div class="meta">${k.retired ? 'No longer offered here: your saved key still works until you remove it.' : `${esc(k.adds)}${link}`}</div></div>
         <div class="key-state" role="cell">${keyStateCell(k)}</div>
         <div class="key-quota" role="cell">${keyQuota(k)}</div>
         <div class="key-actions" role="cell">
-          <button type="button" class="btn small" data-act="edit">${k.set || k.unreadable ? 'Change' : 'Add key'}</button>
+          ${k.retired ? '' : `<button type="button" class="btn small" data-act="edit">${k.set || k.unreadable ? 'Change' : 'Add key'}</button>`}
           ${k.set ? '<button type="button" class="btn small" data-act="check" title="Checks the key with one small request and updates the credits left">Check</button>' : ''}
           ${k.set || k.unreadable ? '<button type="button" class="btn small danger" data-act="remove">Remove</button>' : ''}
         </div>

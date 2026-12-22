@@ -57,7 +57,7 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   titles; when both, the stack still filters (AND, anywhere as before). `searchTerms(opts)` = titles (else stack):
   what keyword sources ask (remotive, himalayas, adzuna, serpapi q as written (no " developer"), fantastic, jooble,
   apify; jobicy tags = stack else titles), the search-cache key; websearch `titlePhrases` ("quoted" OR'ed, ≤ 8).
-  UI: Find jobs "Job titles" chips (stack label turns optional), profile editor `#pTitles`, cards/queue header.
+  UI: profile editor `#pTitles`, cards/queue header (the Find jobs page's chips went with that page, 2026-12-22).
   test/titles.test.js
 - `src/normalize.js` — stack aliases/matching, work-type detection, salary parsing
 - `src/sources/index.js` — one adapter per job board: `{ name, byKeyword?, needsKey?, noCache?, cacheKey?, fetch(opts), map(raw) }`
@@ -176,7 +176,10 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   Replies panel, card chips; Overview "x% got an answer". A manual status change clears `statusBy`.
   `GOOGLE_SIGNIN=off` (google.js `googleSignin`): no Google login/link, Gmail connect still works. Reply emails NOT
   checked against real ones yet
-- `src/user-keys.js` — customers' own keys for every job-search service (`USER_KEY_SERVICES`: serpapi, adzuna,
+- `src/user-keys.js` — (2026-12-22 user request: SerpApi, Adzuna, Brave, Active Jobs DB, Jooble `retired`: hidden from
+  Settings → Job search unless a key is saved (row says "no longer offered", Remove only); a saved key still works;
+  their adapters lost `userKey` (no "add your own key in Settings" hint); server .env keys untouched)
+  customers' own keys for every job-search service (`USER_KEY_SERVICES`: serpapi, adzuna,
   brave, fantastic, jooble, apify + one per AI service in group "tailor", listed on the Tailor page; Settings → Gmail & account list, `GET|PUT /api/me/keys`, `POST /api/me/keys/test`):
   sealed on the user (`apiKeys`), never returned (last 4 only). `withUserKeys(opts, user)` puts them (+ a usage
   recorder) on search options under Symbols (`src/sources/keys.js` `KEYS`/`USAGE`/`apiKey`/`usage`/`adzunaCreds`: not
@@ -520,12 +523,21 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   Auto apply is closed) after an extension 'applied' event (`soonRefresh`, 1.5 s) and on `visibilitychange` (≥10 s);
   skipped while `busy()` (typing, letter/Tailor box, dialog, drag, run, Prepare). Static files `Cache-Control: no-cache`.
 - `src/users-cli.js` — `npm run users -- list|approve|reject|suspend|make-admin|reset-password`
-- `public/` — vanilla JS UI as a workflow: `nav.js` builds the sidebar shell (Overview · 1 Profiles & resume · 2 Find jobs ·
-  3 Review & apply · 4 Track · Settings). `app.html`+`dashboard.js` hash views `#overview` (default) `#profiles` `#edit/<id>`
-  `#queue[/<id>]` `#pipeline` (drag-and-drop board) `#account` `#admin`; `index.html`+`app.js` = Find jobs; `login.html` split layout;
-  `favicon.svg` (light bulb) linked from all three pages. No CSV/"+ Add job" buttons in Review & apply (endpoints remain);
-  queue cards have no Copy cover letter / Application details / status dropdown (2026-12-20 user request): status via
-  ✓ Mark applied / Skip and the Track board.
+- `public/` — vanilla JS UI as a workflow: `nav.js` builds the sidebar shell (Overview · 1 Profiles & resume ·
+  2 Review & apply · 3 Track · Settings). `app.html`+`dashboard.js` hash views `#overview` (default) `#profiles` `#edit/<id>`
+  `#queue[/<id>]` `#pipeline` (drag-and-drop board) `#account` `#admin`; `login.html` split layout;
+  `favicon.svg` (light bulb) linked from the pages. No CSV/"+ Add job" buttons in Review & apply (endpoints remain);
+  queue cards have no Copy cover letter / Application details / status dropdown (2026-12-20 user request) and no
+  ✓ Mark applied (2026-12-22): status via the extension, ⚡ Auto apply, ▶ one by one, Skip and the Track board.
+  Removed 2026-12-22 (user request "remove Find jobs category"): the Find jobs page (`public/app.js` deleted; its Job
+  titles chips / applied-before toggle went with it; `/api/search(.csv)` and the CLI stay). `index.html` = a redirect to
+  /app.html (Vercel serves it for "/"). Searching = "Search now" in Review & apply + autopilot; Overview flow has 3 steps.
+  Posted date (2026-12-22): queue cards + Track cards "posted 2 days ago" (dashboard `ago`); filter `posted` (days,
+  queue-filter.js: jobs without `postedAt` left out) = Review & apply `#qfPosted` (every stage, Applied too) and Track
+  `#boardPosted`. Activity by unit (2026-12-22): `src/activity.js` `activity(matches, {unit day|week|month|year, count,
+  offset})` (UNITS defaults 14 days / 8 weeks / 12 months / 5 years; offset = minutes east of UTC from the browser, so
+  days start at the person's midnight) -> `periods` (+ `weeks` when unit week); `GET /api/me/activity?unit=&offset=`;
+  Overview `#activityUnit` Daily/Weekly/Monthly/Yearly (localStorage `jc.activityUnit`), `periodColumns`.
   Design pass (2026-12-20, user: "change the design as you recommended"): dark mode = style.css tokens (fixed tints now
   tokens: --panel-3, --ok/warn/err-tint|-line, --input, --primary (solid fills; --accent is text/links), --chart, --col)
   overridden under prefers-color-scheme (`:root:where(:not([data-theme="light"]))`) and `:root[data-theme="dark"]`;

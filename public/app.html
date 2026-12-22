@@ -30,7 +30,10 @@
     <div class="setup-notes" data-setup></div>
     <div id="sharedAlert" hidden></div>
     <div class="kpis" id="kpis"></div>
-    <div class="section-title"><h2>Activity</h2><span class="meta">The last 8 weeks, every profile</span></div>
+    <div class="section-title"><h2>Activity <span class="meta" id="activityRange">The last 8 weeks, every profile</span></h2>
+      <div class="seg" id="activityUnit" role="group" aria-label="Show activity by">
+        <button type="button" class="toggle" data-unit="day" aria-pressed="false">Daily</button><button type="button" class="toggle" data-unit="week" aria-pressed="true">Weekly</button><button type="button" class="toggle" data-unit="month" aria-pressed="false">Monthly</button><button type="button" class="toggle" data-unit="year" aria-pressed="false">Yearly</button>
+      </div></div>
     <div class="activity" id="activity">
       <div class="chart-card" id="chFound"><h3>Jobs found per week</h3></div>
       <div class="chart-card" id="chApplied"><h3>Applications sent per week</h3></div>
@@ -424,6 +427,10 @@
           <option value="">Found any time</option><option value="1">Found today</option><option value="3">Last 3 days</option>
           <option value="7">Last 7 days</option><option value="30">Last 30 days</option>
         </select>
+        <select id="qfPosted" aria-label="Posted" title="The date the job was posted (jobs without one are left out)">
+          <option value="">Posted any time</option><option value="1">Posted in the last 24 h</option><option value="3">Posted in the last 3 days</option>
+          <option value="7">Posted in the last 7 days</option><option value="14">Posted in the last 14 days</option><option value="30">Posted in the last 30 days</option>
+        </select>
         <label class="qf-sort">Sort
           <select id="qfSort">
             <option value="best">Best match</option><option value="found">Recently found</option><option value="posted">Recently posted</option>
@@ -510,6 +517,11 @@
       <div class="bar-right">
         <label class="meta" for="boardProfile">Profile</label>
         <select id="boardProfile"><option value="">All profiles</option></select>
+        <label class="meta" for="boardPosted">Posted</label>
+        <select id="boardPosted" title="The date the job was posted (jobs without one are left out)">
+          <option value="">Any time</option><option value="1">Last 24 h</option><option value="3">Last 3 days</option><option value="7">Last 7 days</option>
+          <option value="14">Last 14 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option>
+        </select>
       </div>
       <span class="meta">Drag a card to another column, or change its status, to move it along.</span>
     </div>
@@ -755,7 +767,7 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
         <h3>Job-search API keys</h3>
         <p class="hint">Your own keys for the job-search services. Your searches and your profiles' autopilot use them first
           (your free credits, not the service's). Keys are stored encrypted, used only for your account, and never shown
-          again in full. <b>SerpApi</b> or <b>Brave</b> brings LinkedIn, Indeed and ZipRecruiter links (through Google).</p>
+          again in full.</p>
         <div class="key-list" id="keyList" role="table" aria-label="Job-search API keys"></div>
       </div>
       <form class="panel feature wide" id="blockPanel" autocomplete="off" data-tab="Job search">

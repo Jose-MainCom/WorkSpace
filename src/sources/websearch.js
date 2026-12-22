@@ -254,7 +254,6 @@ export const websearch = {
   byKeyword: true,
   needsKey: true,
   wideOnly: true,
-  userKey: true, // customers can add their own Brave / SerpApi key in Settings
   enabled: (opts) => Boolean(webProvider(opts)),
   keyHint: 'BRAVE_API_KEY or SERPAPI_KEY',
   cacheKey: (o) => `${o.deep ? 'deep' : 'wide'}|${o.days || ''}|${o.workTypes?.join(',') || ''}|${(o.platforms || []).join(',')}`

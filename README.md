@@ -280,7 +280,7 @@ npm run users -- approve someone@example.com      # also: reject, suspend, make-
 npm run users -- reset-password someone@example.com
 ```
 
-In the page: add your stack (type + Enter, or click a suggestion), pick work types, optionally set a salary range, and hit **Find jobs**. Results show salary, work type and which stack items matched; you can filter, sort, and download a CSV. The search is saved in the URL, so you can bookmark it, and the last search is restored when you come back.
+In the app: create a profile (stack, job titles, work types, salary range, resume), then click **Search now** in **Review & apply**, or turn on autopilot to search on a schedule. Each job shows its salary, work type, posted date and ATS fit; filter by job site, work type, fit, salary, found or posted date. (The separate Find jobs page was removed; `/api/search` and the CLI still search directly.)
 
 ## API
 
@@ -459,7 +459,7 @@ Results are cached for `CACHE_MINUTES`; if your bot polls often, raise it (e.g. 
 
 ### Wider and deep search: Google, including LinkedIn and ZipRecruiter
 
-Pick the **Search depth** next to **Find jobs** (`depth=standard|wide|deep` in the API, `--wide` / `--deep` in the CLI):
+Pick the **Search depth** with `depth=standard|wide|deep` in the API, `--wide` / `--deep` in the CLI (in the app: **Search now** is deep, scheduled runs use the profile's setting):
 
 | Depth | Searches | Google queries |
 |---|---|---|
@@ -477,7 +477,7 @@ Built In and Wellfound**, and on company career sites (**Greenhouse, Lever, Ashb
 reads 5 pages instead of 3 from SerpApi. It runs when you:
 
 - click **Search now** in a profile's apply queue (always **deep**);
-- pick **Wider** or **Deep** next to **Find jobs** on the search page;
+- ask for `depth=wide|deep` in the API, or `--wide` / `--deep` in the CLI;
 - set **Scheduled runs search** in a profile's Autopilot section (`auto.depth`; standard by default, to save credits).
 
 How it works: a few Google queries like
@@ -621,7 +621,7 @@ src/skills.js         skill detection, years, contact details; job fit score
 src/skills-data.js    the skills catalog (one line per skill; add lines to teach it new ones)
 src/resume-parse.js   resume text -> jobs, education, skill groups (the tailored resume layout)
 src/sources/          one adapter per job board; websearch.js = Google web results (wider searches)
-public/               web UI (index.html, app.js, style.css)
+public/               web UI (app.html + dashboard.js, nav.js, login, style.css; index.html redirects to the app)
 extension/            Chrome extension: fills company application forms, 🤖 sends them on request
 dev/                  offline demo with fake data
 test/                 npm test

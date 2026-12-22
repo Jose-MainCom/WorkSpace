@@ -28,7 +28,7 @@ test('query words: all must match; quoted phrases; -word excludes', () => {
   assert.deepEqual(f({ q: 'cobol' }), []);
 });
 
-test('filters: job site, work type, fit, salary, found within', () => {
+test('filters: job site, work type, fit, salary, found within, posted within', () => {
   assert.deepEqual(f({ platform: 'indeed,linkedin' }), ['a', 'c']);
   assert.deepEqual(f({ platform: 'boards' }), ['d'], 'source when there is no platform');
   assert.deepEqual(f({ work: 'remote' }), ['b', 'd']);
@@ -37,6 +37,9 @@ test('filters: job site, work type, fit, salary, found within', () => {
   assert.deepEqual(f({ salary: 'listed' }), ['a', 'b']);
   assert.deepEqual(f({ salary: '100000' }), ['a'], 'top of the range');
   assert.deepEqual(f({ since: '3' }), ['a', 'b']);
+  assert.deepEqual(f({ posted: '3' }), ['a', 'b'], 'posted within: the job\'s own date');
+  assert.deepEqual(f({ posted: '30' }), ['a', 'b', 'c'], 'no posted date: left out');
+  assert.equal(hasFilters({ posted: '7' }), true);
   assert.deepEqual(f({ q: 'engineer', work: 'remote', salary: 'listed' }), ['b'], 'combined');
   assert.deepEqual(f({}), ['a', 'b', 'c', 'd']);
   assert.equal(hasFilters({ sort: 'fit' }), false);

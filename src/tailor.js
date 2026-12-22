@@ -1276,7 +1276,7 @@ export async function loadDescription(match, { user = null, profile = null, paid
   } else if (via) why = paste;
   else {
     why = `${site ? `${site} doesn't allow other services to read its job pages, and the` : 'The'} company's own job board doesn't list this job. `
-      + `Add a SerpApi key (free plan: Settings → Gmail & account) and descriptions are read through Google for Jobs, or: ${paste.toLowerCase()}`;
+      + `With a SerpApi key on the server (SERPAPI_KEY), descriptions are read through Google for Jobs. Or: ${paste.toLowerCase()}`;
   }
   return { description: stored, from: stored ? 'stored' : '', why };
 }

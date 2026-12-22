@@ -245,7 +245,6 @@ export const adzuna = {
   name: 'adzuna',
   byKeyword: true,
   needsKey: true,
-  userKey: true, // customers can add their own Adzuna key in Settings
   enabled: (opts) => Boolean(adzunaCreds(opts)),
   keyHint: 'ADZUNA_APP_ID / ADZUNA_APP_KEY',
   cacheKey: (o) => String(o.salaryMin || ''),
@@ -308,7 +307,6 @@ export const serpapi = {
   name: 'serpapi',
   byKeyword: true,
   needsKey: true,
-  userKey: true,
   enabled: (opts) => Boolean(apiKey(opts, 'SERPAPI_KEY')),
   keyHint: 'SERPAPI_KEY',
   async fetch(opts) {

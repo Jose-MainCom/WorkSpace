@@ -980,7 +980,7 @@ test('Full descriptions for LinkedIn / Indeed jobs: same job on the company boar
   const other = await add('Backend Engineer', 'https://www.linkedin.com/jobs/view/4555002', 'Acme Cloud');
   r = await load(other);
   assert.equal(r.from, '');
-  assert.match(r.why, /LinkedIn doesn't allow.*Add a SerpApi key/s, 'no key: says how to get descriptions');
+  assert.match(r.why, /LinkedIn doesn't allow.*SerpApi key on the server/s, 'no key: says how to get descriptions');
   // the autofill extension finds the LinkedIn job on the company's form
   const token = (await bob.post('/api/me/token', {})).json.token;
   const look = await bob.get(`/api/me/autofill?url=${encodeURIComponent('https://job-boards.greenhouse.io/acmecloud/jobs/9001/apply')}`, { headers: { Authorization: `Bearer ${token}` }, cookies: false });

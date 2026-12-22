@@ -29,28 +29,36 @@ import { apifyActor } from './sources/key-apis.js';
 export { KEYS, apiKey, isOwnKey, ownKeyNames, adzunaCreds } from './sources/keys.js';
 
 /** The services a customer can add a key for, in the order Settings lists them. */
+// `retired` (2026-12-22 user request: "remove SerpApi, Adzuna, Brave Search, Active Jobs, Jooble" from Settings →
+// Gmail & account → Job search): no longer offered there. A key a customer saved earlier still works and its row still
+// shows (so it can be removed); the server's own keys (.env) are untouched.
 export const USER_KEY_SERVICES = {
   serpapi: {
+    retired: true,
     label: 'SerpApi', fields: { key: 'SERPAPI_KEY' }, quota: 'account', url: 'https://serpapi.com',
     adds: 'Google for Jobs listings with Indeed and ZipRecruiter apply links, plus Google web results (Wider and Deep searches)',
     free: '250 free searches every month',
   },
   adzuna: {
+    retired: true,
     label: 'Adzuna', fields: { appId: 'ADZUNA_APP_ID', appKey: 'ADZUNA_APP_KEY' }, quota: 'none', url: 'https://developer.adzuna.com/signup',
     adds: 'More jobs, including onsite and hybrid ones, often with salaries',
     free: 'free developer key (Dashboard → API Access Details)',
   },
   brave: {
+    retired: true,
     label: 'Brave Search', fields: { key: 'BRAVE_API_KEY' }, quota: 'headers', url: 'https://brave.com/search/api/',
     adds: 'Google-like web results from LinkedIn, Indeed, ZipRecruiter and company career pages (Wider and Deep searches)',
     free: 'about $5 of free credit a month, ~1,000 searches (card required)',
   },
   fantastic: {
+    retired: true,
     label: 'Active Jobs DB (Fantastic.jobs)', fields: { key: 'FANTASTIC_JOBS_API_KEY' }, quota: 'headers', url: 'https://fantastic.jobs/api',
     adds: 'New jobs from company career sites and hiring systems (Workday, Greenhouse, Lever and 70 more): many 🤖 forms to auto-apply',
     free: '14-day free trial, no card: 500 jobs, 100 requests (each search uses 1 request and up to 50 jobs); then from $45 a month',
   },
   jooble: {
+    retired: true,
     label: 'Jooble', fields: { key: 'JOOBLE_API_KEY' }, quota: 'none', url: 'https://jooble.org/api/about',
     adds: 'US jobs Jooble gathers from thousands of job sites and company pages (links open on Jooble)',
     free: 'free key (request form, emailed): 100 requests a day',
@@ -207,7 +215,7 @@ export function keysView(user) {
     const set = readable.length === envs.length;
     const u = user?.apiUsage?.[service];
     view[service] = {
-      label: s.label, adds: s.adds, free: s.free, url: s.url, reports: s.quota, group: s.group || 'search', ...(s.listed && { listed: true }),
+      label: s.label, adds: s.adds, free: s.free, url: s.url, reports: s.quota, group: s.group || 'search', ...(s.listed && { listed: true }), ...(s.retired && { retired: true }),
       fields: Object.fromEntries(Object.entries(s.fields).map(([f]) => [f, FIELD_LABEL[f] || f])),
       set,
       // stored but can't be decrypted any more (the session secret changed): has to be entered again

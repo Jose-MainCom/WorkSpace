@@ -120,7 +120,9 @@ test('the customer\'s searches use their keys; other customers\' don\'t', async 
   mockCalls.length = 0;
   r = await bob.get('/api/search?stack=react&depth=wide&work=remote,hybrid,onsite');
   for (const n of ['websearch', 'adzuna']) {
-    assert.match(r.json.status.find((s) => s.source === n).skipped, /Settings/);
+    // no longer offered to customers in Settings (2026-12-22): the reason no longer says to add one there
+    assert.match(r.json.status.find((s) => s.source === n).skipped, /^no API key/);
+    assert.doesNotMatch(r.json.status.find((s) => s.source === n).skipped, /Settings/);
   }
   assert.ok(!r.json.jobs.some((j) => j.source === 'adzuna' || j.source === 'websearch'));
   assert.equal(mockCalls.filter((c) => c.host === 'api.search.brave.com' || c.host === 'api.adzuna.com').length, 0);
@@ -150,6 +152,8 @@ test('every job-search key: listed, used for the customer, usage counted, credit
   let r = await alice.put('/api/me/keys', { serpapi: { key: SA } });
   assert.equal(r.status, 200);
   assert.deepEqual(Object.keys(r.json.keys), ['serpapi', 'adzuna', 'brave', 'fantastic', 'jooble', 'apify', 'anthropic', 'gemini', 'groq', 'openrouter', 'apikeyfan', 'openai', 'xai', 'mistral', 'deepseek']);
+  // retired from Settings (still listed, so a saved key can be removed): the page shows them only while one is saved
+  assert.deepEqual(Object.entries(r.json.keys).filter(([, k]) => k.retired).map(([s]) => s), ['serpapi', 'adzuna', 'brave', 'fantastic', 'jooble']);
   assert.ok(Object.values(r.json.keys).every((k) => k.label && k.adds && k.free && k.fields));
 
   mockCalls.length = 0;
@@ -168,7 +172,7 @@ test('every job-search key: listed, used for the customer, usage counted, credit
 
   // Bob has none of these keys and the server neither
   r = await bob.get('/api/search?stack=vue&work=remote,hybrid,onsite');
-  assert.match(r.json.status.find((x) => x.source === 'serpapi').skipped, /Settings/);
+  assert.match(r.json.status.find((x) => x.source === 'serpapi').skipped, /^no API key \(SERPAPI_KEY\)$/);
 
   // a new key starts counting again
   r = await alice.put('/api/me/keys', { serpapi: { key: `${SA}x` } });
