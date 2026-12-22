@@ -308,6 +308,8 @@
         <li data-step="2"><button type="button"><span class="aa-dot">2</span><span class="aa-step-txt"><b>Review</b><small>See how well each job fits</small></span></button></li>
         <li data-step="3"><button type="button"><span class="aa-dot">3</span><span class="aa-step-txt"><b>Apply</b><small>Automatically or one by one</small></span></button></li>
       </ol>
+      <!-- what to do now: one sentence and (when it's elsewhere) one button, kept current by dashboard.js aaGuide -->
+      <div class="aa-next" id="aaNext" role="status" aria-live="polite"></div>
 
       <!-- step 1: prepare -->
       <div class="aa-step" id="aaStep1">
@@ -318,6 +320,7 @@
           <div><span>✅</span>Check what it asks for</div>
         </div>
         <div class="aa-setup" id="aaSetup">
+          <div class="aa-ready" id="aaReady" aria-label="Before you start"></div>
           <p class="aa-lead" id="aaPrepInfo"></p>
           <div class="aa-choose">
             <span class="meta">How many?</span>

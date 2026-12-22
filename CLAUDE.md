@@ -274,7 +274,14 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   = description + tailor (letter, resume) if needed + check; the page loops over the listed jobs with a progress bar
   (waits on 429). UI (dashboard.js `aaGo`): stepper 1 Prepare (count chips, live tiles) · 2 Review (`preparedJobs()` =
   listed jobs with `check`, so it survives reloads; tiles filter; `aaRow` fit ring + skill chips + KIND_LABEL tags) ·
-  3 Apply (split bar, 🤖 card with extension status via ping, ▶ card; run view `ext.view`). ↻ Re-check (2026-12-20 user request: "re-check after settings
+  3 Apply (split bar, 🤖 card with extension status via ping, ▶ card; run view `ext.view`). Guide (2026-12-22 user request: "make
+  the progress of auto apply more clear … step by step"): `#aaNext` under the stepper = dashboard `aaPlan()` (where the
+  person should be: preparing / run active or waiting / run finished / nothing prepared -> 1 / not reviewed -> 2 /
+  extension ready + forms -> 🤖, else connect it or ▶ one by one) -> icon, "You are here · step n of 3" or "Next ·",
+  one sentence, a button only when that step is elsewhere; `aaGuide()` (called by every render, each prepared job, each
+  run update) also writes live counts in the stepper's small lines and marks the recommended step `.next`. "Reviewed"
+  = step 3 opened (sessionStorage `jc.aa.reviewed.<profile>`, cleared after a Prepare). The panel opens on aaPlan's step.
+  Step 1 "Before you start" `#aaReady` (`renderReady`: resume, AI or rules, email + phone, extension; links to fix) ↻ Re-check (2026-12-20 user request: "re-check after settings
   change") = `POST /api/profiles/:id/recheck` (api.js `recheckProfile`, free: refitJob + tailor.js `withSkillLimit`
   (old `resume.added` taken out, up to the current maxAddedSkills put in, `addLimit`) + applyCheck; returns matches,
   changed, levels), then reload + re-prepare 'blocked'/failed jobs. `PUT /api/me/tailor` runs it for all the user's

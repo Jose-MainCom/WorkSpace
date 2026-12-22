@@ -1001,16 +1001,109 @@
   function aaGo(step) {
     aa.step = step;
     for (const n of [1, 2, 3]) $(`aaStep${n}`).hidden = n !== step;
-    const prepared = preparedJobs().length;
-    for (const li of $('aaSteps').children) {
-      const n = Number(li.dataset.step);
-      li.classList.toggle('current', n === step);
-      li.classList.toggle('done', n !== step && ((n === 1 && prepared > 0) || (n === 2 && step === 3) || (n === 3 && Boolean(ext.run?.results?.some((r) => r.status === 'applied')))));
-    }
+    if (step === 3) markReviewed();
     if (step === 1) renderPrepare();
     if (step === 2) renderReview();
     if (step === 3) renderApply();
+    aaGuide();
   }
+
+  // ---- the guide: where the person is, in one sentence, and the one thing to do next (a button when it's on another
+  // step). The stepper's small lines show live counts. "Reviewed" = went on to step 3 (kept for this tab and profile).
+  const reviewKey = () => `jc.aa.reviewed.${queueProfile?.id || ''}`;
+  const reviewed = () => { try { return sessionStorage.getItem(reviewKey()) === '1'; } catch { return false; } };
+  function markReviewed(on = true) {
+    try { if (on) sessionStorage.setItem(reviewKey(), '1'); else sessionStorage.removeItem(reviewKey()); } catch { /* private mode */ }
+  }
+  const STEP_NAME = { 1: 'Prepare', 2: 'Review', 3: 'Apply' };
+  function aaPlan() {
+    const list = aaCandidates();
+    const prepared = preparedJobs();
+    const todo = list.filter((m) => !isDone(m)).length;
+    const lv = (l) => prepared.filter((m) => m.check.level === l).length;
+    const run = ext.run;
+    const go = (step, label) => (aa.step === step ? null : { label: label || `Go to ${step} · ${STEP_NAME[step]} →`, act: () => aaGo(step) });
+    if (aa.running) {
+      return { step: 1, icon: '⏳', title: `Preparing your jobs: ${aa.results.length} of ${aa.total} done. Keep this page open`,
+        text: 'Nothing is sent to any company in this step. When it finishes, step 2 opens by itself.', go: go(1, 'Show the progress →') };
+    }
+    if (run?.active) {
+      const showRun = aa.step === 3 && ext.view === 'run' ? null : { label: 'Show the progress →', act: () => { ext.view = 'run'; aaGo(3); } };
+      return run.waiting
+        ? { step: 3, icon: '⏸', title: 'The extension is waiting for you', text: 'Solve the CAPTCHA in its Chrome tab ("Show the tab" in the progress brings it up): the extension then fills anything new and submits by itself.', go: showRun, alert: true }
+        : { step: 3, icon: '🤖', title: `Applying for you: ${run.done} of ${run.total} done`, text: 'Keep Chrome open. A job that needs you stays open in its tab and is listed below.', go: showRun };
+    }
+    if (run && !run.active && run.results?.length && aa.step === 3 && ext.view === 'run') {
+      const applied = run.results.filter((r) => r.status === 'applied').length;
+      const left = run.results.length - applied;
+      return { step: 3, icon: left ? '✋' : '🎉', title: `Run finished: ${plural(applied, 'job')} applied${left ? `, ${left} need you` : ''}`,
+        text: left ? 'Finish those in their Chrome tabs (or skip them). Sent one yourself? Tick it below and click "✓ Mark selected applied".'
+          : todo ? `${plural(todo, 'more job')} can be prepared.` : 'Every prepared job is done. Close this panel, or search for more jobs.',
+        go: todo ? { label: `Prepare ${todo} more →`, act: () => aaGo(1) } : null };
+    }
+    if (!prepared.length) {
+      if (!list.length) return { step: 1, icon: '🔍', title: 'No jobs to work on here', text: 'Open the "New" tab, clear the filters, or click "Search now" to find jobs first.', go: null };
+      return { step: 1, icon: '👉', title: `Start here: prepare your ${plural(list.length, 'job')}`,
+        text: 'Pick how many below and click "Prepare". For each job we read the full posting, write a cover letter, tailor your resume and check what it asks for. Nothing is sent yet.',
+        go: go(1, 'Go to 1 · Prepare →') };
+    }
+    if (!reviewed()) {
+      const review = lv('review');
+      const blocked = lv('blocked');
+      return { step: 2, icon: '👀', title: `Look over your ${plural(prepared.length, 'prepared job')}`,
+        text: `✓ ${lv('ready')} ready · ⚠ ${review} check first · ⛔ ${blocked} need you. `
+          + (review || blocked ? 'Click ⚠ or ⛔ to see why: confirm what is fine for you, skip what isn\'t. ' : 'All of them look fine. ')
+          + 'Then go on to step 3.',
+        go: aa.step === 2 ? { label: 'Next: 3 · Apply →', act: () => aaGo(3) } : go(2, 'Go to 2 · Review →') };
+    }
+    const j = autoJobs();
+    const more = todo ? ` ${plural(todo, 'more job')} not prepared yet (step 1).` : '';
+    const manual = applyModeList().length;
+    if (j.eligible.length && ext.info?.ready) {
+      return { step: 3, icon: '🚀', title: `Ready: click "Apply to ${plural(j.eligible.length, 'job')}"`,
+        text: `The extension opens each company form, fills it and submits it after a short countdown.${j.yours.length ? ` The other ${j.yours.length}: "Start one by one".` : ''}${more}`, go: go(3) };
+    }
+    if (j.eligible.length) {
+      return { step: 3, icon: '🧩', title: `Connect the browser extension to send ${plural(j.eligible.length, 'job')} for you`,
+        text: `Follow the steps in the "Apply for me" box, or use "Start one by one": it works without the extension.${more}`, go: go(3) };
+    }
+    return { step: 3, icon: '▶', title: manual ? `Apply one by one: ${plural(manual, 'job')}, best first` : 'Nothing left to apply to here',
+      text: manual ? `None of them has a form the extension can fill (Greenhouse, Lever, Ashby, Workable): click "Start one by one"${j.yours.length ? ', or "🔎 find their company forms" first' : ''}.${more}`
+        : `Skip or confirm the jobs that need you in step 2.${more}`, go: go(3) };
+  }
+  function aaGuide() {
+    if ($('autoApply').hidden) return;
+    const plan = aaPlan();
+    const list = aaCandidates();
+    const prepared = preparedJobs();
+    const lv = (l) => prepared.filter((m) => m.check.level === l).length;
+    const run = ext.run;
+    const applied = run?.results?.filter((r) => r.status === 'applied').length || 0;
+    const notes = {
+      1: aa.running ? `Preparing… ${aa.results.length} of ${aa.total} done` : prepared.length ? `${list.filter(isDone).length} of ${list.length} prepared` : '',
+      2: prepared.length ? `✓ ${lv('ready')} · ⚠ ${lv('review')} · ⛔ ${lv('blocked')}` : '',
+      3: run?.active ? `Applying… ${run.done} of ${run.total} done` : applied ? `${plural(applied, 'job')} applied` : '',
+    };
+    for (const li of $('aaSteps').children) {
+      const n = Number(li.dataset.step);
+      const small = li.querySelector('small');
+      small.dataset.hint ||= small.textContent;
+      small.textContent = notes[n] || small.dataset.hint;
+      li.classList.toggle('current', n === aa.step);
+      li.classList.toggle('next', n === plan.step && n !== aa.step);
+      li.classList.toggle('done', n !== aa.step && n < plan.step && ((n === 1 && prepared.length > 0) || (n === 2 && reviewed())));
+      li.querySelector('button').setAttribute('aria-current', n === aa.step ? 'step' : 'false');
+    }
+    aa.nextAct = plan.go?.act || null;
+    $('aaNext').className = `aa-next${plan.alert ? ' alert' : ''}`;
+    $('aaNext').innerHTML = `<span class="aa-next-ico" aria-hidden="true">${plan.icon}</span>
+      <div class="aa-next-body"><span class="aa-next-tag">${plan.step === aa.step ? 'You are here · ' : 'Next · '}step ${plan.step} of 3: ${STEP_NAME[plan.step]}</span>
+        <b>${esc(plan.title)}</b><p>${esc(plan.text)}</p></div>
+      ${plan.go ? `<button type="button" class="primary" data-next>${esc(plan.go.label)}</button>` : ''}`;
+  }
+  $('aaNext').addEventListener('click', (e) => {
+    if (e.target.closest('[data-next]') && aa.nextAct) aa.nextAct();
+  });
   $('aaSteps').addEventListener('click', (e) => {
     const li = e.target.closest('li[data-step]');
     if (li) aaGo(Number(li.dataset.step));
@@ -1024,7 +1117,9 @@
     }
     if (!tailorInfo) await loadTailorInfo().catch(() => {});
     $('autoApply').hidden = false;
-    aaGo(aa.running ? 1 : ext.run?.active ? 3 : aa.step > 1 || preparedJobs().length ? Math.max(aa.step, 2) : 1);
+    // open where the guide says to go: Prepare when nothing is prepared, Review until it was looked at, then Apply
+    aaGo(aa.running ? 1 : ext.run?.active ? 3 : aaPlan().step);
+    if (!ext.info) checkExt();
     $('autoApply').scrollIntoView({ block: 'nearest' });
   }
 
@@ -1051,6 +1146,24 @@
     $('aaEngine').textContent = isAi(tailorInfo)
       ? `Written by ${engineText(tailorInfo)}.`
       : 'No AI set up: built-in rules (Settings → Tailor (AI) for letters written for each job).';
+    renderReady();
+    aaGuide();
+  }
+  // "Before you start": what makes the results good, each with where to fix it (none of them stops Prepare)
+  function renderReady() {
+    const p = queueProfile || {};
+    const edit = `#edit/${encodeURIComponent(p.id || '')}`;
+    const items = [
+      p.resumeText?.trim() ? ['ok', 'Resume on this profile'] : ['bad', 'No resume on this profile: letters and resumes come out thin', edit, 'Add your resume'],
+      isAi(tailorInfo) ? ['ok', `AI writes the letters (${engineText(tailorInfo)})`]
+        : ['opt', 'Built-in rules write the letters (no AI set up)', '#tailor', 'Set up AI'],
+      p.email && p.phone ? ['ok', 'Email and phone for the forms'] : ['opt', `${p.email ? 'Phone' : 'Email'} missing: the forms will ask you`, edit, 'Add it'],
+      ext.info?.ready ? ['ok', 'Browser extension connected (for 🤖 Apply for me)']
+        : ['opt', ext.info ? 'Browser extension not connected: only needed to apply automatically in step 3' : 'Looking for the browser extension…', ext.info ? 'step3' : '', 'How?'],
+    ];
+    const icon = { ok: '✓', opt: '', bad: '!' };
+    $('aaReady').innerHTML = `<b class="aa-ready-title">Before you start</b><ul>${items.map(([st, text, href, link]) => `<li class="${st}"><span class="aa-ready-ico" aria-hidden="true">${icon[st]}</span><span>${esc(text)}${href
+      ? ` ${href === 'step3' ? `<button type="button" class="aa-link" data-go="3">${esc(link)}</button>` : `<a class="aa-link" href="${esc(href)}">${esc(link)}</a>`}` : ''}</span></li>`).join('')}</ul>`;
   }
   $('aaCount').addEventListener('click', (e) => {
     const b = e.target.closest('[data-n]');
@@ -1077,7 +1190,7 @@
     const resume = $('aaResume').checked;
     const list = again || ($('aaRedo').checked ? aaCandidates() : aaCandidates().filter((m) => !isDone(m))).slice(0, aa.count || 0);
     if (!list.length) { flash('Every listed job is already prepared.'); return; }
-    Object.assign(aa, { running: true, stop: false, results: [] });
+    Object.assign(aa, { running: true, stop: false, results: [], total: list.length });
     aaGo(1);
     $('aaStop').hidden = false;
     $('autoApplyBtn').textContent = '⚡ Auto apply (running)';
@@ -1117,6 +1230,7 @@
       if (r.match) matchesById[m.id] = r.match;
       aa.results.push(r);
       liveTiles($('aaLive'), aa.results);
+      aaGuide();
     }
     const stopped = aa.stop;
     show(aa.results.length, stopped ? 'Stopped.' : 'Done.');
@@ -1126,6 +1240,7 @@
     const failed = aa.results.filter((r) => r.error).length;
     flash(`${plural(aa.results.length - failed, 'job')} prepared${failed ? `, ${failed} failed` : ''}. Step 2: see how they fit.`, Boolean(failed), 8000);
     aa.filter = '';
+    markReviewed(false); // newly prepared jobs: look at them first
     aaGo(2);
   }
 
@@ -1207,6 +1322,7 @@
     }
     const skillList = Object.entries(skills).sort((a, b) => b[1] - a[1]);
     const kindList = Object.entries(kinds).sort((a, b) => b[1].length - a[1].length);
+    aaGuide();
     $('aaAlert').hidden = !skillList.length && !kindList.length;
     $('aaAlert').querySelector('summary').textContent = `💡 What to study and be ready for (${plural(skillList.length + kindList.length, 'item')})`;
     $('aaAlertBody').innerHTML = `${skillList.length ? `<p><b>Skills to study</b> (jobs asking): ${skillList.map(([sk, c]) => `<span class="pill stack">${esc(sk)} ×${c}</span>`).join(' ')}</p>` : ''}
@@ -1219,7 +1335,7 @@
     aa.filter = t.dataset.filter;
     renderReview();
   });
-  $('aaToApply').onclick = () => aaGo(3);
+  $('aaToApply').onclick = () => aaGo(3); // aaGo marks the jobs reviewed
   $('aaList').addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-aa]');
     if (!btn) return;
@@ -1627,6 +1743,7 @@
     $('aaGuide').disabled = !guide;
     applyView();
     renderExt();
+    aaGuide();
     if (!ext.run?.active) checkExt();
   }
   // ✋ jobs with no form the extension can fill, not looked up yet (or a week ago): the same job on the company's board
@@ -1700,10 +1817,17 @@
     const left = Math.max(0, i.limit - i.today);
     $('aaExt').innerHTML = `<span class="dot on"></span> Extension connected · <b>${left}</b> of ${i.limit} left today`;
   }
+  // the extension's answer changes the checklist and the guide
+  function extKnown() {
+    if ($('autoApply').hidden) return;
+    if (aa.step === 1 && !aa.running) renderReady();
+    aaGuide();
+  }
   async function checkExt() {
     const had = Boolean(ext.info?.run);
     try { ext.info = await extCall('ping'); } catch (err) { ext.info = { error: err.message }; }
     renderExt();
+    extKnown();
     if (ext.info?.run?.active && !ext.run) { ext.view = 'run'; onAutoRun(ext.info.run); }
     else if (!had && ext.info?.run && ext.view !== 'run' && !$('autoApply').hidden && aa.step === 3) renderApply(); // its "Last run" link
     renderPending();
@@ -1752,6 +1876,7 @@
     }).join('');
     syncRunPicks(open.size);
     renderPending();
+    aaGuide();
     // applied jobs leave New / Saved
     appliedElsewhere(run.results.filter((r) => r.status === 'applied').map((r) => r.id));
     if (!run.active) { if (queueProfile) showQueue(queueProfile.id).catch(() => {}); return; }
