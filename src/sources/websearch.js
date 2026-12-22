@@ -23,9 +23,9 @@
 //                            official API; 2026-12-22 user request "more LinkedIn job posts with the Apify API"): every
 //                            planned query in ONE run (one per page count), billed per results page (from $1.80 per
 //                            1,000 pages, Apify credit). LinkedIn queries read WEB_SEARCH_LINKEDIN_PAGES pages (5).
-//                            Still only Google's result titles/links/snippets: LinkedIn pages are never opened, and
-//                            LinkedIn scraper actors stay refused (key-apis.js apifyActor). APIFY_WEB_SEARCH=off turns
-//                            it off; APIFY_SEARCH_MAX_PAGES (150) caps the pages of one search.
+//                            Only Google's result titles/links/snippets. OFF unless APIFY_WEB_SEARCH=on (2026-12-22:
+//                            the user runs only the two LinkedIn actors on Apify, key-apis.js); APIFY_SEARCH_MAX_PAGES
+//                            (150) caps the pages of one search.
 // Google's own Custom Search JSON API is closed to new users and shuts down on 2027-01-01.
 
 import { getJson, sleep } from './http.js';
@@ -94,7 +94,9 @@ const PROVIDERS = {
 
 export const APIFY_SEARCH_ACTOR = 'apify~google-search-scraper';
 const ORDER = ['brave', 'serpapi', 'apify'];
-const usable = (p) => p !== 'apify' || !/^(off|0|false|no)$/i.test(String(process.env.APIFY_WEB_SEARCH || ''));
+// Apify's Google search actor only when asked for (APIFY_WEB_SEARCH=on): the user runs only the two LinkedIn actors
+// on Apify (2026-12-22), which bring LinkedIn jobs directly (key-apis.js)
+const usable = (p) => p !== 'apify' || /^(on|1|true|yes)$/i.test(String(process.env.APIFY_WEB_SEARCH || ''));
 
 /** The search API a search uses: the customer's own key first, else the server's (WEB_SEARCH_PROVIDER, or the first with a key). */
 export function webProvider(opts) {

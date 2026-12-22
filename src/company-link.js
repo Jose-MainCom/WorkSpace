@@ -1,30 +1,38 @@
-// Company links for LinkedIn jobs (2026-12-22 user request: "the company's direct application link … with a badge
-// saying it came from LinkedIn; else ask OpenAI for it"). LinkedIn's pages are NEVER read (its terms forbid scraping,
-// and Apify's LinkedIn scraper actors stay refused): a LinkedIn job here is what Google's results or a Gmail alert
-// said about it (title, company, place, snippet). The SAME job is then looked up where reading it is allowed:
-//   1. board   the company's own Greenhouse / Lever / Ashby / Workable… board (find-description.js
-//              companyBoardPosting: public APIs, free)
-//   2. apify   Apify's Career Site Job Listing actor (company career sites and hiring systems, Workday included):
-//              ONE run for all of a member's misses (organizationSearch + titleSearch), paid per job returned
-//   3. openai  OpenAI's Responses API with its web_search tool (job boards blocked by `filters.blocked_domains`),
-//              asked for the employer's own posting. Its answer is CHECKED before it is kept: not a job board, and the
-//              posting is on that company board's API with the same title, or the page itself names the job.
-// Found -> `job.companyUrl` (what "Company site ↗", ▶ one by one and the extension use) + `match.companyLink`
-// { state found|none|pending, via board|apify|openai, url, from 'linkedin', at, checked, tried, why }.
-// queueJobs marks new LinkedIn jobs `pending` (COMPANY_LINK_PER_RUN, 20); `resolveCompanyLinks` (tick, and right after
-// a run when not on Vercel) works through them. COMPANY_LINK=off / COMPANY_LINK_APIFY=off / COMPANY_LINK_AI=off.
+// Company links for LinkedIn and Indeed jobs (2026-12-22 user requests: Apify's "Apply URL" first, else ask an AI with
+// the LinkedIn description + URL (first OpenAI, then "use the Codex AI API of this project, not OpenAI"); then "make them linked apply links to the direct jobsite links if it's possible" for
+// the Indeed actor too). Steps:
+//   0. linkedin / indeed  the actor's apply link (key-apis.js apify: applyUrl / external link; Easy Apply and Indeed
+//                Apply have none), set when the job is queued (`job.applyFrom === 'linkedin' | 'indeed'`)
+//   1. linkedin  LinkedIn jobs still without one (and not known Easy Apply): their LinkedIn job pages read by Apify
+//                (johnvc's actor in job mode, `linkedInDetails`: externalApplyUrl, ~$0.01 per 1,000), one run per member
+//                and pass, with the member's / server's Apify token; the description it brings is saved too
+//   2. board     the company's own Greenhouse / Lever / Ashby / Workable… board (find-description.js
+//                companyBoardPosting: public APIs, free)
+//   3. ai        the project's Custom AI endpoint (Codex; ai-providers.js customAi: CUSTOM_AI_BASE_URL / _API_KEY /
+//                _MODEL / _WIRE / _HEADERS, the same one Tailor uses), given the listing's description and URL, asked
+//                for the employer's own posting. Responses wire: with the `web_search` tool (job boards in
+//                filters.blocked_domains; a 400 retries the plain tool, then no tool); chat wire: no tool. Its answer
+//                is CHECKED before it is kept: not a job board, and the posting is on that company board's API with
+//                the same title, or the page itself names the job (so a link made up from memory never passes).
+//                OpenAI's own API is not used.
+// The service never opens LinkedIn / Indeed pages itself. Found -> `job.companyUrl` (what "Company site ↗", ▶ one by
+// one and the extension use) + `match.companyLink` { state found|none|pending, via linkedin|indeed|board|ai (older:
+// openai), who (the AI's name), url, from 'linkedin'|'indeed', at, checked, tried, why }. queueJobs marks new LinkedIn / Indeed jobs without a link
+// `pending` (COMPANY_LINK_PER_RUN, 20); `resolveCompanyLinks` (tick, and right after queueing when not on Vercel)
+// works through them. COMPANY_LINK=off / COMPANY_LINK_APIFY=off / COMPANY_LINK_AI=off.
 
 import { getDb } from './store.js';
 import { platformOf, decodeEntities } from './normalize.js';
 import { getJson } from './sources/http.js';
 import { parseBoardUrl } from './sites.js';
 import { boardAllJobs } from './sources/boards.js';
-import { companyBoardPosting, sameTitle, sameCompany } from './find-description.js';
-import { withUserKeys, userKeys, recordUse } from './user-keys.js';
-import { apiKey, usage } from './sources/keys.js';
-import { apifyActor, APIFY_DEFAULT_ACTOR } from './sources/key-apis.js';
+import { companyBoardPosting, sameTitle } from './find-description.js';
+import { withUserKeys } from './user-keys.js';
+import { customAi } from './ai-providers.js';
+import { apiKey } from './sources/keys.js';
+import { linkedInDetails } from './sources/key-apis.js';
 
-export const LINK_VIA = { board: 'company board', apify: 'career site (Apify)', openai: 'OpenAI web search', listing: 'the listing' };
+export const LINK_VIA = { linkedin: 'the LinkedIn listing (Apify)', indeed: 'the Indeed listing (Apify)', board: 'company board', apify: 'career site (Apify)', ai: 'AI web search', openai: 'OpenAI web search', listing: 'the listing' };
 const off = (name) => /^(off|0|false|no)$/i.test(String(process.env[name] || ''));
 export const perRun = () => Math.min(Math.max(Number(process.env.COMPANY_LINK_PER_RUN) || 20, 0), 100);
 const aiPerPass = () => Math.min(Math.max(Number(process.env.COMPANY_LINK_AI_MAX) || 10, 0), 50);
@@ -40,17 +48,30 @@ export const onJobBoard = (u) => { const h = hostOf(u); return JOB_BOARDS.some((
 /** A LinkedIn job (its link is a LinkedIn job page). */
 export const isLinkedInJob = (job) => (job?.platform || platformOf(job?.url || '')) === 'linkedin' || /linkedin\.com\/(comm\/)?jobs\/view/i.test(job?.url || '');
 
-/** Should a newly queued job be looked up? (LinkedIn, no company link yet, not turned off) */
-export const wantsLink = (job) => !off('COMPANY_LINK') && isLinkedInJob(job) && !job.companyUrl;
+/** An Indeed job (its link is an Indeed job page). */
+export const isIndeedJob = (job) => (job?.platform || platformOf(job?.url || '')) === 'indeed' || /(^|\.)indeed\.[a-z.]+\/(viewjob|rc\/clk|m\/viewjob|jobs\?.*\bjk=)/i.test(String(job?.url || '').replace(/^https?:\/\//, ''));
+/** The job board a job's link is on, for company links: 'linkedin' | 'indeed' | ''. */
+export const linkSite = (job) => (isLinkedInJob(job) ? 'linkedin' : isIndeedJob(job) ? 'indeed' : '');
+const SITE_NAME = { linkedin: 'LinkedIn', indeed: 'Indeed' };
+
+/** Should a newly queued job be looked up? (LinkedIn / Indeed, no company link yet, not turned off) */
+export const wantsLink = (job) => !off('COMPANY_LINK') && Boolean(linkSite(job)) && !job.companyUrl;
 
 const now = () => new Date().toISOString();
+
+/** The companyLink a job queued from a LinkedIn / Indeed actor starts with: found (its apply link) or null. */
+export function linkFromListing(job) {
+  const site = linkSite(job);
+  return site && job.applyFrom === site && job.companyUrl && !onJobBoard(job.companyUrl)
+    ? { state: 'found', via: site, url: job.companyUrl, from: site, at: now(), checked: site, tried: [site] } : null;
+}
 
 /** Save a lookup's result on the match (and the link on its job). */
 function save(match, r) {
   const { matches } = getDb();
   const cur = matches.get(match.id);
   if (!cur) return null;
-  const link = { state: r.url ? 'found' : 'none', via: r.via || '', url: r.url || '', from: 'linkedin', at: now(), checked: r.checked || '', tried: r.tried || [], ...(r.why && { why: r.why }) };
+  const link = { state: r.url ? 'found' : 'none', via: r.via || '', ...(r.who && { who: r.who }), url: r.url || '', from: linkSite(cur.job) || 'linkedin', at: now(), checked: r.checked || '', tried: r.tried || [], ...(r.why && { why: r.why }) };
   return matches.update(match.id, { companyLink: link, ...(r.url && { job: { ...cur.job, companyUrl: r.url } }) });
 }
 
@@ -61,44 +82,7 @@ async function fromBoard(match) {
   return url && !onJobBoard(url) ? { url, via: 'board', checked: 'board' } : null;
 }
 
-// ---------------------------------------------------------------- 2. Apify's Career Site Job Listing actor (paid)
-const apTerm = (t) => String(t).replace(/["'():*&|!<>]/g, ' ').replace(/\s+/g, ' ').trim();
-const LEVEL = /\b(senior|sr|junior|jr|lead|staff|principal|mid|ii|iii|iv)\b\.?/gi;
-/**
- * One actor run for several jobs (the same member's token): organizationSearch = their companies, titleSearch = their
- * titles (without level words, so "Sr." still finds "Senior"), then each job takes the posting with the same company
- * and title. Returns Map(match.id -> url).
- */
-export async function fromApify(list, opts) {
-  const out = new Map();
-  if (!list.length || off('COMPANY_LINK_APIFY') || !apiKey(opts, 'APIFY_TOKEN')) return out;
-  const { actor, error } = apifyActor(process.env.APIFY_ACTOR || APIFY_DEFAULT_ACTOR);
-  if (error) throw new Error(error);
-  const titles = [...new Set(list.map((m) => apTerm(String(m.job.title).replace(/\(.*?\)/g, ' ').replace(LEVEL, ' '))).filter(Boolean))].slice(0, 20);
-  const orgs = [...new Set(list.map((m) => apTerm(m.job.company)).filter(Boolean))].slice(0, 20);
-  if (!titles.length || !orgs.length) return out;
-  const limit = Math.min(Math.max(list.length * 3, 10), 100);
-  const input = { timeRange: process.env.COMPANY_LINK_APIFY_RANGE || '6m', limit, titleSearch: titles, organizationSearch: orgs, descriptionType: 'text' };
-  const qs = new URLSearchParams({ timeout: process.env.VERCEL ? '45' : '120', maxItems: String(limit), clean: 'true' });
-  const data = await getJson(`https://api.apify.com/v2/acts/${encodeURIComponent(actor)}/run-sync-get-dataset-items?${qs}`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${apiKey(opts, 'APIFY_TOKEN')}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(input),
-    timeoutMs: (process.env.VERCEL ? 55 : 130) * 1000,
-    retries: 0, // a rerun is billed again
-    ...usage(opts, 'APIFY_TOKEN'),
-  });
-  const items = (Array.isArray(data) ? data : data?.items || []).filter((j) => j?.url && j?.title);
-  for (const m of list) {
-    const same = items.filter((j) => sameCompany(j.organization || j.company || '', m.job.company)
-      && sameTitle(decodeEntities(String(j.title)), m.job.title, `${m.job.location || ''} ${(j.locations_derived || j.locations_normalized || []).join(' ')} ${m.job.company}`)
-      && !onJobBoard(j.url));
-    if (same.length) out.set(m.id, same[0].url);
-  }
-  return out;
-}
-
-// ---------------------------------------------------------------- 3. OpenAI web search (paid), checked
+// ---------------------------------------------------------------- 3. the Custom AI (Codex) with web search, checked
 const LINK_SCHEMA = {
   type: 'object', additionalProperties: false, required: ['url', 'confidence', 'note'],
   properties: {
@@ -107,23 +91,31 @@ const LINK_SCHEMA = {
     note: { type: 'string', description: 'One short sentence: where it was found, or why not' },
   },
 };
-const LINK_RULES = `You find the employer's OWN application page for one job posting. Search the web for the same job on the
+const LINK_RULES = `You find the employer's OWN application page for one job posting seen on a job board (LinkedIn or Indeed).
+You get the posting's text as the job board shows it; the job board's page itself is not an answer. Search the web for the same job on the
 company's careers site or its hiring system (Greenhouse, Lever, Ashby, Workable, Workday, iCIMS, SmartRecruiters, …).
 Rules: the answer must be a page for THIS job (same title, same company), not a search page, a careers home page or a
 job board (LinkedIn, Indeed, ZipRecruiter, Glassdoor and the like never count). Never make a link up: when you did not
 see the page in your search results, answer url "". Answer with JSON only: {"url": "...", "confidence": "high|medium|low", "note": "..."}.`;
 
-/** The model for the lookup: COMPANY_LINK_MODEL, the member's Tailor model when it is OpenAI's, OPENAI_MODEL. */
-function aiModel(user) {
-  const t = user?.tailor || {};
-  return process.env.COMPANY_LINK_MODEL || (t.provider === 'openai' && t.model) || process.env.OPENAI_MODEL || 'gpt-5-mini';
-}
-/** The OpenAI key: the member's own, else the server's when their Tailor settings allow it (as Tailor decides). */
-export function aiKey(user) {
-  const own = userKeys(user || {}).OPENAI_API_KEY;
-  if (own) return { key: own, own: true };
-  const serverOk = user?.tailor?.serverKey !== false;
-  return process.env.OPENAI_API_KEY && serverOk ? { key: process.env.OPENAI_API_KEY, own: false } : { key: '', own: false };
+const isLocal = (base) => { try { return ['localhost', '127.0.0.1', '[::1]'].includes(new URL(base).hostname); } catch { return false; } };
+/**
+ * The AI for the lookup: the project's Custom AI endpoint (CUSTOM_AI_*, the Codex API Tailor uses), when it is set up
+ * and the member's Tailor settings let them use the service's AI (serverKey). { base, wire, headers, key, model,
+ * effort, who } or { error }. Model: COMPANY_LINK_MODEL, else CUSTOM_AI_MODEL; effort: COMPANY_LINK_EFFORT, else low
+ * (a link lookup needs no deep reasoning) when the endpoint takes an effort at all.
+ */
+export function linkAi(user) {
+  if (off('COMPANY_LINK_AI')) return { error: 'the AI step is off (COMPANY_LINK_AI=off)' };
+  const c = customAi();
+  if (c.error) return { error: `the Codex AI isn't set up (${c.error})` };
+  const key = String(process.env.CUSTOM_AI_API_KEY || '').trim();
+  if (!key && !isLocal(c.base)) return { error: 'the Codex AI has no CUSTOM_AI_API_KEY' };
+  if (user?.tailor?.serverKey === false) return { error: 'your Tailor settings don\'t use the service\'s AI' };
+  const model = String(process.env.COMPANY_LINK_MODEL || process.env.CUSTOM_AI_MODEL || '').trim();
+  if (!model) return { error: 'the Codex AI has no model (CUSTOM_AI_MODEL)' };
+  const effort = String(process.env.COMPANY_LINK_EFFORT || (c.effort ? 'low' : '')).trim().toLowerCase();
+  return { base: c.base, wire: c.wire, headers: c.headers || {}, key, model, effort, who: c.short || c.label || 'Codex AI' };
 }
 
 const looseJson = (t) => {
@@ -136,40 +128,62 @@ const outputText = (d) => d?.output_text || (d?.output || []).filter((o) => o.ty
   .flatMap((o) => o.content || []).filter((c) => c.type === 'output_text').map((c) => c.text).join('\n');
 const citedUrls = (d) => (d?.output || []).filter((o) => o.type === 'message').flatMap((o) => o.content || [])
   .flatMap((c) => c.annotations || []).filter((a) => a.type === 'url_citation' && a.url).map((a) => a.url);
+const SHAPE = `\n\nAnswer with one JSON object only (no markdown, no other text), matching this JSON schema:\n${JSON.stringify(LINK_SCHEMA)}`;
 
-/** Ask OpenAI (Responses API + web_search) for the employer's own posting: { url, note, cited } (url '' = none). */
-export async function askOpenAi(match, user) {
-  const { key, own } = aiKey(user);
-  if (!key) return null;
+/**
+ * Ask the Codex AI for the employer's own posting: { url, note, cited, searched } (url '' = none). Responses wire: with
+ * web search (job boards blocked); a 400 retries the plain web_search tool, then no tool (`searched` false).
+ */
+export async function askAi(match, user) {
+  const ai = linkAi(user);
+  if (ai.error) return null;
   const j = match.job;
+  const site = SITE_NAME[linkSite(j)] || 'LinkedIn';
   const facts = [
     `Job title: ${j.title}`, `Company: ${j.company || '(not given)'}`, j.location && `Location: ${j.location}`, j.workType && `Work type: ${j.workType}`,
     j.postedAt && `Posted: ${String(j.postedAt).slice(0, 10)}`,
-    `What the LinkedIn listing says (search snippet): ${String(match.description || j.snippet || j.description || '').slice(0, 1500) || '(nothing)'}`,
-    `The LinkedIn listing, for reference only (do not open it; it is not an answer): ${j.url}`,
+    `${site} job URL (for reference; it is not an answer): ${j.url}`,
+    `${site} job description:\n${String(match.description || j.description || j.snippet || '').slice(0, 6000) || '(not available)'}`,
   ].filter(Boolean).join('\n');
-  const body = (tool, structured) => JSON.stringify({
-    model: aiModel(user),
-    instructions: LINK_RULES,
-    input: `Find the company's own application page for this job.\n\n${facts}`,
-    tools: [tool === 'web_search'
-      ? { type: 'web_search', search_context_size: 'low', filters: { blocked_domains: JOB_BOARDS.slice(0, 100) }, user_location: { type: 'approximate', country: 'US' } }
-      : { type: 'web_search_preview', search_context_size: 'low' }],
-    ...(structured && { text: { format: { type: 'json_schema', name: 'company_link', strict: true, schema: LINK_SCHEMA } } }),
-  });
-  const onHeaders = (h, status) => { if (own) recordUse(user.id, 'openai', h, status); };
-  const call = (tool, structured) => getJson('https://api.openai.com/v1/responses', {
-    method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: body(tool, structured),
-    timeoutMs: process.env.VERCEL ? 40000 : 90000, retries: 0, onHeaders,
-  });
+  const prompt = `Find the company's own application page for this ${site} job.\n\n${facts}`;
+  const headers = { ...ai.headers, 'Content-Type': 'application/json', ...(ai.key && { Authorization: `Bearer ${ai.key}` }) };
+  const timeoutMs = process.env.VERCEL ? 40000 : 120000;
+  const post = (path, body) => getJson(`${ai.base}${path}`, { method: 'POST', headers, body: JSON.stringify(body), timeoutMs, retries: 0, hide: ai.key || undefined });
   let d;
-  try { d = await call('web_search', true); } catch (e) {
-    if (e.status !== 400) throw e;
-    // an older model or account: the preview tool, and the JSON asked for in the prompt only
-    d = await call('web_search_preview', false);
+  let searched = true;
+  if (ai.wire === 'responses') {
+    const body = (tool, structured) => ({
+      model: ai.model,
+      instructions: LINK_RULES + (structured ? '' : SHAPE),
+      input: [{ role: 'user', content: prompt }],
+      ...(tool === 'filtered' && { tools: [{ type: 'web_search', filters: { blocked_domains: JOB_BOARDS.slice(0, 100) }, user_location: { type: 'approximate', country: 'US' } }] }),
+      ...(tool === 'plain' && { tools: [{ type: 'web_search' }] }),
+      ...(ai.effort && tool && { reasoning: { effort: ai.effort } }), // the last try leaves it out (an endpoint may refuse it)
+      ...(structured && { text: { format: { type: 'json_schema', name: 'company_link', strict: true, schema: LINK_SCHEMA } } }),
+    });
+    const tries = [['filtered', true], ['plain', false], ['', false]];
+    for (let i = 0; i < tries.length; i++) {
+      try { d = await post('/responses', body(...tries[i])); searched = Boolean(tries[i][0]); break; } catch (e) {
+        if (e.status !== 400 || i === tries.length - 1) throw e; // a proxy without web search / json_schema: simpler next
+      }
+    }
+  } else {
+    // chat completions have no standard web search tool: the model answers from what it knows (checked all the same)
+    searched = false;
+    const body = (structured) => ({
+      model: ai.model,
+      messages: [{ role: 'system', content: LINK_RULES + (structured ? '' : SHAPE) }, { role: 'user', content: prompt }],
+      ...(ai.effort && { reasoning_effort: ai.effort }),
+      ...(structured && { response_format: { type: 'json_schema', json_schema: { name: 'company_link', strict: true, schema: LINK_SCHEMA } } }),
+    });
+    try { d = await post('/chat/completions', body(true)); } catch (e) {
+      if (e.status !== 400) throw e;
+      d = await post('/chat/completions', body(false));
+    }
+    d = { output_text: d?.choices?.[0]?.message?.content || '' };
   }
   const a = looseJson(outputText(d)) || {};
-  return { url: String(a.url || '').trim(), note: String(a.note || '').slice(0, 200), confidence: a.confidence || '', cited: citedUrls(d) };
+  return { url: String(a.url || '').trim(), note: String(a.note || '').slice(0, 200), confidence: a.confidence || '', cited: citedUrls(d), searched, who: ai.who };
 }
 
 const words = (s) => String(s || '').toLowerCase().replace(/\(.*?\)/g, ' ').match(/[a-z0-9+#]{2,}/g) || [];
@@ -213,24 +227,57 @@ export async function checkLink(url, job) {
   } catch { return ''; } finally { clearTimeout(t); }
 }
 
-async function fromOpenAi(match, user) {
-  const a = await askOpenAi(match, user);
+async function fromAi(match, user) {
+  const a = await askAi(match, user);
   if (!a) return null;
   const tries = [a.url, ...a.cited.filter((u) => u !== a.url)].filter(Boolean).slice(0, 3);
   for (const u of tries) {
     const checked = await checkLink(u, match.job);
-    if (checked) return { url: u, via: 'openai', checked, note: a.note };
+    if (checked) return { url: u, via: 'ai', who: a.who, checked, note: a.note };
   }
-  return { url: '', why: a.url ? `OpenAI suggested a page that isn't this job (${hostOf(a.url)})` : (a.note || 'OpenAI found no company page') };
+  const blind = a.searched ? '' : ' (it could not search the web)';
+  return { url: '', who: a.who, why: a.url ? `${a.who} suggested a page that isn't this job (${hostOf(a.url)})${blind}` : `${a.note || `${a.who} found no company page`}${blind}` };
 }
 
 // ---------------------------------------------------------------- the runner
 let resolving = null;
 
+const liId = (u) => String(u || '').match(/(\d{6,})/)?.[1] || '';
+
+/** Step 1: one Apify run reading these LinkedIn jobs' pages (johnvc job mode) -> found links saved; returns the ids done. */
+async function fromLinkedInPages(list, user, deadline, tried) {
+  const done = new Set();
+  const opts = withUserKeys({}, user);
+  const li = list.filter((m) => isLinkedInJob(m.job) && m.job.applyType !== 'EASY_APPLY' && liId(m.job.url));
+  if (!li.length || off('COMPANY_LINK_APIFY') || !apiKey(opts, 'APIFY_TOKEN') || deadline - Date.now() < 60_000) return { done, error: '' };
+  let pages;
+  try {
+    pages = await linkedInDetails(li.map((m) => m.job.url), opts, { seconds: process.env.VERCEL ? 40 : 120 });
+  } catch (e) {
+    console.warn(`[company link] Apify LinkedIn job pages: ${e.message}`);
+    return { done, error: e.message };
+  }
+  const { matches } = getDb();
+  for (const m of li) {
+    const d = pages.get(liId(m.job.url));
+    if (!d) continue;
+    tried.set(m.id, [...(tried.get(m.id) || []), 'linkedin']);
+    const cur = matches.get(m.id);
+    if (cur && d.description && d.description.length >= 200 && d.description.length > String(cur.description || '').length) {
+      matches.update(m.id, { description: d.description.slice(0, 8000), descFrom: cur.descFrom || 'LinkedIn (Apify)', job: { ...cur.job, ...(d.applyType && { applyType: d.applyType }) } });
+    }
+    if (d.apply && !onJobBoard(d.apply)) {
+      save(m, { url: d.apply, via: 'linkedin', checked: 'linkedin', tried: tried.get(m.id) });
+      done.add(m.id);
+    }
+  }
+  return { done, error: '' };
+}
+
 /**
- * Look up the company link of pending LinkedIn jobs (or the `ids` given), oldest first, while there is time:
- * board for each, then one Apify run per member for the misses, then OpenAI for what is still missing.
- * Returns { done, found }.
+ * Look up the company link of pending LinkedIn / Indeed jobs (or the `ids` given), oldest first, while there is time:
+ * per member, one Apify run for the LinkedIn job pages, then each job's company board, then the Codex AI for what is
+ * still missing. Returns { done, found }.
  */
 export async function resolveCompanyLinks({ deadline = Infinity, ids = null, max = 40 } = {}) {
   const { matches, users } = getDb();
@@ -241,40 +288,47 @@ export async function resolveCompanyLinks({ deadline = Infinity, ids = null, max
   let found = 0;
   const byUser = new Map();
   for (const m of list) {
-    if (deadline - Date.now() < 15_000) break;
-    if (m.job?.companyUrl) { save(m, { url: m.job.companyUrl, via: 'listing', checked: 'listing', tried: ['listing'] }); done++; found++; continue; }
-    const r = await fromBoard(m);
-    if (r) { save(m, { ...r, tried: ['board'] }); done++; found++; continue; }
+    if (m.job?.companyUrl) {
+      const site = linkSite(m.job);
+      const via = site && m.job.applyFrom === site ? site : 'listing';
+      save(m, { url: m.job.companyUrl, via, checked: via, tried: [via] }); done++; found++; continue;
+    }
     byUser.set(m.userId, [...(byUser.get(m.userId) || []), m]);
   }
   let aiLeft = aiPerPass();
-  for (const [userId, misses] of byUser) {
+  const tried = new Map();
+  for (const [userId, jobs] of byUser) {
+    if (deadline - Date.now() < 15_000) break;
     const user = users.get(userId);
-    if (!user || user.status !== 'approved') { misses.forEach((m) => save(m, { tried: ['board'], why: 'account not active' })); continue; }
-    const opts = withUserKeys({}, user);
-    let fromAp = new Map();
-    let apErr = '';
-    const asked = !off('COMPANY_LINK_APIFY') && Boolean(apiKey(opts, 'APIFY_TOKEN'));
-    if (asked && deadline - Date.now() > 60_000) {
-      try { fromAp = await fromApify(misses, opts); } catch (e) { apErr = e.message; console.warn(`[company link] Apify: ${e.message}`); }
-    }
-    for (const m of misses) {
-      const tried = ['board', ...(asked ? ['apify'] : [])];
-      if (fromAp.has(m.id)) { save(m, { url: fromAp.get(m.id), via: 'apify', checked: 'apify', tried }); done++; found++; continue; }
-      if (!off('COMPANY_LINK_AI') && aiKey(user).key && aiLeft > 0 && deadline - Date.now() > 45_000) {
+    if (!user || user.status !== 'approved') { jobs.forEach((m) => save(m, { why: 'account not active' })); continue; }
+    // 1. the LinkedIn job pages (Apify), all of this member's at once
+    const pages = await fromLinkedInPages(jobs, user, deadline, tried);
+    done += pages.done.size;
+    found += pages.done.size;
+    for (const m0 of jobs) {
+      if (pages.done.has(m0.id)) continue;
+      if (deadline - Date.now() < 15_000) break;
+      const m = matches.get(m0.id) || m0; // the description step 1 may have added
+      const site = SITE_NAME[linkSite(m.job)] || 'job board';
+      // 2. the company's own board (free)
+      const t = [...(tried.get(m.id) || []), 'board'];
+      const r = await fromBoard(m);
+      if (r) { save(m, { ...r, tried: t }); done++; found++; continue; }
+      // 3. the Codex AI (web search), checked
+      const ai = linkAi(user);
+      if (!ai.error && aiLeft > 0 && deadline - Date.now() > 45_000) {
         aiLeft--;
         try {
-          const r = await fromOpenAi(m, user);
-          save(m, { ...r, tried: [...tried, 'openai'] });
-          if (r.url) found++;
+          const a = await fromAi(m, user);
+          save(m, { ...a, tried: [...t, 'ai'] });
+          if (a.url) found++;
         } catch (e) {
-          save(m, { tried: [...tried, 'openai'], why: `OpenAI: ${e.message}` });
+          save(m, { tried: [...t, 'ai'], who: ai.who, why: `${ai.who}: ${e.message}` });
         }
         done++;
-        continue;
-      }
-      if (!aiKey(user).key || off('COMPANY_LINK_AI')) {
-        save(m, { tried, why: apErr ? `Apify: ${apErr}` : `not on the company's board${asked ? ' or career site' : ''}; no OpenAI key to search the web` });
+      } else if (ai.error) {
+        const easy = m.job.applyType === 'EASY_APPLY' ? ` (Easy Apply on ${site})` : m.job.applyType === 'INDEED_APPLY' ? ' (Indeed Apply)' : '';
+        save(m, { tried: t, why: `the ${site} listing had no outside apply link${easy} and it isn't on the company's board; ${ai.error}${pages.error ? `; Apify: ${pages.error}` : ''}` });
         done++;
       } // else: left pending for the next pass (out of time / AI budget)
     }

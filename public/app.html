@@ -431,7 +431,7 @@
           <option value="">Posted any time</option><option value="1">Posted in the last 24 h</option><option value="3">Posted in the last 3 days</option>
           <option value="7">Posted in the last 7 days</option><option value="14">Posted in the last 14 days</option><option value="30">Posted in the last 30 days</option>
         </select>
-        <select id="qfLink" aria-label="Company link" title="LinkedIn jobs: the company's own application link, found on its job board / career site or by OpenAI" hidden></select>
+        <select id="qfLink" aria-label="Company link" title="LinkedIn / Indeed jobs: the company's own application link, from the listing, the company's job board or the Codex AI" hidden></select>
         <label class="qf-sort">Sort
           <select id="qfSort">
             <option value="best">Best match</option><option value="found">Recently found</option><option value="posted">Recently posted</option>
@@ -441,7 +441,7 @@
       </div>
       <div class="qf-status"><span id="qfCount" class="meta" aria-live="polite"></span>
         <button type="button" class="btn ghost small" id="qfClear" hidden>Clear filters</button>
-        <button type="button" class="btn small" id="qfFindLinks" hidden title="LinkedIn jobs found before company links were looked up: find them on the company's own site (board, career sites via Apify, then OpenAI web search)">🔎 Find company links</button>
+        <button type="button" class="btn small" id="qfFindLinks" hidden title="LinkedIn / Indeed jobs without a company link yet: find the employer's own apply page (the LinkedIn job page through Apify, the company's job board, then the Codex AI's web search)">🔎 Find company links</button>
         <button type="button" class="btn small danger qf-clearjobs" id="clearJobsBtn" hidden
           title="Remove the jobs listed in this stage from the queue (never applied ones)">🗑 Clear jobs</button></div>
     </form>

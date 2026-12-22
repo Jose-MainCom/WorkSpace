@@ -1,5 +1,6 @@
-// Company links for LinkedIn jobs (src/company-link.js): the company's own board (free), Apify's Career Site actor,
-// then OpenAI web search with the link checked; badges/filters read match.companyLink. LinkedIn is never opened.
+// Company links for LinkedIn / Indeed jobs (src/company-link.js): the actor's apply link, the LinkedIn job page (Apify,
+// johnvc job mode), the company's own board (free), then the project's Codex AI web search (the listing's description + URL) with the
+// link checked; filters read match.companyLink.
 
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -11,10 +12,15 @@ import { client } from './helpers.js';
 import { isLinkedInJob, onJobBoard, pageNamesJob, wantsLink } from '../src/company-link.js';
 import { filterMatches, facets } from '../src/queue-filter.js';
 
+const getDbMatches = async () => (await import('../src/store.js')).getDb().matches;
+
 const realFetch = globalThis.fetch;
 const tmp = mkdtempSync(path.join(tmpdir(), 'jc-clink-'));
 let server; let admin; let carol; let dave;
 const PROFILE = { label: 'LinkedIn jobs', fullName: 'Carol Example', email: 'carol.candidate@example.com', skills: 'react, node', workTypes: ['remote', 'hybrid', 'onsite'], country: 'us', days: 30 };
+// the project's Custom AI endpoint (Codex), as .env sets it up (the mock host wants the x-team header)
+const CODEX = { CUSTOM_AI_BASE_URL: 'https://ai.example.test/v1', CUSTOM_AI_API_KEY: 'sk-codex-0123456789abcdef', CUSTOM_AI_MODEL: 'gpt-mock-sol', CUSTOM_AI_WIRE: 'responses', CUSTOM_AI_EFFORT: 'high', CUSTOM_AI_HEADERS: '{"x-team":"jobs"}', CUSTOM_AI_LABEL: 'Codex' };
+const codexCalls = (path = '/v1/responses') => mockCalls.filter((c) => c.url === `https://ai.example.test${path}` && /employer's OWN application page/.test(c.body)).map((c) => JSON.parse(c.body));
 const li = (n, slug) => `https://www.linkedin.com/jobs/view/${slug}-${n}`;
 const CSV = 'title,company,url,location\n'
   + `"Backend Engineer, Node.js",Acme Cloud,${li(4100000001, 'backend-engineer-nodejs-at-acme-cloud')},"Dublin, Ireland"\n`
@@ -31,7 +37,7 @@ before(async () => {
     ADMIN_EMAIL: 'owner@example.com', ADMIN_PASSWORD: 'owner-password-1',
     DISCOVER: '0', RATE_LIMIT_PER_MIN: '1000', AUTOPILOT: '0', MAX_PROFILES_PER_USER: '20',
   });
-  for (const k of ['SERPAPI_KEY', 'BRAVE_API_KEY', 'APIFY_TOKEN', 'OPENAI_API_KEY', 'COMPANY_LINK', 'COMPANY_LINK_AI', 'COMPANY_LINK_APIFY']) delete process.env[k];
+  for (const k of ['SERPAPI_KEY', 'BRAVE_API_KEY', 'APIFY_TOKEN', 'OPENAI_API_KEY', 'COMPANY_LINK', 'COMPANY_LINK_AI', 'COMPANY_LINK_APIFY', 'COMPANY_LINK_MODEL', 'COMPANY_LINK_EFFORT', ...Object.keys(CODEX)]) delete process.env[k];
   const { createServer } = await import('../src/server.js');
   server = createServer();
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -63,9 +69,11 @@ test('which jobs are looked up, and what counts as a job board', () => {
   assert.ok(!pageNamesJob('Senior React Engineer at Globex', job), 'another company');
 });
 
-test('LinkedIn jobs get the company link: board (free), Apify career sites, then OpenAI (checked); badges and filters', async () => {
+test('LinkedIn jobs get the company link: the listing\'s apply link (Apify), the company board, then the Codex AI (checked); filters', async () => {
+  Object.assign(process.env, CODEX);
   const { resolveSoon, resolveCompanyLinks } = await import('../src/company-link.js');
-  let r = await carol.put('/api/me/keys', { apify: { key: 'apify_api_0123456789abcdefABCDEF' }, openai: { key: 'sk-proj-0123456789abcdefABCDEF' } });
+  const { runProfile } = await import('../src/autopilot.js');
+  let r = await carol.put('/api/me/keys', { apify: { key: 'apify_api_0123456789abcdefABCDEF' }, openai: { key: 'sk-proj-0123456789abcdefABCDEF' } }); // an OpenAI key is NOT used
   assert.equal(r.status, 200, r.body);
   const p = (await carol.post('/api/profiles', PROFILE)).json.profile;
   mockCalls.length = 0;
@@ -74,51 +82,116 @@ test('LinkedIn jobs get the company link: board (free), Apify career sites, then
   await resolveSoon(); // the background lookup the queueing started
   await resolveCompanyLinks(); // anything it left
 
-  const all = (await carol.get(`/api/profiles/${p.id}/matches?limit=50`)).json;
-  const by = (t) => all.matches.find((m) => m.job.title === t);
+  let all = (await carol.get(`/api/profiles/${p.id}/matches?limit=50`)).json;
+  let by = (t) => all.matches.find((m) => m.job.title === t);
   const acme = by('Backend Engineer, Node.js');
   assert.deepEqual([acme.companyLink.state, acme.companyLink.via, acme.job.companyUrl],
     ['found', 'board', 'https://job-boards.greenhouse.io/acmecloud/jobs/9002'], JSON.stringify(acme.companyLink));
-  const cedar = by('Senior Frontend Engineer, React');
-  assert.deepEqual([cedar.companyLink.state, cedar.companyLink.via, cedar.job.companyUrl],
-    ['found', 'apify', 'https://job-boards.greenhouse.io/cedaranalytics/jobs/7701'], JSON.stringify(cedar.companyLink));
   const birch = by('React Engineer 1');
   assert.deepEqual([birch.companyLink.state, birch.companyLink.via, birch.companyLink.checked, birch.job.companyUrl],
-    ['found', 'openai', 'page', 'https://careers.birchwood.test/jobs/react-engineer-1'], JSON.stringify(birch.companyLink));
+    ['found', 'ai', 'page', 'https://careers.birchwood.test/jobs/react-engineer-1'], JSON.stringify(birch.companyLink));
+  assert.equal(birch.companyLink.who, 'Codex');
   const nowhere = by('Go Engineer');
   assert.equal(nowhere.companyLink.state, 'none');
   assert.ok(!nowhere.job.companyUrl);
   assert.match(nowhere.companyLink.why, /isn't this job/, 'a LinkedIn link from the AI is never kept');
+  assert.equal(by('Senior Frontend Engineer, React').companyLink.state, 'none');
   assert.equal(by('Vue Developer').companyLink, undefined, 'only LinkedIn jobs');
-
-  // what was asked: one Apify run for the misses (company + title), OpenAI with job boards blocked; LinkedIn never opened
-  const runs = mockCalls.filter((c) => c.url.includes('career-site-job-listing-api'));
-  assert.equal(runs.length, 1);
-  const input = JSON.parse(runs[0].body);
-  assert.ok(input.organizationSearch.includes('Cedar Analytics') && input.titleSearch.some((t) => /Frontend Engineer, React/.test(t)), runs[0].body);
-  const ai = mockCalls.filter((c) => c.url === 'https://api.openai.com/v1/responses').map((c) => JSON.parse(c.body));
-  assert.equal(ai.length, 2, 'Birchwood and Nowhere');
+  assert.ok(!mockCalls.some((c) => c.url.includes('career-site-job-listing-api')), 'the Career Site actor is never run');
+  assert.ok(!mockCalls.some((c) => c.host === 'api.openai.com'), 'OpenAI\'s API is never used');
+  const ai = codexCalls();
+  assert.equal(ai.length, 3, 'Cedar, Birchwood and Nowhere');
+  const sent = mockCalls.find((c) => c.url === 'https://ai.example.test/v1/responses');
+  assert.deepEqual([sent.headers.Authorization, sent.headers['x-team']], [`Bearer ${CODEX.CUSTOM_AI_API_KEY}`, 'jobs']);
+  assert.deepEqual([ai[0].model, ai[0].reasoning], ['gpt-mock-sol', { effort: 'low' }], 'a link lookup needs no deep reasoning');
   assert.equal(ai[0].tools[0].type, 'web_search');
   assert.ok(ai[0].tools[0].filters.blocked_domains.includes('linkedin.com'));
   assert.equal(ai[0].text.format.type, 'json_schema');
+  assert.match(ai[0].input[0].content, /LinkedIn job URL \(for reference; it is not an answer\): https:\/\/www\.linkedin\.com\/jobs\/view\//);
   assert.ok(!mockCalls.some((c) => c.host.endsWith('linkedin.com')), 'LinkedIn itself is never opened');
 
   // filters + facets (Review & apply): company link kinds and "linkedin+link" in the job sites
   const f = all.facets;
-  assert.deepEqual([f.link.linkedin, f.link.found, f.link.listing, f.link.ai, f.link.none, f.link.unchecked], [4, 3, 2, 1, 1, 0]);
-  assert.equal(f.platform['linkedin+link'], 3);
+  assert.deepEqual([f.link.linkedin, f.link.found, f.link.listing, f.link.ai, f.link.none, f.link.unchecked], [4, 2, 1, 1, 2, 0]);
+  assert.equal(f.platform['linkedin+link'], 2);
   const titles = async (q) => (await carol.get(`/api/profiles/${p.id}/matches?${q}`)).json.matches.map((m) => m.job.title).sort();
   assert.deepEqual(await titles('link=ai'), ['React Engineer 1']);
-  assert.deepEqual(await titles('link=listing'), ['Backend Engineer, Node.js', 'Senior Frontend Engineer, React']);
-  assert.deepEqual(await titles('link=none'), ['Go Engineer']);
-  assert.deepEqual(await titles('platform=linkedin%2Blink'), ['Backend Engineer, Node.js', 'React Engineer 1', 'Senior Frontend Engineer, React']);
+  assert.deepEqual(await titles('link=listing'), ['Backend Engineer, Node.js']);
+  assert.deepEqual(await titles('link=none'), ['Go Engineer', 'Senior Frontend Engineer, React']);
+  assert.deepEqual(await titles('platform=linkedin%2Blink'), ['Backend Engineer, Node.js', 'React Engineer 1']);
 
-  // one job again (button), another member can't; non-LinkedIn refused
+  // jobs from the LinkedIn actors: the listing's own apply link is kept as found ("LinkedIn → company link"); an Easy
+  // Apply job is looked up, and OpenAI gets its LinkedIn description + URL
+  mockCalls.length = 0;
+  const run = await runProfile(p.id, { reason: 'manual', waitMs: 20000 });
+  assert.ok(run.added > 0, JSON.stringify(run));
+  await resolveSoon();
+  await resolveCompanyLinks();
+  all = (await carol.get(`/api/profiles/${p.id}/matches?limit=200`)).json;
+  by = (t) => all.matches.find((m) => m.job.title === t);
+  const lumen = by('Senior React Developer');
+  assert.deepEqual([lumen.companyLink.state, lumen.companyLink.via, lumen.job.companyUrl, lumen.job.url],
+    ['found', 'linkedin', 'https://job-boards.greenhouse.io/lumenretail/jobs/8801', 'https://www.linkedin.com/jobs/view/4200000001'], JSON.stringify(lumen.companyLink));
+  assert.equal(by('Frontend Engineer, React').companyLink.via, 'linkedin');
+  const harbor = by('Node.js Engineer');
+  assert.equal(harbor.companyLink.state, 'none', JSON.stringify(harbor.companyLink));
+  assert.deepEqual(harbor.companyLink.tried, ['board', 'ai']);
+  const asked = codexCalls().map((b) => b.input[0].content);
+  assert.ok(asked.some((x) => /Harbor Logistics/.test(x) && /LinkedIn job description:\n.*Node\.js and AWS services/s.test(x)), asked.join('\n---\n').slice(0, 2000));
+  assert.ok(!asked.some((x) => /Lumen Retail/.test(x)), 'not asked when the listing had the link');
+  // Rapid LinkedIn scraper (no apply link in its output, not Easy Apply): its LinkedIn job page, read by johnvc's actor
+  // in job mode, has the employer's link
+  const byCo = (c) => all.matches.find((m) => m.job.company === c);
+  const orchid = byCo('Orchid Health');
+  assert.deepEqual([orchid.companyLink.state, orchid.companyLink.via, orchid.companyLink.tried, orchid.job.companyUrl],
+    ['found', 'linkedin', ['linkedin'], 'https://careers.orchidhealth.test/jobs/react-native-engineer'], JSON.stringify(orchid.companyLink));
+  const pages = mockCalls.filter((c) => c.url.includes('johnvc~linkedin-job-search-scraper')).map((c) => JSON.parse(c.body)).filter((b) => b.search_mode === 'job');
+  assert.ok(pages.some((b) => b.jobUrls.includes('https://www.linkedin.com/jobs/view/4400000001')), JSON.stringify(pages));
+  assert.ok(!pages.some((b) => b.jobUrls.some((u) => /4200000002|4400000002/.test(u))), 'Easy Apply jobs: no page read');
+  assert.equal(byCo('Quarry Labs').companyLink.via, 'linkedin', 'johnvc search + job page');
+  assert.equal(by('Full Stack Developer (Node.js)').companyLink.state, 'none');
+  // Indeed: the employer's apply link from the listing; Indeed Apply jobs go to the board, then OpenAI
+  const summit = byCo('Summit Outdoor Co');
+  assert.deepEqual([summit.companyLink.state, summit.companyLink.via, summit.companyLink.from, summit.job.companyUrl],
+    ['found', 'indeed', 'indeed', 'https://job-boards.greenhouse.io/summitoutdoor/jobs/5501'], JSON.stringify(summit.companyLink));
+  const prairie = byCo('Prairie Bank');
+  assert.deepEqual([prairie.companyLink.state, prairie.companyLink.from, prairie.companyLink.tried], ['none', 'indeed', ['board', 'ai']], JSON.stringify(prairie.companyLink));
+  assert.ok(asked.some((x) => /Prairie Bank/.test(x) && /Indeed job URL \(for reference; it is not an answer\): https:\/\/www\.indeed\.com\/viewjob/.test(x) && /Indeed job description:\n.*online banking/s.test(x)));
+  assert.ok(!mockCalls.some((c) => /(^|\.)(linkedin|indeed)\.com$/.test(c.host)), 'LinkedIn and Indeed are never opened');
+  const listed = (await carol.get(`/api/profiles/${p.id}/matches?link=listing`)).json.matches;
+  assert.deepEqual(listed.map((m) => m.companyLink.via).sort(), ['board', 'indeed', 'linkedin', 'linkedin', 'linkedin', 'linkedin']);
+  const f2 = (await carol.get(`/api/profiles/${p.id}/matches?limit=200`)).json.facets;
+  assert.equal(f2.link.indeed, 2);
+  assert.equal(f2.platform['indeed+link'], 1);
+  assert.deepEqual((await carol.get(`/api/profiles/${p.id}/matches?link=indeed`)).json.matches.map((m) => m.job.company).sort(), ['Prairie Bank', 'Summit Outdoor Co']);
+
+  // one job again (button), another member can't; an Indeed job can be tried again; others refused
   r = await carol.post(`/api/matches/${nowhere.id}/company-link`, {});
   assert.equal(r.status, 200, r.body);
   assert.equal(r.json.companyLink.state, 'none');
   assert.equal((await dave.post(`/api/matches/${nowhere.id}/company-link`, {})).status, 404);
   assert.equal((await carol.post(`/api/matches/${by('Vue Developer').id}/company-link`, {})).status, 400);
+  assert.equal((await carol.post(`/api/matches/${prairie.id}/company-link`, {})).status, 200);
+
+  // a proxy without the web_search tool: 400 -> the plain tool -> no tool (answers checked all the same)
+  process.env.CUSTOM_AI_MODEL = 'gpt-nosearch-mock';
+  (await getDbMatches()).update(birch.id, { companyLink: { state: 'pending', from: 'linkedin' }, job: { ...birch.job, companyUrl: '' } });
+  mockCalls.length = 0;
+  r = await carol.post(`/api/matches/${birch.id}/company-link`, {});
+  assert.deepEqual([r.json.companyLink.state, r.json.companyLink.via, r.json.companyLink.checked], ['found', 'ai', 'page'], JSON.stringify(r.json.companyLink));
+  assert.deepEqual(codexCalls().map((b) => [b.tools?.[0]?.filters ? 'filtered' : b.tools?.[0]?.type || 'none', b.text?.format?.type || '']),
+    [['filtered', 'json_schema'], ['web_search', ''], ['none', '']]);
+  // the chat wire (no web search there)
+  process.env.CUSTOM_AI_WIRE = 'chat';
+  mockCalls.length = 0;
+  r = await carol.post(`/api/matches/${nowhere.id}/company-link`, {});
+  assert.equal(r.json.companyLink.state, 'none');
+  assert.match(r.json.companyLink.why, /isn't this job.*could not search the web/);
+  const chat = codexCalls('/v1/chat/completions');
+  assert.equal(chat.length, 1);
+  assert.equal(chat[0].response_format.type, 'json_schema');
+  assert.match(chat[0].messages[1].content, /Go Engineer/);
+  for (const k of Object.keys(CODEX)) delete process.env[k];
 });
 
 test('older LinkedIn jobs: "Find company links" looks them up; without keys only the free board step runs', async () => {
@@ -137,17 +210,18 @@ test('older LinkedIn jobs: "Find company links" looks them up; without keys only
   await resolveSoon();
   const ms = getDb().matches.filter((m) => m.profileId === p.id && m.companyLink);
   assert.deepEqual(ms.map((m) => m.companyLink.state).sort(), ['found', 'none', 'none', 'none']);
-  assert.match(ms.find((m) => m.job.company === 'Birchwood Apps').companyLink.why, /no OpenAI key/);
-  assert.ok(!mockCalls.some((c) => c.host === 'api.apify.com' || c.host === 'api.openai.com'), 'no paid lookups without keys');
+  assert.match(ms.find((m) => m.job.company === 'Birchwood Apps').companyLink.why, /no outside apply link.*the Codex AI isn't set up \(CUSTOM_AI_BASE_URL is not set/);
+  assert.ok(!mockCalls.some((c) => ['api.apify.com', 'api.openai.com', 'ai.example.test'].includes(c.host)), 'no paid lookups without keys');
   f = (await dave.get(`/api/profiles/${p.id}/matches`)).json.facets;
   assert.equal(f.link.unchecked, 0);
 });
 
 test('queue filter helpers: link kinds', () => {
   const m = (link, extra = {}) => ({ job: { platform: 'linkedin', url: 'https://www.linkedin.com/jobs/view/1', ...extra }, status: 'new', companyLink: link });
-  const items = [m({ state: 'found', via: 'board' }), m({ state: 'found', via: 'openai' }), m({ state: 'pending' }), m(undefined)];
-  assert.equal(filterMatches(items, { link: 'found' }).length, 2);
+  const items = [m({ state: 'found', via: 'board' }), m({ state: 'found', via: 'openai' }), m({ state: 'pending' }), m(undefined), m({ state: 'found', via: 'ai', who: 'Codex' })];
+  assert.equal(filterMatches(items, { link: 'found' }).length, 3);
+  assert.equal(filterMatches(items, { link: 'ai' }).length, 2, 'the Codex AI and older OpenAI finds');
   assert.equal(filterMatches(items, { link: 'pending' }).length, 1);
-  assert.equal(filterMatches(items, { link: 'linkedin' }).length, 4);
-  assert.deepEqual(facets(items).link, { linkedin: 4, found: 2, listing: 1, ai: 1, pending: 1, none: 0, unchecked: 1 });
+  assert.equal(filterMatches(items, { link: 'linkedin' }).length, 5);
+  assert.deepEqual(facets(items).link, { linkedin: 5, indeed: 0, found: 3, listing: 1, ai: 2, pending: 1, none: 0, unchecked: 1 });
 });

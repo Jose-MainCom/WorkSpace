@@ -718,21 +718,27 @@
   }
   $('queueProfileSel').addEventListener('change', () => { location.hash = `queue/${$('queueProfileSel').value}`; });
 
-  // LinkedIn jobs: the company's own application link (company-link.js) and where it came from
-  const LINK_VIA = { board: 'the company\'s job board', apify: 'the company\'s career site, via Apify', openai: 'OpenAI web search, checked', listing: 'the listing' };
+  // LinkedIn / Indeed jobs: the company's own application link (company-link.js) and where it came from
+  const LINK_VIA = { linkedin: 'the LinkedIn listing\'s apply link (Apify)', indeed: 'the Indeed listing\'s apply link (Apify)', board: 'the company\'s job board', ai: 'AI web search, checked', apify: 'the company\'s career site, via Apify', openai: 'OpenAI web search, checked', listing: 'the listing' };
   const isLinkedIn = (j) => (j.platform || '') === 'linkedin' || /linkedin\.com\/(comm\/)?jobs\/view/i.test(j.url || '');
+  const isIndeed = (j) => (j.platform || '') === 'indeed' || /(^|\.)indeed\.[a-z.]+\/(viewjob|rc\/clk|m\/viewjob)/i.test(String(j.url || '').replace(/^https?:\/\//, ''));
+  const linkSiteOf = (j) => (isLinkedIn(j) ? 'linkedin' : isIndeed(j) ? 'indeed' : '');
+  const SITE_MARK = { linkedin: ['in', 'LinkedIn'], indeed: ['i', 'Indeed'] };
   function linkPill(m) {
     const c = m.companyLink;
     if (!c) return '';
-    if (c.state === 'pending') return '<span class="pill pending" title="Looking for this job on the company\'s own site: board, career sites (Apify), then OpenAI web search">🔎 finding company link…</span>';
+    const [mark, siteName] = SITE_MARK[c.from || linkSiteOf(m.job)] || SITE_MARK.linkedin;
+    if (c.state === 'pending') return `<span class="pill pending" title="Looking for this job on the company's own site: ${siteName === 'LinkedIn' ? 'its LinkedIn job page (Apify), ' : ''}its job board, then the Codex AI (web search) with the ${siteName} description">🔎 finding company link…</span>`;
     if (c.state === 'none') return `<span class="pill muted" title="${esc(c.why || 'Not found on the company\'s board, career sites or the web')}">no company link</span>`;
-    if (c.via === 'openai') return `<span class="pill clink ai" title="LinkedIn listing → OpenAI web search found the company's own posting (${esc(c.checked === 'board' ? 'checked on its job board' : 'checked: the page names this job')})">🤖 company link · OpenAI</span>`;
-    return `<span class="pill clink" title="From the LinkedIn listing: the same job found on ${esc(LINK_VIA[c.via] || 'the company\'s site')}"><b>in</b> LinkedIn → company link</span>`;
+    if (c.via === 'ai' || c.via === 'openai') return `<span class="pill clink ai" title="${siteName} listing → ${esc(c.who || (c.via === 'openai' ? 'OpenAI' : 'AI'))} web search found the company's own posting (${esc(c.checked === 'board' ? 'checked on its job board' : 'checked: the page names this job')})">🤖 company link · ${esc(c.who || (c.via === 'openai' ? 'OpenAI' : 'AI'))}</span>`;
+    const from = c.via === c.from || c.via === 'linkedin' || c.via === 'indeed' ? `The ${siteName} listing's own apply link (read through Apify): it sends applicants to the company's site`
+      : `From the ${siteName} listing: the same job found on ${LINK_VIA[c.via] || 'the company\'s site'}`;
+    return `<span class="pill clink" title="${esc(from)}"><b class="${mark === 'i' ? 'indeed' : ''}">${mark}</b> ${siteName} → company link</span>`;
   }
   function linkButton(m) {
-    if (!['new', 'saved'].includes(m.status) || !isLinkedIn(m.job) || m.companyLink?.state === 'found' || m.companyLink?.state === 'pending') return '';
+    if (!['new', 'saved'].includes(m.status) || !linkSiteOf(m.job) || m.companyLink?.state === 'found' || m.companyLink?.state === 'pending') return '';
     if (m.job.companyUrl && !m.companyLink) return '';
-    return `<button type="button" class="btn" data-act="find-link" title="Look for this job on the company's own site (board, career sites via Apify, then OpenAI web search). LinkedIn itself is never read.">🔎 ${m.companyLink ? 'Try again' : 'Find company link'}</button>`;
+    return `<button type="button" class="btn" data-act="find-link" title="Look for this job on the company's own site: its LinkedIn job page (Apify), its job board, then the Codex AI's web search with the listing's description and link">🔎 ${m.companyLink ? 'Try again' : 'Find company link'}</button>`;
   }
   const NEXT_STEP = { new: 'Open it, then apply on the job site', saved: 'Apply on the job site', applied: 'Waiting for an answer', interview: 'Interviewing', offer: 'Offer received' };
 
@@ -777,11 +783,12 @@
           + (sub != null ? `<option value="${esc(site)}+link">\u00a0\u00a0↳ ${esc(PLATFORM[site] || site)} → company link (${sub})</option>` : '');
       }).join('');
     $('qfSite').value = qf.platform;
-    // company links of LinkedIn jobs (found on the company's board / career site, or by OpenAI)
+    // company links of LinkedIn / Indeed jobs (the listing's apply link, the company's board, or the Codex AI)
     const L = f.link || {};
-    $('qfLink').hidden = !L.linkedin && !qf.link;
-    $('qfLink').innerHTML = [['', 'Any company link'], ['linkedin', `LinkedIn jobs (${L.linkedin || 0})`], ['found', `🔗 With company link (${L.found || 0})`],
-      ['listing', `\u00a0\u00a0↳ from the LinkedIn listing (${L.listing || 0})`], ['ai', `\u00a0\u00a0↳ 🤖 found by OpenAI (${L.ai || 0})`],
+    $('qfLink').hidden = !L.linkedin && !L.indeed && !qf.link;
+    $('qfLink').innerHTML = [['', 'Any company link'], ['linkedin', `LinkedIn jobs (${L.linkedin || 0})`], ...(L.indeed || qf.link === 'indeed' ? [['indeed', `Indeed jobs (${L.indeed || 0})`]] : []),
+      ['found', `🔗 With company link (${L.found || 0})`],
+      ['listing', `\u00a0\u00a0↳ from the listing (${L.listing || 0})`], ['ai', `\u00a0\u00a0↳ 🤖 found by AI (${L.ai || 0})`],
       ['pending', `🔎 Still looking (${L.pending || 0})`], ['none', `Not found (${L.none || 0})`]]
       .map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join('');
     $('qfLink').value = qf.link;
@@ -834,7 +841,7 @@
     $('qfFindLinks').disabled = true;
     try {
       const r = await api(`/api/profiles/${encodeURIComponent(queueProfile.id)}/company-links`, { method: 'POST', body: {} });
-      flash(r.queued ? `Looking up the company links of ${plural(r.queued, 'LinkedIn job')}: they show up on the cards as they're found.` : 'Nothing to look up.', false, 6000);
+      flash(r.queued ? `Looking up the company links of ${plural(r.queued, 'LinkedIn / Indeed job')}: they show up on the cards as they're found.` : 'Nothing to look up.', false, 6000);
       reload();
     } catch (e) { flash(e.message, true); } finally { $('qfFindLinks').disabled = false; }
   };

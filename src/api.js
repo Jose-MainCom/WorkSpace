@@ -103,7 +103,7 @@ import { matchesToCsv } from './output.js';
 import { setupWarnings } from './platform.js';
 import { keysView, saveKeys, testKey, refreshQuotas } from './user-keys.js';
 import { filterMatches, sortMatches, facets, hasFilters } from './queue-filter.js';
-import { isLinkedInJob, resolveCompanyLinks, resolveSoon } from './company-link.js';
+import { linkSite, resolveCompanyLinks, resolveSoon } from './company-link.js';
 import { atsUpdate, resumeReadability, withAtsFit } from './ats-score.js';
 import { rememberApplied } from './applied.js';
 import { parseJob, tailorMatch, saveTailored, tailorView, saveTailorSettings, testTailor, listModels, loadDescription, cleanDescription, jobFromFields, MAX_DESCRIPTION, refreshedRulesResume, refitJob, findCompanyForm, autoFormOf, tailorSettings, addedSkillLimit, withSkillLimit, resumeRules } from './tailor.js';
@@ -573,9 +573,9 @@ export async function handleApi(req, res, url, ctx) {
         if (ctx.rateLimited(`clinks:${user.id}`, 6)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
         const body = await readJson(req).catch(() => ({}));
         const ids = Array.isArray(body.ids) ? new Set(body.ids.map(String)) : null;
-        const list = matches.filter((x) => x.profileId === p.id && ['new', 'saved'].includes(x.status) && isLinkedInJob(x.job)
+        const list = matches.filter((x) => x.profileId === p.id && ['new', 'saved'].includes(x.status) && linkSite(x.job)
           && (ids ? ids.has(x.id) && x.companyLink?.state !== 'found' : !x.companyLink && !x.job.companyUrl)).slice(0, 100);
-        for (const x of list) matches.update(x.id, { companyLink: { state: 'pending', from: 'linkedin', at: new Date().toISOString() } });
+        for (const x of list) matches.update(x.id, { companyLink: { state: 'pending', from: linkSite(x.job), at: new Date().toISOString() } });
         if (list.length) {
           if (process.env.VERCEL) await resolveCompanyLinks({ deadline: Date.now() + 45_000, max: 10 });
           else resolveSoon();
@@ -834,7 +834,7 @@ export async function handleApi(req, res, url, ctx) {
       const item = matches.get(seg[2]);
       const p = item && profiles.get(item.profileId);
       if (!item || !canAccess(user, p)) return json(res, 404, { error: 'No such match.' }), true;
-      if (!isLinkedInJob(item.job)) return json(res, 400, { error: 'Only LinkedIn jobs are looked up this way.' }), true;
+      if (!linkSite(item.job)) return json(res, 400, { error: 'Only LinkedIn and Indeed jobs are looked up this way.' }), true;
       if (ctx.rateLimited(`clink:${user.id}`, 30)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
       await resolveCompanyLinks({ ids: [item.id], deadline: Date.now() + 55_000, max: 1 });
       const cur = matches.get(item.id);

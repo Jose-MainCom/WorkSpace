@@ -246,18 +246,14 @@ function tailorAnswer(props) {
     }
     : CLAUDE_JOB;
 }
+// company-link.js asks the Custom AI (Codex) for an employer's own posting: Birchwood's job is on its careers site;
+// "Nowhere" gets a LinkedIn link back (never accepted); anything else: none
+const isLinkLookup = (text) => /employer's OWN application page/.test(text || '');
+function linkAnswer(input) {
+  const url = /Birchwood/.test(input) ? 'https://careers.birchwood.test/jobs/react-engineer-1' : /Nowhere/.test(input) ? 'https://www.linkedin.com/jobs/view/987654321' : '';
+  return { url, text: JSON.stringify({ url, confidence: url ? 'high' : 'low', note: url ? 'Found on the company careers site.' : 'No company page found.' }) };
+}
 function chatFixture(u, init) {
-  // OpenAI Responses API + web_search (company-link.js): Birchwood's job is on its careers site; "Nowhere" gets a
-  // LinkedIn link back (never accepted)
-  if (u.host === 'api.openai.com' && u.pathname === '/v1/responses') {
-    const input = String(JSON.parse(init.body || '{}').input || '');
-    const url = /Birchwood/.test(input) ? 'https://careers.birchwood.test/jobs/react-engineer-1' : /Nowhere/.test(input) ? 'https://www.linkedin.com/jobs/view/987654321' : '';
-    const text = JSON.stringify({ url, confidence: url ? 'high' : 'low', note: url ? 'Found on the company careers site.' : 'No company page found.' });
-    return { id: 'resp_mock', object: 'response', output: [
-      { type: 'web_search_call', id: 'ws_1', status: 'completed', action: { type: 'search', query: 'job posting' } },
-      { type: 'message', id: 'msg_1', role: 'assistant', content: [{ type: 'output_text', text, annotations: url ? [{ type: 'url_citation', url, title: 'Careers', start_index: 0, end_index: 10 }] : [] }] },
-    ] };
-  }
   if (u.host === 'openrouter.ai' && u.pathname === '/api/v1/models') {
     return { data: [
       { id: 'meta-llama/llama-mock:free', name: 'Llama Mock (free)', pricing: { prompt: '0', completion: '0' }, context_length: 131072, architecture: { output_modalities: ['text'] } },
@@ -290,10 +286,26 @@ function customAiFixture(u, init) {
   if (/bad/.test(h.authorization || h.Authorization || '')) return { __status: 401 };
   if (h['x-team'] !== 'jobs') return { __status: 403 };
   if (u.pathname === '/v1/models') return { object: 'list', data: [{ id: 'gpt-mock-sol', object: 'model' }, { id: 'text-embedding-mock', object: 'model' }] };
-  if (u.pathname === '/v1/chat/completions') return chatFixture(u, init);
+  if (u.pathname === '/v1/chat/completions') {
+    const cb = JSON.parse(init.body || '{}');
+    if (isLinkLookup(cb.messages?.[0]?.content)) {
+      return { id: 'chatcmpl-mock', object: 'chat.completion', model: cb.model, choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: linkAnswer(cb.messages?.[1]?.content || '').text } }] };
+    }
+    return chatFixture(u, init);
+  }
   if (u.pathname !== '/v1/responses') return { __status: 404 };
   const body = JSON.parse(init.body || '{}');
   const sys = body.instructions || '';
+  if (isLinkLookup(sys)) {
+    // a model named "*nosearch*" stands for a proxy without the web_search tool (400 when it is sent)
+    if (/nosearch/.test(body.model) && body.tools?.length) return { __status: 400 };
+    const input = body.input?.find((x) => x.role === 'user')?.content || '';
+    const { url, text } = linkAnswer(input);
+    return { id: 'resp_mock', object: 'response', status: 'completed', model: body.model, output: [
+      ...(body.tools?.length ? [{ type: 'web_search_call', id: 'ws_1', status: 'completed', action: { type: 'search', query: 'job posting' } }] : []),
+      { type: 'message', id: 'msg_1', role: 'assistant', content: [{ type: 'output_text', text, annotations: url && body.tools?.length ? [{ type: 'url_citation', url, title: 'Careers', start_index: 0, end_index: 10 }] : [] }] },
+    ] };
+  }
   const props = body.text?.format?.schema?.properties
     || { experience: /"experience"/.test(sys) || undefined, coverLetter: /"coverLetter"/.test(sys) || undefined };
   const user = body.input?.find((x) => x.role === 'user')?.content || '';
@@ -321,7 +333,7 @@ const KEY_API_FIXTURES = {
     { id: 7120000001, title: '<b>React</b> Developer', location: 'Phoenix, AZ', snippet: '&nbsp;...build <b>React</b> apps for our clinics. On-site in Phoenix...', salary: '$95k - $115k', source: 'careers.desertmed.com', type: 'Full-time', link: 'https://jooble.org/desc/7120000001', company: 'Desert Medical Group', updated: ago(1).slice(0, 19) },
     { id: 7120000002, title: 'Remote Node.js Engineer', location: 'Remote', snippet: 'Fully remote Node.js role...', salary: '', source: 'example-board.com', type: 'Contract', link: 'https://jooble.org/desc/7120000002', company: 'Granite Apps', updated: ago(2).slice(0, 19) },
   ] }),
-  // Apify: the limits API, and a run of the Career Site Job Listing actor (dataset items = Active Jobs DB fields).
+  // Apify: the limits API and runs of the LinkedIn / Indeed job actors (default branch: old Career Site actor items).
   // A token with "bad" in it gets a 401, an actor run with "broke" in its input a 402 (credit used up).
   'api.apify.com': (u, init) => {
     const auth = init.headers?.Authorization || '';
@@ -331,6 +343,50 @@ const KEY_API_FIXTURES = {
     }
     if (!/^\/v2\/acts\/[^/]+\/run-sync-get-dataset-items$/.test(u.pathname)) return { __status: 404 };
     if (/broke/.test(init.body || '')) return { __status: 402 };
+    // the two LinkedIn actors: one listing with its company's own apply link, one Easy Apply (no outside link)
+    if (u.pathname.includes('cheap_scraper~linkedin-job-scraper')) {
+      return [
+        { jobId: '4200000001', jobTitle: 'Senior React Developer', companyName: 'Lumen Retail', location: 'Chicago, IL', jobUrl: 'https://www.linkedin.com/jobs/view/4200000001', applyUrl: 'https://job-boards.greenhouse.io/lumenretail/jobs/8801', applyType: 'EXTERNAL', publishedAt: ago(1).slice(0, 10), postedTime: '1 day ago', jobDescription: '<p>Hybrid, 3 days in our Chicago office. React and TypeScript.</p>', salaryInfo: ['$130,000.00', '$160,000.00'], contractType: 'Full-time', experienceLevel: 'Mid-Senior level' },
+        { jobId: '4200000002', jobTitle: 'Node.js Engineer', companyName: 'Harbor Logistics', location: 'United States', jobUrl: 'https://www.linkedin.com/jobs/view/4200000002', applyUrl: 'https://www.linkedin.com/jobs/view/4200000002/apply', applyType: 'EASY_APPLY', postedTime: '2 days ago', jobDescription: `Fully remote across the US. Node.js and AWS services for our freight platform. ${'You will build and run the services our dispatch teams use every day. '.repeat(5)}`, salaryInfo: [] },
+      ];
+    }
+    if (u.pathname.includes('fantastic-jobs~advanced-linkedin-job-search-api')) {
+      return [
+        { id: 99001, linkedin_id: 4300000001, title: 'Frontend Engineer, React', organization: 'Cedar Analytics', url: 'https://www.linkedin.com/jobs/view/4300000001', external_apply_url: 'https://jobs.lever.co/cedaranalytics/aaaa-bbbb-cccc', direct_apply: false, date_posted: ago(1).slice(0, 23), locations_derived: ['Denver, Colorado, United States'], ai_work_arrangement: 'Remote OK', ai_salary_min_value: 140000, ai_salary_max_value: 165000, ai_salary_unit_text: 'YEAR', ai_key_skills: ['React', 'TypeScript'], description_text: 'Remote in the US. React and TypeScript.' },
+        { id: 99002, linkedin_id: 4300000002, title: 'C# Developer', organization: 'Bluefin Logistics', url: 'https://www.linkedin.com/jobs/view/4300000002', direct_apply: true, date_posted: ago(2).slice(0, 23), locations_derived: ['Atlanta, Georgia, United States'], ai_work_arrangement: 'On-site', description_text: 'On-site in Atlanta. C# and .NET services.' },
+      ];
+    }
+    if (u.pathname.includes('worldunboxer~rapid-linkedin-scraper')) {
+      // no apply link in its output: one job that isn't Easy Apply (its LinkedIn page, below, has the company's link)
+      return [
+        { job_id: '4400000001', job_url: 'https://www.linkedin.com/jobs/view/4400000001', job_title: 'React Native Engineer', company_name: 'Orchid Health', location: 'Austin, TX', job_description: `Hybrid in Austin. React Native and TypeScript for our patient app. ${'You will ship features to our iOS and Android apps every week. '.repeat(4)}`, salary_range: '$120,000/yr - $150,000/yr', posted_date: ago(1).slice(0, 10), time_posted: '1 day ago', easy_apply: false, employment_type: 'Full-time', seniority_level: 'Mid-Senior level' },
+        { job_id: '4400000002', job_url: 'https://www.linkedin.com/jobs/view/4400000002', job_title: 'Full Stack Developer (Node.js)', company_name: 'Pinecrest Media', location: 'United States', job_description: 'Remote in the US. Node.js and React.', salary_range: '', posted_date: ago(2).slice(0, 10), time_posted: '2 days ago', easy_apply: true },
+      ];
+    }
+    if (u.pathname.includes('johnvc~linkedin-job-search-scraper')) {
+      const input = JSON.parse(init.body || '{}');
+      if (input.search_mode === 'job') {
+        // job mode: the LinkedIn job pages asked for (the employer's own apply link when the page has one)
+        const PAGES = {
+          4500000001: { jobTitle: 'Senior Node.js Engineer', companyName: 'Quarry Labs', applyType: 'external', externalApplyUrl: 'https://jobs.ashbyhq.com/quarrylabs/1111-2222', description: { text: `Fully remote in the US. Node.js, TypeScript and PostgreSQL. ${'You will design the APIs our customers build on. '.repeat(5)}` }, employmentType: 'Full-time', seniorityLevel: 'Mid-Senior level' },
+          4400000001: { jobTitle: 'React Native Engineer', companyName: 'Orchid Health', applyType: 'external', externalApplyUrl: 'https://careers.orchidhealth.test/jobs/react-native-engineer', applyUrl: null },
+          4200000002: { jobTitle: 'Node.js Engineer', companyName: 'Harbor Logistics', applyType: 'linkedin', applyUrl: null },
+        };
+        return (input.jobUrls || []).map((x) => String(x).match(/(\d{6,})/)?.[1]).filter((id) => PAGES[id])
+          .map((id) => ({ resultType: 'job', jobId: id, jobUrl: `https://www.linkedin.com/jobs/view/${id}`, ...PAGES[id] }));
+      }
+      return [
+        { resultType: 'searchMeta', resultsCountCaption: '1 result', resultsCountParsed: 1, datePosted: input.datePosted },
+        { resultType: 'jobListing', jobId: '4500000001', jobTitle: 'Senior Node.js Engineer', companyName: 'Quarry Labs', location: 'United States', jobUrl: 'https://www.linkedin.com/jobs/view/4500000001?trk=public_jobs', postedDate: ago(1).slice(0, 10), postedText: '1 day ago' },
+      ];
+    }
+    if (u.pathname.includes('borderline~indeed-scraper')) {
+      // Indeed: one job applied on the employer's site (applyUrl), one Indeed Apply (no outside link)
+      return [
+        { jobKey: '1e6e49448374145b', jobUrl: 'https://www.indeed.com/viewjob?jk=1e6e49448374145b', title: 'React Developer', companyName: 'Summit Outdoor Co', location: { countryCode: 'US', city: 'Denver', admin1Code: 'CO', formattedAddressShort: 'Denver, CO' }, isRemote: false, workingSystem: ['Hybrid'], jobType: ['Full-time'], salary: { salaryText: '$55 - $65 an hour', salaryType: 'HOURLY', salaryMin: 55, salaryMax: 65, salaryCurrency: 'USD' }, descriptionText: 'Hybrid in Denver. React and TypeScript for our online store.', datePublished: ago(1).slice(0, 10), age: '1 day ago', applyUrl: 'https://job-boards.greenhouse.io/summitoutdoor/jobs/5501', isEasyApply: false },
+        { jobKey: '2f7a00c1d2e3f4a5', jobUrl: 'https://www.indeed.com/viewjob?jk=2f7a00c1d2e3f4a5', title: 'Node.js Developer', companyName: 'Prairie Bank', location: { countryCode: 'US', formattedAddressShort: 'Remote' }, isRemote: true, jobType: ['Full-time', 'Remote'], salary: { salaryText: '$110,000 - $130,000 a year', salaryType: 'YEARLY', salaryMin: 110000, salaryMax: 130000 }, descriptionText: 'Remote. Node.js services for online banking.', datePublished: ago(2).slice(0, 10), age: '2 days ago', applyUrl: 'https://www.indeed.com/applystart?jk=2f7a00c1d2e3f4a5', easyApplyUrl: 'https://smartapply.indeed.com/beta/indeedapply/form/x', isEasyApply: true },
+      ];
+    }
     if (u.pathname.includes('google-search-scraper')) {
       // Google Search Results Scraper: one record per query per results page; LinkedIn queries find one more
       // LinkedIn job on each page

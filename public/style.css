@@ -534,6 +534,7 @@ mark.hl { background: var(--warn-line); color: inherit; padding: 0 1px; border-r
 .pill.bad { background: var(--err-tint); color: var(--err); border-color: var(--err-line); }
 .pill.clink { background: var(--ok-tint); color: var(--ok); border-color: var(--ok-line); }
 .pill.clink b { display: inline-block; font-size: 10px; line-height: 1; padding: 2px 3px; margin-right: 3px; border-radius: 3px; background: #0a66c2; color: #fff; font-weight: 700; }
+.pill.clink b.indeed { background: #2557a7; padding: 2px 4px; }
 .pill.clink.ai { background: var(--accent-soft); color: var(--accent-2); border-color: var(--accent-line); }
 .pill.muted { color: var(--muted); }
 

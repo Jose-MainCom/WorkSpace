@@ -10,9 +10,9 @@
 //   salary   "listed" = salary shown; a number = pays at least that much a year (top of the range)
 //   since    found in the last N days
 //   posted   posted in the last N days (the job's own date; jobs without one are left out)
-//   link     the company's own application link of LinkedIn jobs (company-link.js): found (any way) | listing (the
-//            LinkedIn listing's company found on its board or career site: board/apify) | ai (found by OpenAI) |
-//            pending | none (looked up, not found) | linkedin (every LinkedIn job)
+//   link     the company's own application link of LinkedIn / Indeed jobs (company-link.js): found (any way) | listing
+//            (from the listing: its apply link (Apify actor / LinkedIn job page), or the company's board) | ai (found
+//            by the Codex AI; older: OpenAI) | pending | none (looked up, not found) | linkedin / indeed (every LinkedIn / Indeed job)
 //            platform "linkedin+link" = LinkedIn jobs with a company link (the Job site menu offers it)
 //   sort     best (the search's order: newest run first, best first within it) | found | posted | fit | salary | company
 
@@ -20,7 +20,8 @@ export const SORTS = ['best', 'found', 'posted', 'fit', 'salary', 'company'];
 
 const siteOf = (m) => m.job?.platform || m.job?.source || '';
 const isLinkedIn = (m) => siteOf(m) === 'linkedin' || /linkedin\.com\/(comm\/)?jobs\/view/i.test(m.job?.url || '');
-/** found | listing… : the kind of company link a match has: 'board' | 'apify' | 'openai' | 'listing' | 'pending' | 'none' | '' */
+const isIndeed = (m) => siteOf(m) === 'indeed' || /(^|\.)indeed\.[a-z.]+\/(viewjob|rc\/clk|m\/viewjob)/i.test(String(m.job?.url || '').replace(/^https?:\/\//, ''));
+/** found | listing… : the kind of company link a match has: 'board' | 'apify' | 'ai' | 'openai' | 'listing' | 'pending' | 'none' | '' */
 export function linkKind(m) {
   const c = m.companyLink;
   if (c?.state === 'found') return c.via || 'listing';
@@ -28,11 +29,12 @@ export function linkKind(m) {
 }
 const LINK_TEST = {
   found: (m) => linkKind(m) && !['pending', 'none'].includes(linkKind(m)),
-  listing: (m) => ['board', 'apify', 'listing'].includes(linkKind(m)),
-  ai: (m) => linkKind(m) === 'openai',
+  listing: (m) => ['linkedin', 'indeed', 'board', 'apify', 'listing'].includes(linkKind(m)),
+  ai: (m) => ['ai', 'openai'].includes(linkKind(m)),
   pending: (m) => linkKind(m) === 'pending',
   none: (m) => linkKind(m) === 'none',
   linkedin: (m) => isLinkedIn(m),
+  indeed: (m) => isIndeed(m),
 };
 const siteMatch = (m, s) => (s.endsWith('+link') ? siteOf(m).toLowerCase() === s.slice(0, -5) && LINK_TEST.found(m) : siteOf(m).toLowerCase() === s);
 const skillsOf = (m) => m.job?.matchedSkills || m.job?.matched || [];
@@ -106,13 +108,13 @@ export function sortMatches(items, sort = 'best') {
 
 /** What the filter menus offer, counted over the whole stage: { platform: {indeed: 4}, workType: {...}, withFit, withSalary }. */
 export function facets(items) {
-  const out = { platform: {}, workType: {}, withFit: 0, withSalary: 0, link: { linkedin: 0, found: 0, listing: 0, ai: 0, pending: 0, none: 0, unchecked: 0 } };
+  const out = { platform: {}, workType: {}, withFit: 0, withSalary: 0, link: { linkedin: 0, indeed: 0, found: 0, listing: 0, ai: 0, pending: 0, none: 0, unchecked: 0 } };
   for (const m of items) {
     const site = siteOf(m);
     if (site) out.platform[site] = (out.platform[site] || 0) + 1;
     if (site && LINK_TEST.found(m)) out.platform[`${site}+link`] = (out.platform[`${site}+link`] || 0) + 1;
     for (const k of Object.keys(LINK_TEST)) if (LINK_TEST[k](m)) out.link[k]++;
-    if (isLinkedIn(m) && !m.companyLink && !m.job?.companyUrl && ['new', 'saved'].includes(m.status)) out.link.unchecked++;
+    if ((isLinkedIn(m) || isIndeed(m)) && !m.companyLink && !m.job?.companyUrl && ['new', 'saved'].includes(m.status)) out.link.unchecked++;
     const w = m.job?.workType;
     if (w) out.workType[w] = (out.workType[w] || 0) + 1;
     if (m.job?.fit != null) out.withFit++;

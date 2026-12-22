@@ -64,19 +64,37 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
 - `src/sites.js` — the job-site DB: company boards on Greenhouse/Lever/Ashby/Workable/SmartRecruiters/Recruitee.
   `data/sites.seed.json` (committed starter list, ~200 boards) merged under `data/sites.json` (runtime, env `SITES_DB`, gitignored)
 - `src/sources/key-apis.js` — more US job APIs with keys (2026-12-20 user request; official APIs only, NO resold
-  LinkedIn/Indeed/Glassdoor scrapes): `fantastic` (Active Jobs DB, data.fantastic.jobs/v1/active-ats, Bearer; billed
+  LinkedIn/Indeed/Glassdoor scrapes; exception 2026-12-22: the user's Apify LinkedIn/Indeed actors below): `fantastic` (Active Jobs DB, data.fantastic.jobs/v1/active-ats, Bearer; billed
   per job -> ONE request per search, all skills OR'ed in `title`, FANTASTIC_JOBS_LIMIT 50/deep 100; career-site/ATS
   links), `jooble` (POST jooble.org/api/<key>, US key, 100/day; getJson `hide` keeps the key out of error messages).
   In USER_KEY_SERVICES, testKey, quotaFromHeaders (fantastic x-api-jobs-* -> unit 'jobs'), SOURCE_SITES. Careerjet
   left out (docs unreachable 2026-12-20). Formats from docs; NONE tested live. USAJOBS and Findwork were removed
   2026-12-21 (user: "remove unnecessary api services"), with Serper, JSearch and the ZipRecruiter publisher API.
   `apify` (2026-12-21 user request "import apify.com api"): POST api.apify.com/v2/acts/<actor>/run-sync-get-dataset-items
-  (Bearer APIFY_TOKEN, body = actor input, retries 0: a rerun is billed), default actor
-  fantastic-jobs~career-site-job-listing-api (input timeRange/limit ≥10/titleSearch/locationSearch/
-  aiWorkArrangementFilter; output = Active Jobs DB fields -> `fantastic.map`), one run per search, APIFY_JOBS_LIMIT
-  50/deep 100. `apifyActor()`: APIFY_ACTOR override, actors naming LinkedIn/Indeed/Glassdoor/ZipRecruiter/Dice/… are
-  REFUSED (never allow job-board scraper actors). Quota = `GET /v2/users/me/limits` (free; user-keys `apifyLimits`,
-  unit 'USD', in refreshQuotas + Check). Formats from Apify's docs; NOT tested live
+  (Bearer APIFY_TOKEN, body = actor input, retries 0: a rerun is billed; `runActor`). Job-board actors chosen by the
+  user ONLY (2026-12-22 user decisions, reversing the earlier "no resold LinkedIn/Indeed scrapes" rule for these; the
+  Career Site actor is gone): `APIFY_JOB_ACTORS` {id, site} = fantastic (fantastic-jobs~advanced-linkedin-job-search-api,
+  ~$1.50/1,000: timeRange 24h|7d, limit, titleSearch, descriptionType text, locationSearch, aiWorkArrangementFilter ->
+  `fantastic.map` + LinkedIn url, apply = external_apply_url / non-LinkedIn url unless direct_apply), scraper
+  (cheap_scraper~linkedin-job-scraper, ~$0.70/1,000: keyword, maxItems, saveOnlyUniqueItems, publishedAt r86400|r604800|
+  r2592000, locations, workType; out jobTitle, companyName, jobUrl, jobDescription, salaryInfo, applyUrl/applyType),
+  rapid (worldunboxer~rapid-linkedin-scraper, $0.10 + $0.25/1,000 with details: jobs_titles, location, jobs_entries,
+  include_job_details, posted_within "Past 24 hours|Past Week|Past Month"; out job_id, job_url, job_title, company_name,
+  job_description, salary_range, posted_date, easy_apply; NO apply link), johnvc (johnvc~linkedin-job-search-scraper,
+  $0.01/1,000: search_mode search {keywords = terms OR'ed, location, datePosted past24h|pastWeek|pastMonth, maxItems} ->
+  resultType jobListing rows (no description/apply), then one job-mode run {search_mode job, jobUrls} = `linkedInDetails`
+  (resultType job: applyType external|linkedin, externalApplyUrl, description (text or {text, html})); not on Vercel /
+  APIFY_JOB_DETAILS=off), indeed (borderline~indeed-scraper "Indeed jobs scraper [PPR]", $5/1,000: query (OR'ed), country
+  (gb -> uk), maxRows, sort date, fromDays 1|3|7|14, enableUniqueJobs, includeSimilarJobs false, remote 'remote'; out
+  jobKey, jobUrl, title, companyName, location {formattedAddressShort, city, admin1Code}, isRemote, workingSystem,
+  salary {salaryType HOURLY|YEARLY…, salaryMin/Max, salaryText} (-> yearly), descriptionText, datePublished, applyUrl,
+  isEasyApply (Indeed Apply)). All run in parallel per search (allSettled, items tagged `_actor`), APIFY_JOBS_LIMIT
+  50/deep 100 EACH (~$0.40 a search with all five, mostly Indeed); env APIFY_ACTORS (default all, `apifyActors()`).
+  An outside https apply link (`ownApply`: not LinkedIn/Indeed) -> `companyUrl` + `applyFrom: 'linkedin'|'indeed'`;
+  applyType EASY_APPLY / INDEED_APPLY / EXTERNAL. `apifyActor()` still REFUSES every other actor naming
+  LinkedIn/Indeed/Glassdoor/ZipRecruiter/Dice/…. The service itself never opens LinkedIn/Indeed pages; the extension
+  never submits there. Quota = `GET /v2/users/me/limits` (free; user-keys `apifyLimits`, unit 'USD', in
+  refreshQuotas + Check). Formats from Apify's actor pages; NOT tested live
 - `src/sources/boards.js` — per-ATS adapters, per-board cache + background refresh, discovery (`discoverFromJobs`) and name guessing (`guessCompany`)
   Memory (2026-12-22 user request "reduce the memory usage"; the server was ~780 MB RSS): the board cache = ~32,000 tech
   jobs from ~920 boards, ~160 M description chars = ~380 MB heap. normalize.js `compactText` (in `plainText`, so every
@@ -89,14 +107,14 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   title/company/location parsed from result title + URL. `wideOnly`: runs only when `opts.wide` (profile "Search now",
   `wide=1`, `--wide`, profile `auto.wide`). Never fetches LinkedIn/Indeed pages. Board links feed `discoverFromJobs`.
   Provider `apify` (2026-12-22 user request "more jobs from LinkedIn job posts with the Apify API"; order brave, serpapi,
-  apify; own key first; WEB_SEARCH_PROVIDER=apify picks it on the server; APIFY_WEB_SEARCH=off turns it off) =
+  apify; own key first; WEB_SEARCH_PROVIDER=apify picks it on the server; since the LinkedIn actors (2026-12-22) it
+  runs only with APIFY_WEB_SEARCH=on) =
   `apifySearch`: Apify's official Google Search Results Scraper (`apify~google-search-scraper`, APIFY_SEARCH_ACTOR
   passes `apifyActor`'s refusal list; key-apis.js loaded by dynamic import: a static one makes a module cycle): every
   planned query in ONE run per page count (input queries one per line, maxPagesPerQuery, quickDateRange `<recency>1`,
   countryCode, languageCode; output one record per page: searchQuery.term + organicResults {title, url, description}),
   LinkedIn queries WEB_SEARCH_LINKEDIN_PAGES (5) pages, ≤ APIFY_SEARCH_MAX_PAGES (150) pages a search (from $1.80 per
-  1,000 pages), run timeout 150 s (45 on Vercel), retries 0. Only Google's results: LinkedIn scraper actors stay
-  refused. Mock in dev/mock-fetch.js; format from Apify's docs, NOT tested live.
+  1,000 pages), run timeout 150 s (45 on Vercel), retries 0. Only Google's results. Mock in dev/mock-fetch.js; format from Apify's docs, NOT tested live.
   Window (2026-12-22, user: "not finding LinkedIn jobs via Apify": a 1-day profile asked Google for "past 24 hours" and
   got 1 result; Google lists job pages late): `googleWindow(days)` = days + WEB_SEARCH_LAG_DAYS (2): Apify
   quickDateRange `d3`, SerpApi `qdr:d3`, Brave freshness `YYYY-MM-DDtoYYYY-MM-DD`; filterJobs still drops snippet-dated
@@ -291,27 +309,36 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   apply-check's 'skillgap' uses `skillGapAt(resume.addLimit)`) in the tailored resume's skills (`resume.added`, a changes line, check warning "Added to your tailored resume").
     Auto bid = profile `auto.tailor` off|letter|all + `auto.tailorMax`: `queueJobs` marks the best new matches
   `tailorPending` (+ keeps `description`), `tick()` runs `tailorPendingMatches({deadline})`. Never submits anything
-- `src/company-link.js` — company links for LinkedIn jobs (2026-12-22 user request: Apify "Apply URL" + OpenAI; the
-  user chose the compliant route: Apify's LinkedIn scraper actors stay refused, LinkedIn pages are never read, so no
-  LinkedIn description exists to send). `queueJobs` marks new LinkedIn jobs without `companyUrl` `companyLink.state
-  'pending'` (COMPANY_LINK_PER_RUN 20; reasons schedule/manual/gmail/import/share) and calls `resolveSoon()` (background,
-  not on Vercel); `tick()` runs `resolveCompanyLinks({deadline})`. Steps: board (`companyBoardPosting`, free) -> one
-  Apify Career Site run per member for the misses (`fromApify`: organizationSearch + titleSearch without level words,
-  timeRange COMPANY_LINK_APIFY_RANGE 6m, limit 3×jobs 10-100; match = sameCompany + sameTitle) -> OpenAI Responses API
-  `askOpenAi` (POST /v1/responses, tool `web_search` with filters.blocked_domains = JOB_BOARDS + text.format json_schema;
-  a 400 retries `web_search_preview` without the schema; key = member's own OPENAI_API_KEY else the server's unless
-  Tailor serverKey is off; model COMPANY_LINK_MODEL / member's Tailor OpenAI model / OPENAI_MODEL / 'gpt-5-mini'; ≤
-  COMPANY_LINK_AI_MAX 10 a pass) whose url + cited urls are CHECKED (`checkLink`: https, not a job board; a known ATS
+- `src/company-link.js` — company links for LinkedIn and Indeed jobs (2026-12-22 user requests: Apify "Apply URL" +
+  an AI (first OpenAI, now the Codex Custom AI); then "make them linked apply links to the direct jobsite links if possible" for the new actors). `linkSite(job)`
+  'linkedin'|'indeed'|'' (`isLinkedInJob`, `isIndeedJob`). Step 0: a job from an actor with an outside apply link
+  (`linkFromListing`: applyFrom = its site) is queued found via 'linkedin'|'indeed' (pill "in LinkedIn → company link" /
+  "i Indeed → company link"). `queueJobs` marks the other new LinkedIn/Indeed jobs without `companyUrl`
+  `companyLink.state 'pending'` (`from` = site; COMPANY_LINK_PER_RUN 20; reasons schedule/manual/gmail/import/share;
+  keeps their description (> 200 chars) as `description`) and calls `resolveSoon()` (background, not on Vercel);
+  `tick()` runs `resolveCompanyLinks({deadline})`. Steps per member: LinkedIn job pages (`fromLinkedInPages`: one
+  `linkedInDetails` run for their LinkedIn jobs that aren't known Easy Apply, member's/server's APIFY_TOKEN via
+  withUserKeys; externalApplyUrl -> found via 'linkedin', tried ['linkedin']; a longer description + applyType saved;
+  COMPANY_LINK_APIFY=off) -> board (`companyBoardPosting`, free) -> the project's Custom AI = Codex (2026-12-22 user
+  request "not OpenAI, use the Codex AI API in this project"; OpenAI's API is NOT used) `askAi` via `linkAi(user)`:
+  ai-providers.js `customAi()` (CUSTOM_AI_BASE_URL/_API_KEY (optional on localhost)/_HEADERS/_WIRE), model
+  COMPANY_LINK_MODEL else CUSTOM_AI_MODEL, effort COMPANY_LINK_EFFORT else 'low' when CUSTOM_AI_EFFORT is set; not for a
+  member whose Tailor serverKey is off. Responses wire: POST {base}/responses (instructions LINK_RULES, input, tool
+  `web_search` with filters.blocked_domains = JOB_BOARDS, text.format json_schema); a 400 retries plain `web_search`
+  (JSON asked in the prompt), then no tool (`searched` false: "it could not search the web" in `why`); chat wire: POST
+  {base}/chat/completions (response_format json_schema, a 400 -> JSON in the prompt), no web search. ≤
+  COMPANY_LINK_AI_MAX 10 a pass; input = title, company, place, the LinkedIn URL "for reference; it is not an
+  answer" and "<LinkedIn|Indeed> job description:" ≤ 6000 chars) whose url + cited urls are CHECKED (`checkLink`: https, not a job board; a known ATS
   board -> the posting on its API with the same title ('board'), else one GET of the page that must name the job
   (`pageNamesJob`: 75 % of title words + company, <title>/og:title/path count) ('page')). Result `match.companyLink`
-  {state found|none|pending, via board|apify|openai|listing, url, from 'linkedin', at, checked, tried, why} +
+  {state found|none|pending, via linkedin|indeed|board|ai|listing (old: apify, openai), who (AI label, e.g. Codex), url, from linkedin|indeed, at, checked, tried, why} +
   `job.companyUrl`. COMPANY_LINK / _APIFY / _AI = off. Routes `POST /api/matches/:id/company-link` (now, one job),
   `POST /api/profiles/:id/company-links` {ids?} (unchecked LinkedIn jobs -> pending). queue-filter.js `link` param
-  (found|listing|ai|pending|none|linkedin), platform `linkedin+link`, facets `link` {…, unchecked} + platform
-  `<site>+link`. UI: `linkPill` (in LinkedIn → company link / 🤖 company link · OpenAI / 🔎 finding… / no company link)
+  (found|listing (incl. via linkedin/indeed)|ai|pending|none|linkedin|indeed), platform `linkedin+link`, facets `link` {…, unchecked} + platform
+  `<site>+link`. UI: `linkPill` (in LinkedIn → company link / 🤖 company link · <who> / 🔎 finding… / no company link)
   on cards + ⚡ review rows, "Apply on company site ↗", `linkButton` (🔎 Find company link / Try again), `#qfLink`,
-  Job site "↳ LinkedIn → company link", `#qfFindLinks` (unchecked), 20 s re-poll while pending. Mocks: OpenAI
-  /v1/responses + careers.birchwood.test. test/company-link.test.js. OpenAI/Apify formats from docs, NOT tested live
+  Job site "↳ LinkedIn → company link", `#qfFindLinks` (unchecked), 20 s re-poll while pending. Mocks: ai.example.test
+  /v1/responses + /v1/chat/completions link lookups (model *nosearch* = 400 on tools) + careers.birchwood.test. test/company-link.test.js. Codex endpoint / Apify formats from docs, NOT tested live
 - `src/ats-score.js` — ATS match (2026-12-22 user request "add the ATS match score"; pure, free): `atsKeywords` = the
   posting's catalog skills (title/tags 2, description 1; nice-to-haves / other choices left out via skills.js
   `optionalSkills`), the title's role words (`roleWords`, level words dropped, 2), the tailoring's "words to use" that
@@ -646,6 +673,7 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   Google sign-in not wanted for now (leave GOOGLE_CLIENT_ID unset).
 
 ## Conventions
-- Never scrape HTML job sites (LinkedIn, Indeed, ZipRecruiter); only public JSON APIs.
+- Never scrape HTML job sites (LinkedIn, Indeed, ZipRecruiter) ourselves; only public JSON APIs. (Exception by user decision
+  2026-12-22: the Apify LinkedIn/Indeed actors in key-apis.js; Apify does the scraping, the service never opens those pages.)
 - A failing source must never break the whole search.
 - Add/adjust tests in `test/` for any filter or adapter change.

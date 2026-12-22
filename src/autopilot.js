@@ -18,7 +18,7 @@ import { shareJobs, withSharedPrefs, sharedPrefs } from './shared-links.js';
 import { syncFollowed } from './share-links.js';
 import { appliedKeys, appliedBefore } from './applied.js';
 import { atsFor, withAtsFit } from './ats-score.js';
-import { wantsLink, perRun as linksPerRun, resolveCompanyLinks, resolveSoon } from './company-link.js';
+import { wantsLink, linkFromListing, linkSite, perRun as linksPerRun, resolveCompanyLinks, resolveSoon } from './company-link.js';
 
 export const MATCH_STATUSES = ['new', 'saved', 'applied', 'interview', 'offer', 'rejected', 'skipped'];
 const KEEP_PER_PROFILE = 1000;
@@ -173,8 +173,11 @@ export function queueJobs(profile, jobs, { runAt = new Date().toISOString(), rea
   let linkLeft = ['schedule', 'manual', 'gmail', 'import', 'share'].includes(reason) ? linksPerRun() : 0;
   for (const [rank, job] of fresh.slice(0, limit).entries()) {
     const { description, ...slim } = job;
-    const lookLink = linkLeft > 0 && wantsLink(job);
+    const listed = linkFromListing(job); // a LinkedIn / Indeed actor's own apply link
+    const lookLink = !listed && linkLeft > 0 && wantsLink(job);
     if (lookLink) linkLeft--;
+    // the listing's description goes to the Codex AI when the company link has to be searched for
+    const linkText = lookLink && String(description || '').length > 200 ? cleanDescription(description).slice(0, MAX_DESCRIPTION) : '';
     const pending = rank < autoTailor;
     // the listing's full text, when the source gave more than a snippet (boards, SerpApi, Remotive…)
     const full = rank < Math.max(DESCRIBE_PER_RUN(), autoTailor) && String(description || '').length > 400
@@ -194,8 +197,9 @@ export function queueJobs(profile, jobs, { runAt = new Date().toISOString(), rea
       ...(ats && { ats }),
       packet: applicationPacket(profile, job),
       foundBy: reason,
-      ...(full && { description: full }),
-      ...(lookLink && { companyLink: { state: 'pending', from: 'linkedin', at: runAt } }),
+      ...((full || linkText) && { description: full || linkText }),
+      ...(listed && { companyLink: listed }),
+      ...(lookLink && { companyLink: { state: 'pending', from: linkSite(job), at: runAt } }),
       ...(pending && { tailorPending: profile.auto.tailor, description: full || cleanDescription(description).slice(0, MAX_DESCRIPTION) }),
     }));
   }

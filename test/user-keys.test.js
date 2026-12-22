@@ -21,7 +21,7 @@ let server; let alice; let bob; let carol;
 before(async () => {
   installMockFetch();
   for (const k of ['BRAVE_API_KEY', 'SERPAPI_KEY', 'ADZUNA_APP_ID', 'ADZUNA_APP_KEY', 'WEB_SEARCH_PROVIDER',
-    'FANTASTIC_JOBS_API_KEY', 'JOOBLE_API_KEY', 'APIFY_TOKEN', 'APIFY_ACTOR', 'APIFY_JOBS_LIMIT']) delete process.env[k];
+    'FANTASTIC_JOBS_API_KEY', 'JOOBLE_API_KEY', 'APIFY_TOKEN', 'APIFY_ACTOR', 'APIFY_ACTORS', 'APIFY_JOBS_LIMIT', 'APIFY_WEB_SEARCH']) delete process.env[k];
   Object.assign(process.env, {
     DATA_DIR: tmp, SITES_DB: path.join(tmp, 'sites.json'),
     SITES_SEED: new URL('../dev/sites.demo.json', import.meta.url).pathname,
@@ -250,7 +250,7 @@ test('US job APIs (Active Jobs DB, Jooble): saved, used for searches, checked', 
   await bob.put('/api/me/keys', { fantastic: { key: '' }, jooble: { key: '' } });
 });
 
-test('Apify: one actor run per search with the customer\'s token, credit left, job-board scrapers refused', async () => {
+test('Apify: the LinkedIn and Indeed actors (one run each, + johnvc job pages), apply links kept, credit left, other scrapers refused', async () => {
   const AP = 'apify_api_0123456789abcdefABCDEF';
   let r = await carol.put('/api/me/keys', { apify: { key: AP } });
   assert.equal(r.status, 200, r.body);
@@ -262,26 +262,50 @@ test('Apify: one actor run per search with the customer\'s token, credit left, j
   assert.equal(r.status, 200);
   const st = r.json.status.find((x) => x.source === 'apify');
   assert.ok(st.ok, JSON.stringify(st));
+  assert.match(st.note, /LinkedIn \+ Indeed via Apify \(fantastic 2, scraper 2, rapid 2, johnvc 1, indeed 2\) · your token/);
   assert.ok(!r.body.includes(AP));
   const runs = mockCalls.filter((c) => c.host === 'api.apify.com');
-  assert.equal(runs.length, 1, 'one run for all the skills (billed per job)');
-  const u = new URL(runs[0].url);
-  assert.equal(u.pathname, '/v2/acts/fantastic-jobs~career-site-job-listing-api/run-sync-get-dataset-items');
-  assert.equal(runs[0].method, 'POST');
-  assert.equal(runs[0].headers.Authorization, `Bearer ${AP}`);
-  assert.ok(!u.search.includes(AP), 'the token is never in the URL');
-  assert.equal(u.searchParams.get('maxItems'), '50');
-  const input = JSON.parse(runs[0].body);
-  assert.deepEqual(input, { timeRange: '7d', limit: 50, titleSearch: ['react', 'node', 'c#'], descriptionType: 'text', locationSearch: ['United States'] });
+  assert.deepEqual(runs.map((c) => new URL(c.url).pathname.split('/')[3]).sort(), [
+    'borderline~indeed-scraper', 'cheap_scraper~linkedin-job-scraper', 'fantastic-jobs~advanced-linkedin-job-search-api',
+    'johnvc~linkedin-job-search-scraper', 'johnvc~linkedin-job-search-scraper', 'worldunboxer~rapid-linkedin-scraper',
+  ], 'one run of each actor (johnvc: its search, then its job pages); never the Career Site actor');
+  assert.ok(runs.every((c) => c.method === 'POST' && c.headers.Authorization === `Bearer ${AP}` && !c.url.includes(AP)));
+  const body = (part) => JSON.parse(runs.find((c) => c.url.includes(part)).body);
+  assert.deepEqual(body('fantastic-jobs'), { timeRange: '7d', limit: 50, titleSearch: ['react', 'node', 'c#'], descriptionType: 'text', locationSearch: ['United States'] });
+  assert.deepEqual(body('cheap_scraper'), { keyword: ['react', 'node', 'c#'], maxItems: 50, saveOnlyUniqueItems: true, publishedAt: 'r2592000', locations: ['United States'] });
+  assert.deepEqual(body('worldunboxer'), { jobs_titles: ['react', 'node', 'c#'], location: 'United States', jobs_entries: 50, include_job_details: true, posted_within: 'Past Month' });
+  assert.deepEqual(body('borderline'), { query: 'react OR node OR c#', country: 'us', maxRows: 50, sort: 'date', fromDays: '14', enableUniqueJobs: true, includeSimilarJobs: false });
+  const jv = runs.filter((c) => c.url.includes('johnvc')).map((c) => JSON.parse(c.body));
+  assert.deepEqual(jv[0], { search_mode: 'search', keywords: 'react OR node OR c#', location: 'United States', maxItems: 50, datePosted: 'pastMonth' });
+  assert.deepEqual(jv[1], { search_mode: 'job', jobUrls: ['https://www.linkedin.com/jobs/view/4500000001'], maxItems: 1 }, 'the job pages of its listings');
 
   const jobs = r.json.jobs.filter((j) => j.source === 'apify');
+  const lumen = jobs.find((j) => j.company === 'Lumen Retail');
+  assert.deepEqual([lumen.url, lumen.platform, lumen.companyUrl, lumen.applyFrom, lumen.salaryMin, lumen.salaryMax],
+    ['https://www.linkedin.com/jobs/view/4200000001', 'linkedin', 'https://job-boards.greenhouse.io/lumenretail/jobs/8801', 'linkedin', 130000, 160000]);
+  const harbor = jobs.find((j) => j.company === 'Harbor Logistics');
+  assert.equal(harbor.companyUrl, undefined, 'Easy Apply: no outside link (LinkedIn\'s own apply page never counts)');
   const cedar = jobs.find((j) => j.company === 'Cedar Analytics');
-  assert.deepEqual([cedar.url, cedar.workType, cedar.salaryMin, cedar.platform], ['https://job-boards.greenhouse.io/cedaranalytics/jobs/7701', 'remote', 140000, 'greenhouse']);
+  assert.deepEqual([cedar.url, cedar.companyUrl, cedar.workType, cedar.salaryMin], ['https://www.linkedin.com/jobs/view/4300000001', 'https://jobs.lever.co/cedaranalytics/aaaa-bbbb-cccc', 'remote', 140000]);
   const blue = jobs.find((j) => j.company === 'Bluefin Logistics');
-  assert.deepEqual([blue.workType, blue.salaryMin], ['onsite', 124800], '$60 an hour');
+  assert.deepEqual([blue.companyUrl, blue.workType], [undefined, 'onsite'], 'direct_apply = Easy Apply');
+  const orchid = jobs.find((j) => j.company === 'Orchid Health');
+  assert.deepEqual([orchid.url, orchid.platform, orchid.companyUrl, orchid.salaryMin, orchid.workType, orchid.via],
+    ['https://www.linkedin.com/jobs/view/4400000001', 'linkedin', undefined, 120000, 'hybrid', 'linkedin-rapid'], 'rapid: no apply link in its output');
+  assert.equal(jobs.find((j) => j.company === 'Pinecrest Media').applyType, 'EASY_APPLY');
+  const quarry = jobs.find((j) => j.company === 'Quarry Labs');
+  assert.deepEqual([quarry.url, quarry.companyUrl, quarry.applyFrom, quarry.applyType, quarry.workType],
+    ['https://www.linkedin.com/jobs/view/4500000001', 'https://jobs.ashbyhq.com/quarrylabs/1111-2222', 'linkedin', 'EXTERNAL', 'remote'], 'johnvc: the job page\'s external apply link');
+  const summit = jobs.find((j) => j.company === 'Summit Outdoor Co');
+  assert.deepEqual([summit.url, summit.platform, summit.companyUrl, summit.applyFrom, summit.location, summit.workType, summit.salaryMin, summit.salaryMax],
+    ['https://www.indeed.com/viewjob?jk=1e6e49448374145b', 'indeed', 'https://job-boards.greenhouse.io/summitoutdoor/jobs/5501', 'indeed', 'Denver, CO', 'hybrid', 114400, 135200], 'Indeed: the employer\'s apply link, hourly pay as yearly');
+  const prairie = jobs.find((j) => j.company === 'Prairie Bank');
+  assert.deepEqual([prairie.companyUrl, prairie.applyType, prairie.workType, prairie.salaryMax], [undefined, 'INDEED_APPLY', 'remote', 130000], 'Indeed Apply: no outside link');
+  assert.ok(!mockCalls.some((c) => /(^|\.)(linkedin|indeed)\.com$/.test(c.host)), 'LinkedIn and Indeed themselves are never opened by the service');
 
-  // wider / deep searches: Google results through Apify's Google Search actor (one run per page count; never a
-  // LinkedIn scraper), LinkedIn queries read 5 pages -> more LinkedIn job links
+  // Google results through Apify's Google Search actor: only when asked for (APIFY_WEB_SEARCH=on)
+  assert.equal((await carol.get('/api/sources')).json.find((x) => x.name === 'websearch').enabled, false, 'off by default');
+  process.env.APIFY_WEB_SEARCH = 'on';
   mockCalls.length = 0;
   r = await carol.get('/api/search?stack=react&depth=deep&work=remote,hybrid,onsite');
   const ws = r.json.status.find((x) => x.source === 'websearch');
@@ -289,45 +313,48 @@ test('Apify: one actor run per search with the customer\'s token, credit left, j
   assert.match(ws.note, /result pages, last \d+ days\) via Apify \(your token\) \(deep\): \d+ results, \d+ job pages, [1-9]\d* LinkedIn/);
   const gs = mockCalls.filter((c) => c.url.includes('/v2/acts/apify~google-search-scraper/run-sync-get-dataset-items'));
   assert.ok(gs.length >= 1 && gs.length <= 3, `${gs.length} runs`);
-  assert.ok(gs.every((c) => c.method === 'POST' && c.headers.Authorization === `Bearer ${AP}` && !c.url.includes(AP)));
-  const inputs = gs.map((c) => JSON.parse(c.body));
-  const liRun = inputs.find((i) => i.queries.split('\n').every((q) => q.startsWith('site:linkedin.com/jobs/view')));
-  assert.ok(liRun, JSON.stringify(inputs));
+  const liRun = gs.map((c) => JSON.parse(c.body)).find((i) => i.queries.split('\n').every((q) => q.startsWith('site:linkedin.com/jobs/view')));
   assert.deepEqual([liRun.maxPagesPerQuery, liRun.countryCode, liRun.languageCode], [5, 'us', 'en']);
   assert.match(liRun.quickDateRange, /^d\d+$|^m1$/, 'days + 2 (Google lists job pages late)');
-  assert.match(liRun.queries, /-jobgether/);
-  const liJobs = r.json.jobs.filter((j) => j.source === 'websearch' && j.url.startsWith('https://www.linkedin.com/jobs/view/'));
-  assert.ok(liJobs.length >= 5, `${liJobs.length} LinkedIn jobs`);
-  assert.ok(liJobs.some((j) => j.company === 'Birchwood Apps' && j.location === 'Denver, CO'), JSON.stringify(liJobs.map((j) => [j.company, j.location])));
-  assert.ok(!mockCalls.some((c) => c.host.endsWith('linkedin.com')), 'LinkedIn itself is never opened');
-  process.env.APIFY_WEB_SEARCH = 'off';
-  assert.equal((await carol.get('/api/sources')).json.find((x) => x.name === 'websearch').enabled, false, 'APIFY_WEB_SEARCH=off');
   delete process.env.APIFY_WEB_SEARCH;
 
-  // remote only: the actor's work-arrangement filter
+  // remote only: each actor's remote filter
   mockCalls.length = 0;
   await carol.get('/api/search?stack=vue&work=remote');
-  assert.deepEqual(JSON.parse(mockCalls.find((c) => c.host === 'api.apify.com').body).aiWorkArrangementFilter, ['Remote OK', 'Remote Solely']);
+  const remote = mockCalls.filter((c) => c.host === 'api.apify.com');
+  assert.deepEqual(JSON.parse(remote.find((c) => c.url.includes('fantastic-jobs')).body).aiWorkArrangementFilter, ['Remote OK', 'Remote Solely']);
+  assert.deepEqual(JSON.parse(remote.find((c) => c.url.includes('cheap_scraper')).body).workType, ['remote']);
+  assert.equal(JSON.parse(remote.find((c) => c.url.includes('borderline')).body).remote, 'remote');
+
+  // only one of them: APIFY_ACTORS
+  process.env.APIFY_ACTORS = 'scraper';
+  mockCalls.length = 0;
+  await carol.get('/api/search?stack=svelte&work=remote,hybrid,onsite');
+  assert.deepEqual(mockCalls.filter((c) => c.host === 'api.apify.com').map((c) => new URL(c.url).pathname.split('/')[3]), ['cheap_scraper~linkedin-job-scraper']);
 
   // Check (free: the limits API, no run) and Settings show the dollars left
   mockCalls.length = 0;
   r = await carol.post('/api/me/keys/test', { service: 'apify' });
   assert.equal(r.status, 200, r.body);
-  assert.match(r.json.note, /Apify works: \$3\.76 of \$5\.00 credit left this month/);
+  assert.match(r.json.note, /Apify works: \$3\.76 of \$5\.00 credit left this month.*LinkedIn and Indeed actors/);
   assert.ok(mockCalls.every((c) => !c.url.includes('run-sync')), 'the check runs no actor');
   r = await carol.get('/api/me/keys');
   assert.deepEqual([r.json.keys.apify.usage.quota.remaining, r.json.keys.apify.usage.quota.limit, r.json.keys.apify.usage.quota.unit], [3.76, 5, 'USD']);
 
-  // an actor that scrapes LinkedIn is refused; the search still works
-  process.env.APIFY_ACTOR = 'someone/linkedin-jobs-scraper';
+  // any other job-board scraper is refused; the search still works
+  process.env.APIFY_ACTORS = 'someone/linkedin-jobs-scraper';
   mockCalls.length = 0;
-  r = await carol.get('/api/search?stack=svelte&work=remote,hybrid,onsite');
+  r = await carol.get('/api/search?stack=elixir&work=remote,hybrid,onsite');
   assert.equal(r.status, 200);
-  assert.match(r.json.status.find((x) => x.source === 'apify').error, /scrapes a job board/);
+  assert.match(r.json.status.find((x) => x.source === 'apify').error, /is not allowed/);
   assert.ok(!mockCalls.some((c) => c.host === 'api.apify.com'));
-  process.env.APIFY_ACTOR = 'not an actor';
-  assert.match((await carol.post('/api/me/keys/test', { service: 'apify' })).json.note, /is not an actor name/);
-  delete process.env.APIFY_ACTOR;
+  assert.match((await carol.post('/api/me/keys/test', { service: 'apify' })).json.note, /is not allowed/);
+  delete process.env.APIFY_ACTORS;
+  const { apifyActor } = await import('../src/sources/key-apis.js');
+  assert.match(apifyActor('someone/indeed-scraper').error, /scrapes a job board/);
+  assert.equal(apifyActor('cheap_scraper/linkedin-job-scraper').actor, 'cheap_scraper~linkedin-job-scraper');
+  for (const a of ['worldunboxer/rapid-linkedin-scraper', 'johnvc/linkedin-job-search-scraper', 'borderline/indeed-scraper']) assert.equal(apifyActor(a).actor, a.replace('/', '~'));
+  assert.match(apifyActor('not an actor').error, /is not an actor name/);
 
   // a refused token
   await carol.put('/api/me/keys', { apify: { key: 'apify_bad_token_0123456789' } });

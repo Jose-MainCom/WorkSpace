@@ -24,7 +24,7 @@ import { getJson } from './sources/http.js';
 import { UserError } from './options.js';
 import { KEYS, USAGE } from './sources/keys.js';
 import { AI_PROVIDERS } from './ai-providers.js';
-import { apifyActor } from './sources/key-apis.js';
+import { apifyActors } from './sources/key-apis.js';
 
 export { KEYS, apiKey, isOwnKey, ownKeyNames, adzunaCreds } from './sources/keys.js';
 
@@ -65,8 +65,8 @@ export const USER_KEY_SERVICES = {
   },
   apify: {
     label: 'Apify', fields: { key: 'APIFY_TOKEN' }, quota: 'account', url: 'https://console.apify.com/settings/integrations',
-    adds: 'New jobs from company career sites and hiring systems (Greenhouse, Lever, Workday, Ashby…) through Apify\'s Career Site Job Listing actor: many 🤖 forms to auto-apply. In "Search now" (deep) searches also Google results through Apify\'s Google Search actor: more LinkedIn, Indeed and ZipRecruiter job links (their pages are never opened)',
-    free: 'free plan: $5 of credit every month, no card (about 1,200 jobs; each search uses up to 50)',
+    adds: 'LinkedIn and Indeed jobs through Apify actors (LinkedIn: fantastic-jobs, cheap_scraper, worldunboxer, johnvc; Indeed: borderline), with the employer\'s own apply link when the listing has one (marked "LinkedIn → company link" / "Indeed → company link"); LinkedIn jobs without one get their job page read for it (johnvc, about $0.01 per 1,000)',
+    free: 'free plan: $5 of credit every month, no card (each search runs every actor for up to 50 jobs: about $0.40, most of it the Indeed actor at $5 per 1,000)',
   },
   // Tailor (AI): one key per AI service, listed on the Tailor page (ai-providers.js)
   ...Object.fromEntries(Object.entries(AI_PROVIDERS).filter(([, p]) => !p.serverOnly).map(([id, p]) => [id, {
@@ -74,7 +74,7 @@ export const USER_KEY_SERVICES = {
     ...(p.listed && { listed: true }),
     adds: p.listed
       ? 'AI for Tailor (pick it in Settings → Tailor (AI)): reads job descriptions, writes cover letters, tailors resumes and answers form questions, with Claude, GPT, Gemini… models through one key'
-      : `Tailor: reads job descriptions, fills in the job fields, writes a cover letter and tailors the resume for each job${id === 'openai' ? '. Also finds the company\'s own application link of LinkedIn jobs (web search; each link checked)' : ''}`,
+      : `Tailor: reads job descriptions, fills in the job fields, writes a cover letter and tailors the resume for each job`,
     free: p.free,
   }])),
 };
@@ -326,8 +326,8 @@ export async function testKey(user, service) {
       // free: the account's limits, no actor run
       const q = await apifyLimits(key);
       if (q.remaining != null) setQuota(user.id, 'apify', q);
-      const { error } = apifyActor();
-      return { ok: true, note: `Apify works${q.remaining != null ? `: $${q.remaining.toFixed(2)} of $${q.limit.toFixed(2)} credit left this month` : ''} (this check is free; each search runs the Career Site Job Listing actor for up to 50 jobs, about $0.20).${error ? ` Note: ${error}.` : ''}` };
+      const { error } = apifyActors();
+      return { ok: true, note: `Apify works${q.remaining != null ? `: $${q.remaining.toFixed(2)} of $${q.limit.toFixed(2)} credit left this month` : ''} (this check is free; each search runs the LinkedIn and Indeed actors for up to 50 jobs each, about $0.40).${error ? ` Note: ${error}.` : ''}` };
     }
     if (service === 'anthropic') {
       // The Models API lists the models this key can use and costs nothing.
