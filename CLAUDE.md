@@ -48,6 +48,17 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   their links (a job keeps another link, else `companyUrl`); "posted by"/source matching only for everyone's list
   (a customer's list: company named exactly like the site). queueJobs + api.js `ownerBlocks(p)` use the owner's list
 - `src/options.js` — validates input for both API and CLI (`UserError` → HTTP 400)
+- `src/titles.js` — job titles (2026-12-22 user request: "the searched job title is not matching clearly … search by
+  job title, e.g. .net engineer, several titles"): option `titles` (search param `titles`, CLI `-t/--titles`, profile
+  `titles`; `cleanTitles` ≤ MAX_TITLES 10, ≤ 80 chars). `titleWords` normalizes (.NET/ASP.NET/dotnet -> dotnet, C#,
+  C++, Node.js, Front-end -> frontend, Sr -> senior, developer/programmer/dev -> engineer, plurals, stop words);
+  `titleMatcher`: every word of a wanted title in the JOB TITLE (any order; "quoted" = contiguous, in order) ->
+  filterJobs keeps only those (`matchedTitle` on the row, green `.pill.title` in Find jobs). Stack optional with
+  titles; when both, the stack still filters (AND, anywhere as before). `searchTerms(opts)` = titles (else stack):
+  what keyword sources ask (remotive, himalayas, adzuna, serpapi q as written (no " developer"), fantastic, jooble,
+  apify; jobicy tags = stack else titles), the search-cache key; websearch `titlePhrases` ("quoted" OR'ed, ≤ 8).
+  UI: Find jobs "Job titles" chips (stack label turns optional), profile editor `#pTitles`, cards/queue header.
+  test/titles.test.js
 - `src/normalize.js` — stack aliases/matching, work-type detection, salary parsing
 - `src/sources/index.js` — one adapter per job board: `{ name, byKeyword?, needsKey?, noCache?, cacheKey?, fetch(opts), map(raw) }`
 - `src/sites.js` — the job-site DB: company boards on Greenhouse/Lever/Ashby/Workable/SmartRecruiters/Recruitee.

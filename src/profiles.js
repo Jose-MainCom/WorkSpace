@@ -4,6 +4,7 @@
 import { buildOptions, UserError, list, parseMoney, REGIONS, WORK_TYPES, DEPTHS } from './options.js';
 import { getDb } from './store.js';
 import { cleanSchedule } from './schedule.js';
+import { cleanTitles } from './titles.js';
 
 export const MAX_PROFILES = () => Number(process.env.MAX_PROFILES_PER_USER || 5);
 
@@ -99,13 +100,14 @@ export function validateProfile(input = {}, old = {}) {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) throw new UserError('Enter a valid contact email for the candidate.');
 
   const skills = list(v.skills).slice(0, 10);
+  const titles = cleanTitles(v.titles ?? []);
   const workTypes = list(v.workTypes).map((w) => w.toLowerCase());
   const country = str(v.country || 'us', 3).toLowerCase();
   if (!REGIONS[country]) throw new UserError(`Unknown region "${country}".`);
 
   // Re-use the search validation (stack size, work types, salary, days, platforms…).
   buildOptions({
-    stack: skills, work: workTypes, salaryMin: v.salaryMin, salaryMax: v.salaryMax,
+    stack: skills, titles, work: workTypes, salaryMin: v.salaryMin, salaryMax: v.salaryMax,
     days: v.days || undefined, exclude: v.exclude, country, platforms: v.platforms,
   });
 
@@ -135,7 +137,8 @@ export function validateProfile(input = {}, old = {}) {
     resumeText: str(v.resumeText, 20000),
     resumeFileName: fileBase(v.resumeFileName), // the uploaded resume's name: tailored resumes keep it
     skillNotes: cleanSkillNotes(v.skillNotes), // "Experience by skill": answers to "describe your experience with X"
-    // what to search for
+    // what to search for: job titles (a job's title must hold one) and/or skills
+    titles,
     skills,
     match: v.match === 'all' ? 'all' : 'any',
     workTypes: workTypes.length ? workTypes : [...WORK_TYPES],
@@ -197,7 +200,7 @@ export function searchOptions(p, { wide = false, depth } = {}) {
   const want = [autoDepth(p.auto), depth, wide ? 'wide' : 'standard'].filter((d) => DEPTHS.includes(d));
   return buildOptions({
     depth: want.reduce((a, b) => (DEPTH_RANK[b] > DEPTH_RANK[a] ? b : a), 'standard'),
-    stack: p.skills, match: p.match, work: p.workTypes, country: p.country,
+    stack: p.skills, titles: p.titles || [], match: p.match, work: p.workTypes, country: p.country,
     salaryMin: p.salaryMin ?? undefined, salaryMax: p.salaryMax ?? undefined,
     days: p.days || undefined, exclude: p.exclude, platforms: p.platforms?.length ? p.platforms : undefined,
     // a profile describes a person, so its matches are always ranked by fit

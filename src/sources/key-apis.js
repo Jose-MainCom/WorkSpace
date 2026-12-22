@@ -12,6 +12,7 @@
 import { getJson, sleep } from './http.js';
 import { detectWorkType, parseSalary, toNum, decodeEntities } from '../normalize.js';
 import { apiKey, isOwnKey, usage } from './keys.js';
+import { searchTerms } from '../titles.js';
 
 const iso = (d) => {
   if (d == null || d === '') return null;
@@ -44,7 +45,8 @@ export const fantastic = {
   keyHint: 'FANTASTIC_JOBS_API_KEY (fantastic.jobs)',
   cacheKey: (o) => `${o.days && o.days <= 1 ? '24h' : '7d'}|${remoteOnly(o) ? 'remote' : ''}|${o.deep ? 'deep' : ''}`,
   async fetch(opts) {
-    const { stack, country = 'us', days } = opts;
+    const { country = 'us', days } = opts;
+    const stack = searchTerms(opts);
     const limit = Math.min(Math.max(Number(process.env.FANTASTIC_JOBS_LIMIT) || (opts.deep ? 100 : 50), 1), 1000);
     const qs = new URLSearchParams({
       time_frame: days && days <= 1 ? '24h' : '7d',
@@ -101,7 +103,8 @@ export const jooble = {
   keyHint: 'JOOBLE_API_KEY (jooble.org/api/about)',
   cacheKey: (o) => (remoteOnly(o) ? 'remote' : ''),
   async fetch(opts) {
-    const { stack, country = 'us', maxPages = 2 } = opts;
+    const { country = 'us', maxPages = 2 } = opts;
+    const stack = searchTerms(opts);
     if (country !== 'us') return { items: [], note: 'your Jooble key (from jooble.org) covers US jobs' };
     const key = apiKey(opts, 'JOOBLE_API_KEY');
     const out = [];
@@ -172,7 +175,8 @@ export const apify = {
   keyHint: 'APIFY_TOKEN (console.apify.com → Settings → API & Integrations)',
   cacheKey: (o) => `${apifyActor().actor || ''}|${o.days && o.days <= 1 ? '24h' : '7d'}|${remoteOnly(o) ? 'remote' : ''}|${o.deep ? 'deep' : ''}`,
   async fetch(opts) {
-    const { stack, country = 'us', days } = opts;
+    const { country = 'us', days } = opts;
+    const stack = searchTerms(opts);
     const { actor, error } = apifyActor();
     if (error) throw new Error(error);
     const limit = Math.min(Math.max(Number(process.env.APIFY_JOBS_LIMIT) || (opts.deep ? 100 : 50), 10), 1000);

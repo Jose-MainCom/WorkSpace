@@ -1,6 +1,7 @@
 // Turns raw input (CLI flags, config file or URL query) into validated search options.
 import { ALL_SOURCES } from './sources/index.js';
 import { cleanBlockedSites } from './blocked-sites.js';
+import { cleanTitles } from './titles.js';
 
 const REMOVED_SOURCES = new Set(['jsearch', 'ziprecruiter', 'usajobs', 'findwork']);
 
@@ -36,8 +37,10 @@ const bool = (v) => v === true || v === 'true' || v === '1' || v === 'on';
 export function buildOptions(v) {
   const get = (...keys) => keys.map((k) => v[k]).find((x) => x !== undefined && x !== '');
 
+  // job titles (".net engineer, c# developer"): a job's title must hold one of them (src/titles.js)
+  const titles = cleanTitles(get('titles', 'title') ?? []);
   const stack = list(get('stack'));
-  if (!stack.length) throw new UserError('Enter at least one technology in your stack.');
+  if (!stack.length && !titles.length) throw new UserError('Enter at least one job title or technology.');
   if (stack.length > 10) throw new UserError('Use at most 10 stack items.');
   if (stack.some((s) => s.length > 30)) throw new UserError('Stack items must be 30 characters or less.');
 
@@ -96,6 +99,7 @@ export function buildOptions(v) {
 
   return {
     stack,
+    titles,
     match: get('match') === 'all' ? 'all' : 'any',
     workTypes: workTypes.length ? workTypes : [...WORK_TYPES],
     salaryMin,

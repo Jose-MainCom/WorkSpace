@@ -2,6 +2,7 @@ import { ALL_SOURCES, REMOTE_ONLY } from './sources/index.js';
 import { discoverFromJobs, guessFromJobs } from './sources/boards.js';
 import { expandStack, matchDetails, salaryMatches, normalizeUrl, pickLink, platformRank, countriesIn } from './normalize.js';
 import { jobFit, candidateFrom } from './skills.js';
+import { titleMatcher, searchTerms } from './titles.js';
 import { blockedSites, withoutBlocked, SOURCE_SITES } from './blocked-sites.js';
 
 // a company's own application form the autofill extension can submit (same as find-description.js AUTO_FORM)
@@ -16,7 +17,7 @@ export function companyFormOf(job) {
  */
 export function filterJobs(jobs, opts) {
   const {
-    stack, match = 'any', workTypes = ['remote', 'hybrid', 'onsite'],
+    stack = [], titles = [], match = 'any', workTypes = ['remote', 'hybrid', 'onsite'],
     salaryMin = null, salaryMax = null, strictSalary = false,
     days = null, exclude = [], now = Date.now(),
     platforms = [], platformsOnly = false, country = null,
@@ -28,6 +29,7 @@ export function filterJobs(jobs, opts) {
   jobs = jobs.map((j) => withoutBlocked(j, blocked)).filter(Boolean);
 
   const expanded = expandStack(stack);
+  const titleOf = titles.length ? titleMatcher(titles) : null;
   const excludeRes = exclude.map((w) => new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i'));
   const cutoff = days ? now - days * 86400000 : null;
   const seen = new Set();
@@ -63,8 +65,11 @@ export function filterJobs(jobs, opts) {
     if (excludeRes.some((re) => re.test(job.title))) continue;
     if (cutoff && job.postedAt && Date.parse(job.postedAt) < cutoff) continue;
 
+    // job titles: the job's title must hold one of them; the skills (when there are any) still have to be there too
+    const matchedTitle = titleOf ? titleOf(job.title) : null;
+    if (titleOf && !matchedTitle) continue;
     const { hits: matched, score } = matchDetails(job, expanded);
-    if (match === 'all' ? matched.length !== expanded.length : matched.length === 0) continue;
+    if (expanded.length && (match === 'all' ? matched.length !== expanded.length : matched.length === 0)) continue;
 
     const hasSalary = job.salaryMin != null || job.salaryMax != null;
     if (strictSalary && !hasSalary) continue;
@@ -80,7 +85,7 @@ export function filterJobs(jobs, opts) {
     seen.add(key1);
     seen.add(key2);
     const { links, form, ...rest } = job;
-    const row = { ...rest, ...(form && !rest.companyUrl && form !== rest.url && { companyUrl: form }), matched, score, ...fitInfo, salaryKnown: job.salaryMin != null || job.salaryMax != null };
+    const row = { ...rest, ...(form && !rest.companyUrl && form !== rest.url && { companyUrl: form }), matched, score, ...(matchedTitle && { matchedTitle }), ...fitInfo, salaryKnown: job.salaryMin != null || job.salaryMax != null };
     kept.set(key1, row);
     kept.set(key2, row);
     out.push(row);
@@ -151,7 +156,7 @@ export async function fetchAllDetailed(opts, cache = null, { waitMs = null } = {
 
   const load = (s) => {
     // Sources that search by keyword are cached per stack; the rest are cached once for everyone.
-    const key = [s.name, s.byKeyword ? [...opts.stack].map((x) => x.toLowerCase()).sort().join(',') : '',
+    const key = [s.name, s.byKeyword ? [...searchTerms(opts)].map((x) => x.toLowerCase()).sort().join(',') : '',
       opts.country || '', opts.maxPages || '', s.cacheKey ? s.cacheKey(opts) : ''].join('|');
     const hit = s.noCache ? null : cache?.get(key);
     if (hit) return Promise.resolve({ jobs: hit, cached: true });

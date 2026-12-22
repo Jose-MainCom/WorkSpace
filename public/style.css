@@ -130,6 +130,7 @@ button.link { border: 0; background: none; color: var(--accent); cursor: pointer
 .pill.hybrid { background: var(--hybrid); color: var(--hybrid-t); }
 .pill.onsite { background: var(--onsite); color: var(--onsite-t); }
 .pill.stack { background: var(--panel-3); color: var(--text-2); }
+.pill.title { background: var(--ok-tint); color: var(--ok); border: 1px solid var(--ok-line); }
 .pill.alert { background: var(--warn-soft); color: var(--warn); }
 .pill.status-new { background: var(--accent-soft); color: var(--accent); }
 .pill.status-saved { background: #e0f2fe; color: #075985; }

@@ -61,7 +61,16 @@
     </div>
 
     <div class="field">
-      <label for="stackInput">Tech stack <span class="req">required</span> <span class="opt" id="stackHint"></span></label>
+      <label for="titleInput">Job titles <span class="opt" id="titleReq">optional</span></label>
+      <div class="chips" id="titleChips">
+        <input id="titleInput" placeholder="Type a job title and press Enter (e.g. .NET engineer, C# developer)">
+      </div>
+      <p class="hint">Only jobs whose title holds every word of one of these. Sr = Senior, Developer = Engineer,
+        ASP.NET = .NET. Put a title in "quotes" for those words in that order. Up to 10.</p>
+    </div>
+
+    <div class="field">
+      <label for="stackInput">Tech stack <span class="req" id="stackReq">required</span> <span class="opt" id="stackHint"></span></label>
       <div class="chips" id="chips">
         <input id="stackInput" placeholder="Type a technology and press Enter (e.g. react, node, postgres)">
       </div>

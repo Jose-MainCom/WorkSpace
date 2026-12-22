@@ -4,7 +4,50 @@
   const STORE_KEY = 'job-collector:last';
 
   let stack = [];
+  let titles = [];
   let lastResult = null;
+
+  // ---------------------------------------------------------------- job title chips (a job's title must hold one)
+  function renderTitles() {
+    const box = $('titleChips');
+    box.querySelectorAll('.chip').forEach((c) => c.remove());
+    titles.forEach((t, i) => {
+      const c = document.createElement('span');
+      c.className = 'chip';
+      c.textContent = t;
+      const x = document.createElement('button');
+      x.type = 'button';
+      x.setAttribute('aria-label', `Remove ${t}`);
+      x.textContent = '×';
+      x.onclick = () => { titles.splice(i, 1); renderTitles(); };
+      c.appendChild(x);
+      box.insertBefore(c, $('titleInput'));
+    });
+    // with titles, the stack only narrows the search (jobs must also name one of the skills)
+    $('stackReq').textContent = titles.length ? 'optional: jobs must also mention one' : 'required without job titles';
+    $('stackReq').className = titles.length ? 'opt' : 'req';
+  }
+  function addTitles(raw) {
+    String(raw).split(/[,;\n]/).map((s) => s.replace(/\s+/g, ' ').trim().slice(0, 80)).filter(Boolean).forEach((t) => {
+      if (titles.length < 10 && !titles.some((x) => x.toLowerCase() === t.toLowerCase())) titles.push(t);
+    });
+    renderTitles();
+  }
+  $('titleChips').onclick = () => $('titleInput').focus();
+  $('titleInput').addEventListener('keydown', (e) => {
+    const v = e.target.value;
+    if ((e.key === 'Enter' || e.key === ',') && v.trim()) {
+      e.preventDefault();
+      addTitles(v);
+      e.target.value = '';
+    } else if (e.key === 'Backspace' && !v && titles.length) {
+      titles.pop();
+      renderTitles();
+    }
+  });
+  $('titleInput').addEventListener('blur', (e) => {
+    if (e.target.value.trim()) { addTitles(e.target.value); e.target.value = ''; }
+  });
 
   // ---------------------------------------------------------------- stack chips
   function renderChips() {
@@ -170,6 +213,7 @@
   // ---------------------------------------------------------------- params <-> form
   function readForm() {
     const p = new URLSearchParams();
+    if (titles.length) p.set('titles', titles.join(','));
     p.set('stack', stack.join(','));
     p.set('work', [...document.querySelectorAll('#work .toggle.on')].map((b) => b.dataset.v).join(','));
     p.set('match', document.querySelector('#match .toggle.on').dataset.v);
@@ -194,6 +238,8 @@
   function fillForm(p) {
     stack = [];
     if (p.get('stack')) addStack(p.get('stack')); else renderChips();
+    titles = [];
+    if (p.get('titles')) addTitles(p.get('titles')); else renderTitles();
     const work = (p.get('work') || 'remote,hybrid,onsite').split(',');
     document.querySelectorAll('#work .toggle').forEach((b) => b.classList.toggle('on', work.includes(b.dataset.v)));
     const match = p.get('match') === 'all' ? 'all' : 'any';
@@ -253,7 +299,7 @@
   // ---------------------------------------------------------------- search
   async function search(p) {
     $('formError').textContent = '';
-    if (!stack.length) { $('formError').textContent = 'Add at least one technology to your stack.'; return; }
+    if (!stack.length && !titles.length) { $('formError').textContent = 'Add a job title or a technology to search for.'; return; }
     $('go').disabled = true;
     $('loading').hidden = false;
     $('loadingText').textContent = {
@@ -284,6 +330,8 @@
     e.preventDefault();
     const v = $('stackInput').value.trim();
     if (v) { addStack(v); $('stackInput').value = ''; }
+    const t = $('titleInput').value.trim();
+    if (t) { addTitles(t); $('titleInput').value = ''; }
     search(readForm());
   });
 
@@ -433,9 +481,10 @@
 
   // ---------------------------------------------------------------- startup: URL first, then last search
   let start = new URLSearchParams(location.search);
-  if (!start.get('stack')) {
+  if (!start.get('stack') && !start.get('titles')) {
     try { start = new URLSearchParams(localStorage.getItem(STORE_KEY) || ''); } catch { /* ignore */ }
   }
   fillForm(start);
-  if (new URLSearchParams(location.search).get('stack')) search(readForm());
+  const asked = new URLSearchParams(location.search);
+  if (asked.get('stack') || asked.get('titles')) search(readForm());
 })();

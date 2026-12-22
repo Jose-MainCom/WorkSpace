@@ -14,6 +14,7 @@ import { boards } from './boards.js';
 import { websearch } from './websearch.js';
 import { adzunaCreds, apiKey, usage } from './keys.js';
 import { KEY_APIS } from './key-apis.js';
+import { searchTerms } from '../titles.js';
 import { sharedSource as shared } from '../shared-links.js';
 
 const iso = (d) => {
@@ -34,9 +35,9 @@ function salaryFrom(minV, maxV, text) {
 export const remotive = {
   name: 'remotive',
   byKeyword: true,
-  async fetch({ stack }) {
+  async fetch(opts) {
     const out = [];
-    for (const term of stack) {
+    for (const term of searchTerms(opts)) {
       const data = await getJson(`https://remotive.com/api/remote-jobs?search=${encodeURIComponent(term)}`);
       out.push(...(data.jobs || []));
       await sleep(500);
@@ -128,9 +129,10 @@ export const arbeitnow = {
 export const himalayas = {
   name: 'himalayas',
   byKeyword: true,
-  async fetch({ stack, country, maxPages = 3 }) {
+  async fetch(opts) {
+    const { country, maxPages = 3 } = opts;
     const out = [];
-    for (const term of stack) {
+    for (const term of searchTerms(opts)) {
       for (let page = 1; page <= maxPages; page++) {
         const qs = new URLSearchParams({ q: term, page: String(page) });
         if (country) qs.set('country', country.toUpperCase());
@@ -175,9 +177,10 @@ function himalayasPlace(list = []) {
 export const jobicy = {
   name: 'jobicy',
   byKeyword: true,
-  async fetch({ stack }) {
+  async fetch({ stack = [], titles = [] }) {
     const out = [];
-    for (const term of stack) {
+    // Jobicy searches by tag (a skill): the skills when there are any, else each title as one tag
+    for (const term of stack.length ? stack : titles.map((t) => t.replace(/"/g, ''))) {
       const tag = encodeURIComponent(term.toLowerCase());
       const data = await getJson(`https://jobicy.com/api/v2/remote-jobs?count=50&tag=${tag}`);
       out.push(...(data.jobs || []));
@@ -247,11 +250,11 @@ export const adzuna = {
   keyHint: 'ADZUNA_APP_ID / ADZUNA_APP_KEY',
   cacheKey: (o) => String(o.salaryMin || ''),
   async fetch(opts) {
-    const { stack, country = 'us', salaryMin, maxPages = 2 } = opts;
+    const { country = 'us', salaryMin, maxPages = 2 } = opts;
     if (!ADZUNA_COUNTRIES.has(country)) return { items: [], note: `Adzuna doesn't cover "${country}"` };
     const { id, key, own } = adzunaCreds(opts);
     const out = [];
-    for (const term of stack) {
+    for (const term of searchTerms(opts)) {
       for (let p = 1; p <= maxPages; p++) {
         const qs = new URLSearchParams({
           app_id: id, app_key: key, what: term, results_per_page: '50', 'content-type': 'application/json',
@@ -309,13 +312,13 @@ export const serpapi = {
   enabled: (opts) => Boolean(apiKey(opts, 'SERPAPI_KEY')),
   keyHint: 'SERPAPI_KEY',
   async fetch(opts) {
-    const { stack, country = 'us', maxPages = 3 } = opts;
+    const { country = 'us', maxPages = 3 } = opts;
     const out = [];
-    for (const term of stack) {
+    for (const term of searchTerms(opts)) {
       let token = '';
       for (let p = 0; p < maxPages; p++) {
         const qs = new URLSearchParams({
-          engine: 'google_jobs', q: searchQuery(term), gl: country, hl: 'en', api_key: apiKey(opts, 'SERPAPI_KEY'),
+          engine: 'google_jobs', q: opts.titles?.length ? term : searchQuery(term), gl: country, hl: 'en', api_key: apiKey(opts, 'SERPAPI_KEY'),
         });
         if (SERP_LOCATION[country]) qs.set('location', SERP_LOCATION[country]);
         if (token) qs.set('next_page_token', token);

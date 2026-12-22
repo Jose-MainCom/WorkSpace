@@ -117,8 +117,12 @@
 
         <div class="panel form-section" id="secTarget">
           <div class="sec-head"><span class="n">3</span><div><h3>Jobs to look for</h3><p>What the searches and autopilot look for, and how matches are ranked.</p></div></div>
+          <div class="field"><label for="pTitles">Job titles to search for <span class="opt">a job's title must hold every word of one of them</span></label>
+            <input id="pTitles" placeholder=".NET engineer, C# developer, Senior backend engineer (max 10)">
+            <p class="hint">Sr = Senior, Developer = Engineer, ASP.NET = .NET. Put a title in "quotes" for those words in that order.
+              With titles, the skills below only narrow it down (a job must also mention one).</p></div>
           <div class="row">
-            <div class="field"><label for="pSkills">Skills to search for <span class="req">required</span></label><input id="pSkills" placeholder="react, node, typescript (max 10)"></div>
+            <div class="field"><label for="pSkills">Skills to search for <span class="req">required without job titles</span></label><input id="pSkills" placeholder="react, node, typescript (max 10)"></div>
             <div class="field small"><label for="pMatch">Match</label><select id="pMatch"><option value="any">Any skill</option><option value="all">All skills</option></select></div>
           </div>
           <div class="row">

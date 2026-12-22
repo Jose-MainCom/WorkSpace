@@ -100,6 +100,8 @@ export function termPhrases(t) {
   if (PHRASES[k]) return PHRASES[k].map((x) => `"${x}"`);
   return [VAGUE.has(k) || s.length <= 2 ? `"${s} developer"` : `"${s}"`];
 }
+// job titles are searched as written, each as one phrase (at most 8: Google reads about 32 words)
+const titlePhrases = (opts) => [...new Set(opts.titles.map((t) => `"${t.replace(/"/g, '').trim()}"`))].slice(0, 8);
 const orList = (phrases) => (phrases.length > 1 ? `(${phrases.join(' OR ')})` : phrases[0]);
 const term = (t) => orList(termPhrases(t));
 
@@ -117,7 +119,7 @@ const siteExpr = (sites) => (sites.length > 1 ? `(${sites.map((x) => `site:${x}`
 /** The queries a wider search sends: one per site group (all skills OR'ed), each read for a few pages. */
 export function buildQueries(opts) {
   // up to 4 skills, and at most 8 phrases in all (Google reads about 32 words of a query)
-  const what = orList([...new Set(opts.stack.slice(0, 4).flatMap(termPhrases))].slice(0, 8));
+  const what = orList(opts.titles?.length ? titlePhrases(opts) : [...new Set(opts.stack.slice(0, 4).flatMap(termPhrases))].slice(0, 8));
   return siteGroups(opts).map((group) => ({ group, q: `${siteExpr(sitesOf(group, opts))} ${what}${remoteWord(opts)}` }));
 }
 
@@ -135,7 +137,7 @@ export function planQueries(opts, { deep = Boolean(opts.deep), pages = 2, deepPa
   const groups = siteGroups(opts);
   const order = [...new Set([...(opts.platforms || []).filter((p) => DEEP_SITES.includes(p)), ...DEEP_SITES])]
     .filter((g) => groups.includes(g));
-  const terms = [...new Set(opts.stack.slice(0, 6).map(term))];
+  const terms = opts.titles?.length ? titlePhrases(opts).slice(0, 6) : [...new Set(opts.stack.slice(0, 6).map(term))];
   const extra = [];
   // 1) each skill on each preferred job site, each of that site's link types on its own (ZipRecruiter has two)
   for (const t of terms) {

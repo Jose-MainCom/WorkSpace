@@ -309,7 +309,7 @@
             <div class="meta">${esc(p.fullName)} · ${esc(p.workTypes.join(' / '))} · ${esc(p.country.toUpperCase())}${owner}</div>
           </div>
         </div>
-        <div class="pc-skills">${p.skills.map((s) => `<span class="pill stack">${esc(s)}</span>`).join('')}</div>
+        <div class="pc-skills">${(p.titles || []).map((t) => `<span class="pill title">${esc(t)}</span>`).join('')}${p.skills.map((s) => `<span class="pill stack">${esc(s)}</span>`).join('')}</div>
         <div class="pc-stats">
           <div><b>${c.new || 0}</b><span>New</span></div><div><b>${c.applied || 0}</b><span>Applied</span></div>
           <div><b>${c.interview || 0}</b><span>Interview</span></div><div><b>${c.offer || 0}</b><span>Offer</span></div>
@@ -505,6 +505,7 @@
     set('pLabel', p.label); set('pFullName', p.fullName); set('pEmail', p.email); set('pPhone', p.phone);
     set('pLocation', p.location); set('pHeadline', p.headline); set('pYears', p.yearsExperience); set('pSummary', p.summary);
     set('pLinkedin', p.links?.linkedin); set('pGithub', p.links?.github); set('pPortfolio', p.links?.portfolio); set('pResume', p.links?.resume);
+    set('pTitles', (p.titles || []).join(', '));
     set('pSkills', (p.skills || []).join(', ')); set('pMatch', p.match || 'any'); set('pCountry', p.country || 'us');
     set('pKnown', (p.knownSkills || []).join(', ')); set('pMinFit', String(p.minFit || 0));
     editingResumeText = p.resumeText || '';
@@ -543,7 +544,7 @@
       label: v('pLabel'), fullName: v('pFullName'), email: v('pEmail'), phone: v('pPhone'), location: v('pLocation'),
       headline: v('pHeadline'), yearsExperience: v('pYears'), summary: v('pSummary'),
       links: { linkedin: v('pLinkedin'), github: v('pGithub'), portfolio: v('pPortfolio'), resume: v('pResume') },
-      skills: v('pSkills'), match: v('pMatch'), country: v('pCountry'), days: Number(v('pDays')),
+      titles: v('pTitles'), skills: v('pSkills'), match: v('pMatch'), country: v('pCountry'), days: Number(v('pDays')),
       knownSkills: v('pKnown'), minFit: Number(v('pMinFit')), resumeText: editingResumeText, resumeFileName: v('pResumeName'),
       workTypes: [...document.querySelectorAll('#pWork .toggle.on')].map((b) => b.dataset.v),
       salaryMin: v('pSalMin'), salaryMax: v('pSalMax'), exclude: v('pExclude'), platforms: v('pPlatforms'),
@@ -669,7 +670,7 @@
     $('queueFilters').hidden = false;
     const run = p.lastRun;
     $('queueInfo').innerHTML = `<span class="dot ${run?.error ? 'bad' : p.auto?.enabled ? 'on' : ''}"></span>`
-      + esc(`${p.skills.join(', ')} · ${p.workTypes.join('/')} · ${p.country.toUpperCase()} · `
+      + esc(`${[...(p.titles || []), ...p.skills].join(', ')} · ${p.workTypes.join('/')} · ${p.country.toUpperCase()} · `
       + (p.auto?.enabled ? `autopilot ${p.auto.mode === 'weekly' ? (p.scheduleText || 'weekly') : `every ${p.auto.everyHours} h`}, next ${when(p.nextRunAt)}` : 'autopilot off')
       + (run ? ` · last search ${when(run.at)}${run.error ? ` (failed: ${run.error})` : `: ${run.added} new`}` : ''));
     const c = p.counts || {};

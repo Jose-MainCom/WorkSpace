@@ -2,6 +2,7 @@
 // Web service: serves the UI from ./public and a JSON API. No dependencies.
 //
 //   GET /api/search?stack=react,node&work=remote,hybrid&salaryMin=90k&salaryMax=&strict=0&days=14&exclude=senior&match=any
+//   (titles=.net engineer,c# developer: a job's title must hold one of them; stack optional then)
 //   GET /api/search.csv?...same params...     -> CSV download
 //   GET /api/sources                          -> which sources are available
 //   GET /api/sites                            -> the job-site DB (company boards) with stats

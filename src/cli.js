@@ -20,7 +20,9 @@ Usage:
   node src/cli.js                      (asks you interactively)
 
 Options:
-  -s, --stack <list>        Comma-separated stack, e.g. "react,node,postgres"   (required, unless --resume)
+  -t, --titles <list>       Job titles, e.g. ".net engineer,c# developer": a job's title must hold every word of
+                            one of them (Sr = Senior, Developer = Engineer, ASP.NET = .NET…)
+  -s, --stack <list>        Comma-separated stack, e.g. "react,node,postgres"   (required, unless --titles or --resume)
   -r, --resume <file>       PDF, .docx or .txt resume: fills --stack (top 10 skills), --known and --years
       --known <list>        Other skills you have; jobs are ranked by how many of their skills you have
       --years <n>           Years of experience (jobs asking for much more rank lower)
@@ -74,6 +76,7 @@ async function main() {
   const { values: cli } = parseArgs({
     options: {
       stack: { type: 'string', short: 's' },
+      titles: { type: 'string', short: 't' },
       resume: { type: 'string', short: 'r' },
       known: { type: 'string' },
       years: { type: 'string' },
@@ -115,14 +118,14 @@ async function main() {
       + (r.years != null ? ` · ${r.years} years · ${r.level}` : ''));
     v = { stack: top.join(','), known: r.skills.map((x) => x.name).join(','), years: r.years ?? undefined, ...v, fit: true };
   }
-  if (!v.stack || !list(v.stack).length) {
+  if ((!v.stack || !list(v.stack).length) && !list(v.titles).length) {
     if (!stdin.isTTY) throw new Error('--stack is required (see --help)');
     v = { ...v, ...(await ask()) };
   }
 
   const opts = buildOptions(v);
 
-  console.error(`\nStack: ${opts.stack.join(', ')} (${opts.match}) · Work: ${opts.workTypes.join(', ')}` +
+  console.error(`\n${opts.titles.length ? `Titles: ${opts.titles.join(', ')} · ` : ''}Stack: ${opts.stack.join(', ') || '(any)'} (${opts.match}) · Work: ${opts.workTypes.join(', ')}` +
     (opts.salaryMin || opts.salaryMax ? ` · Salary: ${opts.salaryMin ?? 'any'}–${opts.salaryMax ?? 'any'}` : ''));
 
   let raw;
