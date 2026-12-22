@@ -346,8 +346,10 @@ export async function handleRequest(req, res) {
     }
     await handle(req, res);
   } catch (e) {
-    console.error(e);
-    if (!res.headersSent) send(res, 500, { error: /Redis/.test(e.message) ? 'Storage is not reachable right now.' : 'Server error' });
+    const storage = /^Redis/.test(e.message);
+    // "Redis HTTP 400: ERR max ... limit exceeded" in the logs, and the reason in the message (no secrets in it)
+    console.error(storage ? `Storage error: ${e.message}` : e);
+    if (!res.headersSent) send(res, 500, { error: storage ? `Storage is not reachable right now (${e.message.replace(/^Redis:?\s*/, 'Upstash ')}).` : 'Server error' });
   }
 }
 

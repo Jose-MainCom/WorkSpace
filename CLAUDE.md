@@ -17,6 +17,13 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   daily cron -> `/api/cron` (Bearer CRON_SECRET: `tick` with a deadline + `gmailPass`)
 - `src/redis.js` — Upstash REST (fetch); `src/store.js` uses it when KV_REST_API_URL is set: hash per collection +
   `:rev` counter, `syncDb()` at request start, `persistDb()` before `res.end`; session secret shared in Redis.
+  Errors keep Upstash's reason (`Redis HTTP 400: ERR …` from the body; "could not be reached (no answer in 15 s)") ->
+  log `Storage error: …` and the 500 message "Storage is not reachable right now (Upstash …)" (2026-12-21).
+  Upstash max request size 10 MB (answers too; the queue hit 10.7 MB -> every reload failed, 2026-12-21): `readHash`
+  = HSCAN pages of PAGE_ITEMS 100 (not HGETALL), writes split (`redisInPieces`, HSETs ≤ 2 MB, requests ≤ MAX_BYTES 4 MB),
+  items ≥ 1 KB stored deflated (`packValue` "z1:"+base64, `unpackValue` reads plain JSON too; ~2× smaller).
+  Old plain items: `packOldItems` (end of syncDb, one ≤4 MB piece a request) = EVAL PACK_SCRIPT compare-and-set,
+  no rev bump (content unchanged). test/vercel.test.js fake Upstash enforces the 10 MB limit
   `src/platform.js` `setupWarnings()` -> admin overview `setup` (shown on Overview/Admin)
 - `src/server.js` — http server: `/api/search`, `/api/search.csv`, `/api/sources`, `/api/health`; TTL cache, per-IP rate limit, optional basic auth (env `AUTH_USER`/`AUTH_PASS`)
 - `src/collect.js` — `fetchAllDetailed` (parallel fetch, per-source errors, cache) and `filterJobs` (pure; drops

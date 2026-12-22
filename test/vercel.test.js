@@ -13,6 +13,9 @@ const realFetch = globalThis.fetch;
 // ---------------------------------------------------------------- a fake Upstash REST API (pipeline only)
 const kv = new Map(); // key -> string | Map (hash)
 let redisCalls = 0;
+let hscans = 0;
+let biggest = 0; // the largest request body seen (bytes)
+let refuse = null; // [status, body]: the fake Upstash refuses every request (a plan limit)
 function run([cmd, key, ...args]) {
   switch (cmd) {
     case 'GET': return kv.has(key) ? kv.get(key) : null;
@@ -30,6 +33,21 @@ function run([cmd, key, ...args]) {
     }
     case 'HDEL': { const h = kv.get(key); let n = 0; for (const f of args) if (h?.delete(f)) n++; return n; }
     case 'HGETALL': return [...(kv.get(key) || new Map())].flat();
+    case 'HSCAN': { // cursor = position; COUNT items a page
+      const all = [...(kv.get(key) || new Map())];
+      const at = Number(args[0]);
+      const n = Number(args[args.indexOf('COUNT') + 1]) || 10;
+      hscans++;
+      return [String(at + n >= all.length ? 0 : at + n), all.slice(at, at + n).flat()];
+    }
+    case 'EVAL': { // only the store's pack script: HSET field new IF it still holds old
+      const [script, , hash, ...argv] = [key, ...args];
+      assert.match(script, /redis\.call\('HGET'/);
+      const h = kv.get(hash);
+      let n = 0;
+      for (let i = 0; i < argv.length; i += 3) if (h?.get(argv[i]) === argv[i + 1]) { h.set(argv[i], argv[i + 2]); n++; }
+      return n;
+    }
     default: throw new Error(`ERR unknown command '${cmd}'`);
   }
 }
@@ -38,8 +56,13 @@ const redisServer = http.createServer((req, res) => {
   req.on('data', (c) => { body += c; });
   req.on('end', () => {
     if (req.headers.authorization !== 'Bearer test-token') { res.writeHead(401); res.end('{"error":"Unauthorized"}'); return; }
+    if (refuse) { res.writeHead(refuse[0], { 'Content-Type': 'application/json' }); res.end(refuse[1]); return; }
     redisCalls++;
-    const out = JSON.parse(body).map((c) => { try { return { result: run(c) }; } catch (e) { return { error: e.message }; } });
+    biggest = Math.max(biggest, Buffer.byteLength(body));
+    let out = JSON.parse(body).map((c) => { try { return { result: run(c) }; } catch (e) { return { error: e.message }; } });
+    // like Upstash: at most 10 MB a request, the answer included
+    const size = Math.max(Buffer.byteLength(body), Buffer.byteLength(JSON.stringify(out)));
+    if (size > 10_485_760) out = out.map(() => ({ error: `ERR max request size exceeded. Limit: 10485760 bytes, Actual: ${size} bytes.` }));
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(out));
   });
@@ -133,8 +156,9 @@ test('changes made by another instance show up; unchanged collections are not re
   await admin.post('/api/auth/login', { email: 'boss@example.com', password: 'boss-password-123' });
   // another instance renames the admin directly in Redis
   const users = kv.get('jc:users');
-  const [id, raw] = [...users].find(([, v]) => JSON.parse(v).email === 'boss@example.com');
-  users.set(id, JSON.stringify({ ...JSON.parse(raw), name: 'Renamed Elsewhere' }));
+  const { unpackValue } = await import('../src/store.js');
+  const [id, raw] = [...users].find(([, v]) => unpackValue(v).email === 'boss@example.com');
+  users.set(id, JSON.stringify({ ...unpackValue(raw), name: 'Renamed Elsewhere' }));
   run(['INCR', 'jc:users:rev']);
   assert.equal((await admin.get('/api/me')).json.user.name, 'Renamed Elsewhere');
 
@@ -178,4 +202,63 @@ test('without Redis on Vercel the admin is told what to set up', async () => {
     for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
     Object.assign(process.env, saved);
   }
+});
+
+test('Upstash refusing requests: its reason reaches the logs and the message, not just "HTTP 400"', async () => {
+  const c = client(base);
+  refuse = [400, JSON.stringify({ error: 'ERR max monthly bandwidth limit exceeded. Limit: 10 GB' })];
+  const logged = [];
+  const realError = console.error;
+  console.error = (...a) => logged.push(a.join(' '));
+  try {
+    await newInstance();
+    const r = await c.get('/api/health');
+    assert.equal(r.status, 500);
+    assert.equal(r.json.error, 'Storage is not reachable right now (Upstash HTTP 400: ERR max monthly bandwidth limit exceeded. Limit: 10 GB).');
+    assert.ok(logged.some((l) => l.startsWith('Storage error: Redis HTTP 400: ERR max monthly bandwidth limit exceeded')), logged.join('\n'));
+    assert.ok(!logged.join('\n').includes('test-token'), 'never the token');
+  } finally {
+    console.error = realError;
+    refuse = null;
+  }
+  assert.equal((await c.get('/api/health')).status, 200, 'works again once Upstash answers');
+});
+
+test('a queue over Upstash\'s 10 MB a request: read in pages, written in pieces, old items packed (about half the size)', async () => {
+  const { randomBytes } = await import('node:crypto');
+  const { unpackValue, getDb, persistDb, syncDb } = await import('../src/store.js');
+  // 450 queued jobs of ~25 KB stored the old way (plain JSON): 11+ MB, more than one request may carry
+  const h = new Map();
+  for (let i = 0; i < 450; i++) {
+    const id = `big-${i}`;
+    h.set(id, JSON.stringify({ id, profileId: 'nobody', status: 'new', job: { title: `Job ${i}`, url: `https://example.com/${i}` }, description: randomBytes(18_000).toString('base64') }));
+  }
+  const original = new Map(h);
+  kv.set('jc:matches', h);
+  run(['INCR', 'jc:matches:rev']);
+  assert.ok([...h.values()].reduce((n, v) => n + v.length, 0) > 10_485_760);
+
+  biggest = 0;
+  hscans = 0;
+  await newInstance();
+  const c = client(base);
+  assert.equal((await c.get('/api/health')).status, 200, 'no "max request size exceeded"');
+  assert.ok(hscans >= 5, `read in pages (${hscans})`);
+  assert.equal(getDb().matches.all().length, 450);
+  // the old plain items are packed a piece per request, never changing their content
+  for (let i = 0; i < 8; i++) await c.get('/api/health');
+  assert.ok([...h.values()].every((v) => v.startsWith('z1:')), 'all packed');
+  for (const [id, v] of h) assert.deepEqual(unpackValue(v), JSON.parse(original.get(id)));
+  assert.equal((await c.get('/api/health')).status, 200);
+
+  // a change to every job at once: written in several requests, each under the limit
+  await syncDb();
+  for (const m of getDb().matches.all()) getDb().matches.update(m.id, { notes: randomBytes(9_000).toString('base64') });
+  await persistDb();
+  await newInstance();
+  await syncDb();
+  assert.equal(getDb().matches.all().filter((m) => m.notes?.length > 10_000).length, 450, 'every change saved');
+  assert.ok(biggest < 10_485_760, `largest request ${biggest} bytes`);
+  kv.delete('jc:matches');
+  run(['INCR', 'jc:matches:rev']);
 });
