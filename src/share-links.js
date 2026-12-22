@@ -4,6 +4,9 @@
 // run). Opening needs an approved account. Only listings are shown (title, company, links, place, pay): never
 // statuses, notes, letters, descriptions or the owner's email; the owner's first name is shown. The owner sees opens,
 // followers and adds, and can turn the link off.
+// Found time line (2026-12-22 user request "share links based on the found time line"): a link can hold only the jobs
+// found in the last n days (rolling: `found.days`) or found between two days (`found.from`/`to`, the owner's dates;
+// `start`/`end` = those days in the owner's time zone). One link per scope + time line.
 
 import { randomBytes } from 'node:crypto';
 import { getDb } from './store.js';
@@ -23,18 +26,64 @@ const listing = (j = {}) => {
   for (const k of FIELDS) if (j[k] != null && j[k] !== '') out[k] = j[k];
   return out;
 };
+const DAY = 86400_000;
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const dayMs = (d) => (DAY_RE.test(d) ? Date.parse(`${d}T00:00:00Z`) : NaN);
+
+/**
+ * The found time line asked for: { foundDays } (1-365) -> { days }; { foundFrom, foundTo, offset } (YYYY-MM-DD, either
+ * may be left out; offset = the browser's minutes east of UTC) -> { from, to, start, end }; nothing -> null (any time).
+ */
+export function cleanFound(b = {}) {
+  if (b.foundDays != null && b.foundDays !== '' && b.foundDays !== 0 && b.foundDays !== '0') {
+    const days = Number(b.foundDays);
+    if (!Number.isInteger(days) || days < 1 || days > 365) throw new UserError('Found in the last: pick 1 to 365 days.');
+    return { days };
+  }
+  const from = String(b.foundFrom || '').trim();
+  const to = String(b.foundTo || '').trim();
+  if (!from && !to) return null;
+  for (const d of [from, to]) if (d && Number.isNaN(dayMs(d))) throw new UserError('Found between: pick real dates.');
+  if (from && to && from > to) throw new UserError('Found between: the first date comes after the second.');
+  const off = Math.max(-840, Math.min(840, Math.round(Number(b.offset) || 0))) * 60_000;
+  return {
+    from, to,
+    start: from ? new Date(dayMs(from) - off).toISOString() : '',
+    end: to ? new Date(dayMs(to) + DAY - off).toISOString() : '',
+  };
+}
+
+const dayText = (d) => new Date(dayMs(d)).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+/** "found in the last 7 days", "found Dec 1 – Dec 15, 2026", "found since …", '' for any time. */
+export function foundText(found) {
+  if (!found) return '';
+  if (found.days) return found.days === 1 ? 'found in the last 24 hours' : `found in the last ${found.days} days`;
+  if (found.from && found.to) return found.from === found.to ? `found on ${dayText(found.from)}` : `found ${dayText(found.from)} – ${dayText(found.to)}`;
+  return found.from ? `found since ${dayText(found.from)}` : `found until ${dayText(found.to)}`;
+}
+const foundKey = (found) => (found ? `${found.days || 0}|${found.from || ''}|${found.to || ''}` : '');
+/** Whether a job found at `at` (ISO) is on the time line. */
+export function onTimeline(found, at, now = Date.now()) {
+  if (!found) return true;
+  const t = Date.parse(at || '');
+  if (Number.isNaN(t)) return false;
+  if (found.days) return t >= now - found.days * DAY;
+  return (!found.start || t >= Date.parse(found.start)) && (!found.end || t < Date.parse(found.end));
+}
+
 const active = (s, now = Date.now()) => !s.revoked && (!s.expiresAt || Date.parse(s.expiresAt) > now)
   && getDb().users.get(s.ownerId)?.status === 'approved';
 
-/** The owner's link for a scope ('' = all their profiles): the working one, else a new one. */
-export function createShare(user, { profileId = '' } = {}) {
+/** The owner's link for a scope ('' = all their profiles) and found time line: the working one, else a new one. */
+export function createShare(user, { profileId = '', found = null } = {}) {
   const { shares, profiles } = getDb();
   const pid = String(profileId || '');
   if (pid) {
     const p = profiles.get(pid);
     if (!p || p.userId !== user.id) throw new UserError('No such profile.');
   }
-  const same = shares.find((s) => s.ownerId === user.id && (s.profileId || '') === pid && !s.links && active(s));
+  const same = shares.find((s) => s.ownerId === user.id && (s.profileId || '') === pid && foundKey(s.found) === foundKey(found)
+    && !s.links && active(s));
   if (same) return same;
   if (shares.filter((s) => s.ownerId === user.id && active(s)).length >= MAX_ACTIVE_SHARES) {
     throw new UserError(`You have ${MAX_ACTIVE_SHARES} working share links: turn one off first.`);
@@ -45,6 +94,7 @@ export function createShare(user, { profileId = '' } = {}) {
     ownerId: user.id,
     ownerName: first,
     profileId: pid,
+    found: found || null,
     title: pid ? String(profiles.get(pid).label || 'Job links').slice(0, 100) : `${first}'s job links`,
     views: 0,
     adds: 0,
@@ -52,19 +102,23 @@ export function createShare(user, { profileId = '' } = {}) {
   });
 }
 
-/** The jobs a link shows now: the owner's current ones (newest first), or the copy an older link was made with. */
-export function shareJobs(s) {
+/**
+ * The jobs a link shows now: the owner's current ones found on its time line (newest first, with `foundAt`), or the
+ * copy an older link was made with.
+ */
+export function shareJobs(s, now = Date.now()) {
   if (Array.isArray(s.links)) return s.links;
   const { matches, profiles } = getDb();
   const own = new Set(profiles.filter((p) => p.userId === s.ownerId && (!s.profileId || p.id === s.profileId)).map((p) => p.id));
   const seen = new Set();
   const out = [];
-  for (const m of matches.filter((x) => own.has(x.profileId) && SHOWN.has(x.status)).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))) {
+  for (const m of matches.filter((x) => own.has(x.profileId) && SHOWN.has(x.status) && onTimeline(s.found, x.createdAt, now)).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))) {
     const j = listing(m.job);
     if (!j.title || !/^https?:\/\//i.test(String(j.url || ''))) continue;
     const key = `${String(j.url).toLowerCase()}|${`${j.title}|${j.company || ''}`.toLowerCase()}`;
     if (seen.has(key)) continue;
     seen.add(key);
+    if (m.createdAt) j.foundAt = m.createdAt;
     out.push(j);
     if (out.length >= MAX_SHARE_LINKS) break;
   }
@@ -88,6 +142,7 @@ export function ownShares(user) {
     .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
     .map((s) => ({
       id: s.id, token: s.token, title: s.title, scope: s.profileId ? (profiles.get(s.profileId)?.label || 'a profile') : 'All my profiles',
+      found: foundText(s.found), foundDays: s.found?.days || 0, foundFrom: s.found?.from || '', foundTo: s.found?.to || '',
       count: shareJobs(s).length, views: s.views || 0, adds: s.adds || 0, followers: followers.get(s.token) || 0,
       createdAt: s.createdAt, active: active(s),
     }));
@@ -151,7 +206,7 @@ export function followedShares(user, knownKey) {
     const s = shareByToken(f.token);
     const jobs = s ? shareJobs(s) : [];
     return {
-      token: f.token, title: s?.title || 'Turned off', from: s?.ownerName || '', active: Boolean(s), count: jobs.length,
+      token: f.token, title: s?.title || 'Turned off', found: foundText(s?.found), from: s?.ownerName || '', active: Boolean(s), count: jobs.length,
       fresh: jobs.filter((j) => !knownKey(j)).length, profileId: f.profileId, profile: profiles.get(f.profileId)?.label || '',
       lastSyncAt: f.lastSyncAt, lastAdded: f.lastAdded || 0,
     };

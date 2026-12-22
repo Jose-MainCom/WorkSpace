@@ -65,7 +65,7 @@ export const USER_KEY_SERVICES = {
   },
   apify: {
     label: 'Apify', fields: { key: 'APIFY_TOKEN' }, quota: 'account', url: 'https://console.apify.com/settings/integrations',
-    adds: 'New jobs from company career sites and hiring systems (Greenhouse, Lever, Workday, Ashby…) through Apify\'s Career Site Job Listing actor: many 🤖 forms to auto-apply',
+    adds: 'New jobs from company career sites and hiring systems (Greenhouse, Lever, Workday, Ashby…) through Apify\'s Career Site Job Listing actor: many 🤖 forms to auto-apply. In "Search now" (deep) searches also Google results through Apify\'s Google Search actor: more LinkedIn, Indeed and ZipRecruiter job links (their pages are never opened)',
     free: 'free plan: $5 of credit every month, no card (about 1,200 jobs; each search uses up to 50)',
   },
   // Tailor (AI): one key per AI service, listed on the Tailor page (ai-providers.js)
@@ -74,7 +74,7 @@ export const USER_KEY_SERVICES = {
     ...(p.listed && { listed: true }),
     adds: p.listed
       ? 'AI for Tailor (pick it in Settings → Tailor (AI)): reads job descriptions, writes cover letters, tailors resumes and answers form questions, with Claude, GPT, Gemini… models through one key'
-      : 'Tailor: reads job descriptions, fills in the job fields, writes a cover letter and tailors the resume for each job',
+      : `Tailor: reads job descriptions, fills in the job fields, writes a cover letter and tailors the resume for each job${id === 'openai' ? '. Also finds the company\'s own application link of LinkedIn jobs (web search; each link checked)' : ''}`,
     free: p.free,
   }])),
 };

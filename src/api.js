@@ -85,7 +85,7 @@ import { UserError } from './options.js';
 import { validateProfile, profilesFor, canAccess, MAX_PROFILES, resumeFileName, coverLetterFileName, searchOptions } from './profiles.js';
 import { sharedLinks, sharedAsJob, sharedPrefs, SHARED_DAYS } from './shared-links.js';
 import { exportRows, exportJson, exportCsv, parseLinks, importJobs, importedJob } from './link-transfer.js';
-import { createShare, ownShares, shareByToken, pruneShares, shareJobs, followShare, syncFollowed, followedShares } from './share-links.js';
+import { createShare, ownShares, shareByToken, pruneShares, shareJobs, followShare, syncFollowed, followedShares, cleanFound, foundText } from './share-links.js';
 import { filterJobs } from './collect.js';
 import { withUserBlocks } from './blocked-sites.js';
 import { applyCheck, withConfirmed } from './apply-check.js';
@@ -103,6 +103,7 @@ import { matchesToCsv } from './output.js';
 import { setupWarnings } from './platform.js';
 import { keysView, saveKeys, testKey, refreshQuotas } from './user-keys.js';
 import { filterMatches, sortMatches, facets, hasFilters } from './queue-filter.js';
+import { isLinkedInJob, resolveCompanyLinks, resolveSoon } from './company-link.js';
 import { atsUpdate, resumeReadability, withAtsFit } from './ats-score.js';
 import { rememberApplied } from './applied.js';
 import { parseJob, tailorMatch, saveTailored, tailorView, saveTailorSettings, testTailor, listModels, loadDescription, cleanDescription, jobFromFields, MAX_DESCRIPTION, refreshedRulesResume, refitJob, findCompanyForm, autoFormOf, tailorSettings, addedSkillLimit, withSkillLimit, resumeRules } from './tailor.js';
@@ -268,7 +269,7 @@ export async function handleApi(req, res, url, ctx) {
       if (ctx.rateLimited(`share:${user.id}`, 20)) return json(res, 429, { error: 'Too many share links: wait a minute.' }), true;
       const b = await readJson(req);
       pruneShares();
-      const s = createShare(user, { profileId: b.profileId });
+      const s = createShare(user, { profileId: b.profileId, found: cleanFound(b) });
       return json(res, 201, { share: ownShares(user).find((x) => x.id === s.id) }), true;
     }
     if (seg[1] === 'shares' && seg[2] && seg[2] !== 'sync' && seg.length === 3 && m === 'DELETE') {
@@ -301,7 +302,7 @@ export async function handleApi(req, res, url, ctx) {
       const have = keyOf(knownKeys(user));
       const links = shareJobs(s).map((j, i) => ({ i, ...j, have: have(j) }));
       const following = (user.syncs || []).find((f) => f.token === s.token) || null;
-      return json(res, 200, { title: s.title, from: s.ownerName, mine: s.ownerId === user.id, createdAt: s.createdAt, links, following }), true;
+      return json(res, 200, { title: s.title, found: foundText(s.found), from: s.ownerName, mine: s.ownerId === user.id, createdAt: s.createdAt, links, following }), true;
     }
     // add only some of a link's jobs (picked on its page)
     if (seg[1] === 'shares' && seg[2] === 'view' && seg[3] && seg[4] === 'import' && m === 'POST') {
@@ -567,6 +568,20 @@ export async function handleApi(req, res, url, ctx) {
         if (r.busy) return json(res, 409, { error: 'This profile is already running.' }), true;
         return json(res, 200, { run: r }), true;
       }
+      // look up the company links of this profile's LinkedIn jobs (new / saved) not looked up yet (or `ids`, again)
+      if (seg[3] === 'company-links' && m === 'POST') {
+        if (ctx.rateLimited(`clinks:${user.id}`, 6)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
+        const body = await readJson(req).catch(() => ({}));
+        const ids = Array.isArray(body.ids) ? new Set(body.ids.map(String)) : null;
+        const list = matches.filter((x) => x.profileId === p.id && ['new', 'saved'].includes(x.status) && isLinkedInJob(x.job)
+          && (ids ? ids.has(x.id) && x.companyLink?.state !== 'found' : !x.companyLink && !x.job.companyUrl)).slice(0, 100);
+        for (const x of list) matches.update(x.id, { companyLink: { state: 'pending', from: 'linkedin', at: new Date().toISOString() } });
+        if (list.length) {
+          if (process.env.VERCEL) await resolveCompanyLinks({ deadline: Date.now() + 45_000, max: 10 });
+          else resolveSoon();
+        }
+        return json(res, 200, { queued: list.length }), true;
+      }
       if ((seg[3] === 'matches' || seg[3] === 'matches.csv') && m === 'GET') {
         const csv = seg[3] === 'matches.csv';
         const status = url.searchParams.get('status');
@@ -607,7 +622,7 @@ export async function handleApi(req, res, url, ctx) {
         const statuses = asked ? [asked] : CLEARABLE_STATUSES;
         const blocked = ownerBlocks(p);
         const stage = matches.filter((x) => x.profileId === p.id && statuses.includes(x.status) && !x.appliedAt && !hiddenMatch(x, blocked));
-        const filters = Object.fromEntries(['q', 'platform', 'work', 'minFit', 'salary', 'since', 'posted']
+        const filters = Object.fromEntries(['q', 'platform', 'work', 'minFit', 'salary', 'since', 'posted', 'link']
           .filter((k) => body[k] !== undefined && body[k] !== '').map((k) => [k, Array.isArray(body[k]) ? body[k].join(',') : String(body[k])]));
         const list = filterMatches(stage, filters);
         const byStatus = {};
@@ -811,6 +826,19 @@ export async function handleApi(req, res, url, ctx) {
       // paid: also Google for Jobs (one SerpApi request), when the free board lookup found nothing
       const r = await findCompanyForm(item, { paid: body?.paid === true, user, profile: p });
       return json(res, 200, { ...r, match: matches.get(item.id) }), true;
+    }
+
+    // LinkedIn job -> the company's own application link (company-link.js: board, Apify career sites, OpenAI web
+    // search with the link checked); LinkedIn's page is never read
+    if (seg[1] === 'matches' && seg[2] && seg[3] === 'company-link' && m === 'POST') {
+      const item = matches.get(seg[2]);
+      const p = item && profiles.get(item.profileId);
+      if (!item || !canAccess(user, p)) return json(res, 404, { error: 'No such match.' }), true;
+      if (!isLinkedInJob(item.job)) return json(res, 400, { error: 'Only LinkedIn jobs are looked up this way.' }), true;
+      if (ctx.rateLimited(`clink:${user.id}`, 30)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
+      await resolveCompanyLinks({ ids: [item.id], deadline: Date.now() + 55_000, max: 1 });
+      const cur = matches.get(item.id);
+      return json(res, 200, { companyLink: cur?.companyLink || null, match: cur }), true;
     }
 
     // the job's full description: stored, its company board's API, the same posting on the company's own board, or

@@ -249,3 +249,59 @@ test('export by job state', async () => {
   assert.ok(act.totals.found >= 2, 'Overview charts count the imported jobs');
   assert.ok(act.sources.some((x) => x.count > 0));
 });
+
+test('share links by found time line: last n days (rolling) or between two days; one link per scope + time line', async () => {
+  const { getDb } = await import('../src/store.js');
+  const { cleanFound, foundText, onTimeline } = await import('../src/share-links.js');
+  const p = (await bob.post('/api/profiles', { ...PROFILE, label: 'Timeline' })).json.profile;
+  const csv = 'title,company,url\n'
+    + 'Old Engineer,Ash,https://jobs.lever.co/ash/11111111-2222-3333-4444-000000000001\n'
+    + 'Week Engineer,Bay,https://jobs.lever.co/bay/11111111-2222-3333-4444-000000000002\n'
+    + 'Today Engineer,Oak,https://jobs.lever.co/oak/11111111-2222-3333-4444-000000000003\n';
+  assert.equal((await bob.post(`/api/profiles/${p.id}/import`, { text: csv })).json.added, 3);
+  const day = 86400_000;
+  const at = { Old: new Date(Date.now() - 40 * day), Week: new Date(Date.now() - 5 * day), Today: new Date(Date.now() - 3600_000) };
+  for (const m of getDb().matches.filter((x) => x.profileId === p.id)) getDb().matches.update(m.id, { createdAt: at[m.job.title.split(' ')[0]].toISOString() });
+
+  const all = (await bob.post('/api/shares', { profileId: p.id })).json.share;
+  const week = (await bob.post('/api/shares', { profileId: p.id, foundDays: 7 })).json.share;
+  const today = (await bob.post('/api/shares', { profileId: p.id, foundDays: 1 })).json.share;
+  assert.deepEqual([all.count, week.count, today.count], [3, 2, 1]);
+  assert.deepEqual([all.found, week.found, today.found], ['', 'found in the last 7 days', 'found in the last 24 hours']);
+  assert.notEqual(week.token, all.token, 'another time line = another link');
+  assert.equal((await bob.post('/api/shares', { profileId: p.id, foundDays: 7 })).json.share.token, week.token, 'same one again');
+
+  // between two days (the owner's calendar days: offset = minutes east of UTC)
+  const ymd = (d) => d.toISOString().slice(0, 10);
+  const from = ymd(new Date(Date.now() - 45 * day));
+  const to = ymd(new Date(Date.now() - 4 * day));
+  const range = (await bob.post('/api/shares', { profileId: p.id, foundFrom: from, foundTo: to, offset: 0 })).json.share;
+  assert.equal(range.count, 2, 'Old and Week, not Today');
+  assert.match(range.found, /^found \w{3} \d+, \d{4} – \w{3} \d+, \d{4}$/);
+  const since = (await bob.post('/api/shares', { profileId: p.id, foundFrom: ymd(new Date(Date.now() - 10 * day)) })).json.share;
+  assert.equal(since.count, 2);
+  assert.match(since.found, /^found since /);
+  assert.equal((await bob.post('/api/shares', { profileId: p.id, foundFrom: to, foundTo: from })).status, 400, 'from after to');
+  assert.equal((await bob.post('/api/shares', { profileId: p.id, foundFrom: '2026-13-40' })).status, 400);
+  assert.equal((await bob.post('/api/shares', { profileId: p.id, foundDays: 0.5 })).status, 400);
+
+  // the member who opens it sees only that time line, each job with when it was found
+  const v = (await alice.get(`/api/shares/view/${week.token}`)).json;
+  assert.deepEqual(v.links.map((j) => j.title).sort(), ['Today Engineer', 'Week Engineer']);
+  assert.equal(v.found, 'found in the last 7 days');
+  assert.ok(v.links.every((j) => j.foundAt));
+  const ap = (await alice.post('/api/profiles', { ...PROFILE, label: 'Weekly from bob' })).json.profile;
+  assert.equal((await alice.post('/api/shares/sync', { link: week.token, profileId: ap.id })).json.added, 2, 'syncing brings only that time line');
+  assert.equal((await alice.get('/api/shares')).json.following.find((f) => f.token === week.token).found, 'found in the last 7 days');
+
+  // pure helpers
+  assert.equal(cleanFound({}), null);
+  assert.deepEqual(cleanFound({ foundDays: '14' }), { days: 14 });
+  const c = cleanFound({ foundFrom: '2026-12-01', foundTo: '2026-12-01', offset: -300 });
+  assert.deepEqual([c.start, c.end], ['2026-12-01T05:00:00.000Z', '2026-12-02T05:00:00.000Z'], 'New York days');
+  assert.equal(foundText(c), 'found on Dec 1, 2026');
+  assert.equal(onTimeline(c, '2026-12-01T04:59:00Z'), false);
+  assert.equal(onTimeline(c, '2026-12-02T04:59:00Z'), true);
+  assert.equal(onTimeline({ days: 1 }, undefined), false, 'no found time: not on a time line');
+  for (const s of [all, week, today, range, since]) await bob.del(`/api/shares/${s.id}`);
+});

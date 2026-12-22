@@ -87,7 +87,22 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
 - `src/sources/websearch.js` — Google web results via Brave / SerpApi(engine=google) (`BRAVE_API_KEY`, `SERPAPI_KEY`;
   provider order brave, serpapi): `site:` queries per group (linkedin, indeed, ziprecruiter, boards, more), only single-job pages kept,
   title/company/location parsed from result title + URL. `wideOnly`: runs only when `opts.wide` (profile "Search now",
-  `wide=1`, `--wide`, profile `auto.wide`). Never fetches LinkedIn/Indeed pages. Board links feed `discoverFromJobs`
+  `wide=1`, `--wide`, profile `auto.wide`). Never fetches LinkedIn/Indeed pages. Board links feed `discoverFromJobs`.
+  Provider `apify` (2026-12-22 user request "more jobs from LinkedIn job posts with the Apify API"; order brave, serpapi,
+  apify; own key first; WEB_SEARCH_PROVIDER=apify picks it on the server; APIFY_WEB_SEARCH=off turns it off) =
+  `apifySearch`: Apify's official Google Search Results Scraper (`apify~google-search-scraper`, APIFY_SEARCH_ACTOR
+  passes `apifyActor`'s refusal list; key-apis.js loaded by dynamic import: a static one makes a module cycle): every
+  planned query in ONE run per page count (input queries one per line, maxPagesPerQuery, quickDateRange `<recency>1`,
+  countryCode, languageCode; output one record per page: searchQuery.term + organicResults {title, url, description}),
+  LinkedIn queries WEB_SEARCH_LINKEDIN_PAGES (5) pages, ≤ APIFY_SEARCH_MAX_PAGES (150) pages a search (from $1.80 per
+  1,000 pages), run timeout 150 s (45 on Vercel), retries 0. Only Google's results: LinkedIn scraper actors stay
+  refused. Mock in dev/mock-fetch.js; format from Apify's docs, NOT tested live.
+  Window (2026-12-22, user: "not finding LinkedIn jobs via Apify": a 1-day profile asked Google for "past 24 hours" and
+  got 1 result; Google lists job pages late): `googleWindow(days)` = days + WEB_SEARCH_LAG_DAYS (2): Apify
+  quickDateRange `d3`, SerpApi `qdr:d3`, Brave freshness `YYYY-MM-DDtoYYYY-MM-DD`; filterJobs still drops snippet-dated
+  older jobs. Apify note = queries, pages, results, job pages, LinkedIn count (+ `[websearch] Apify …` console line);
+  collect.js keeps a source's note on cache hits ("(cached)"); run summaries carry `cached`. Apify runs take 1-3 min:
+  "Search now" (waitMs 50 s) usually reports websearch pending and the next run reads it from the cache
 - `src/sites-cli.js` — `npm run sites -- list|add|guess|check|remove`
 - `src/store.js` — JSON-file collections (users, profiles, matches) in `DATA_DIR`, 0600, atomic writes
 - `src/auth.js` — scrypt passwords, HMAC-signed session cookie (no session store), hashed API tokens, login throttling, `ensureAdmin` (ADMIN_EMAIL/ADMIN_PASSWORD)
@@ -150,7 +165,13 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   items}` (add picked ones once). URL = `/app.html#share/<token>` (signed-out visitors go through login `?next=`).
   UI: JobLink Shared → "Share your job links" (Jobs from + Get share link, Copy, navigator.share, table Jobs/Opened/
   Syncing/Added, Turn off) and "Sync a link" (paste + Into profile, Links you sync: Sync now / Stop / Sync all now);
-  `#share/<token>` view (dashboard `showShareView`: 🔄 Sync into a profile, or tick and "Add selected once")
+  `#share/<token>` view (dashboard `showShareView`: 🔄 Sync into a profile, or tick and "Add selected once").
+  Found time line (2026-12-22 user request): `share.found` = {days} (rolling "in the last n days", 1-365) or {from, to,
+  start, end} (calendar days in the owner's zone via the browser `offset`; either end open) from `cleanFound`
+  (POST /api/shares {foundDays | foundFrom, foundTo, offset}); `onTimeline` filters by match.createdAt; one link per
+  scope + time line (`foundKey`); `foundText` -> `found` on own links, followed links and the view; view rows carry
+  `foundAt` (Found column). UI: `#slFound` select (Any time / 24 h / 3 / 7 / 14 / 30 / 90 days / Between dates…
+  -> `#slRange` dates), tag on the link rows
 - `src/resume-text.js` — PDF (objects, ObjStm, Flate/ASCII85, ToUnicode CMaps) / DOCX (mini zip) / txt → text; all inflates capped
 - `src/skills.js` + `src/skills-data.js` — skills catalog, `readResume`, `jobFit` (title 3 / tags 2 / description 1;
   "strict" aliases like Go/Express/REST only count when written that way, never from descriptions; description skills
@@ -270,6 +291,27 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   apply-check's 'skillgap' uses `skillGapAt(resume.addLimit)`) in the tailored resume's skills (`resume.added`, a changes line, check warning "Added to your tailored resume").
     Auto bid = profile `auto.tailor` off|letter|all + `auto.tailorMax`: `queueJobs` marks the best new matches
   `tailorPending` (+ keeps `description`), `tick()` runs `tailorPendingMatches({deadline})`. Never submits anything
+- `src/company-link.js` — company links for LinkedIn jobs (2026-12-22 user request: Apify "Apply URL" + OpenAI; the
+  user chose the compliant route: Apify's LinkedIn scraper actors stay refused, LinkedIn pages are never read, so no
+  LinkedIn description exists to send). `queueJobs` marks new LinkedIn jobs without `companyUrl` `companyLink.state
+  'pending'` (COMPANY_LINK_PER_RUN 20; reasons schedule/manual/gmail/import/share) and calls `resolveSoon()` (background,
+  not on Vercel); `tick()` runs `resolveCompanyLinks({deadline})`. Steps: board (`companyBoardPosting`, free) -> one
+  Apify Career Site run per member for the misses (`fromApify`: organizationSearch + titleSearch without level words,
+  timeRange COMPANY_LINK_APIFY_RANGE 6m, limit 3×jobs 10-100; match = sameCompany + sameTitle) -> OpenAI Responses API
+  `askOpenAi` (POST /v1/responses, tool `web_search` with filters.blocked_domains = JOB_BOARDS + text.format json_schema;
+  a 400 retries `web_search_preview` without the schema; key = member's own OPENAI_API_KEY else the server's unless
+  Tailor serverKey is off; model COMPANY_LINK_MODEL / member's Tailor OpenAI model / OPENAI_MODEL / 'gpt-5-mini'; ≤
+  COMPANY_LINK_AI_MAX 10 a pass) whose url + cited urls are CHECKED (`checkLink`: https, not a job board; a known ATS
+  board -> the posting on its API with the same title ('board'), else one GET of the page that must name the job
+  (`pageNamesJob`: 75 % of title words + company, <title>/og:title/path count) ('page')). Result `match.companyLink`
+  {state found|none|pending, via board|apify|openai|listing, url, from 'linkedin', at, checked, tried, why} +
+  `job.companyUrl`. COMPANY_LINK / _APIFY / _AI = off. Routes `POST /api/matches/:id/company-link` (now, one job),
+  `POST /api/profiles/:id/company-links` {ids?} (unchecked LinkedIn jobs -> pending). queue-filter.js `link` param
+  (found|listing|ai|pending|none|linkedin), platform `linkedin+link`, facets `link` {…, unchecked} + platform
+  `<site>+link`. UI: `linkPill` (in LinkedIn → company link / 🤖 company link · OpenAI / 🔎 finding… / no company link)
+  on cards + ⚡ review rows, "Apply on company site ↗", `linkButton` (🔎 Find company link / Try again), `#qfLink`,
+  Job site "↳ LinkedIn → company link", `#qfFindLinks` (unchecked), 20 s re-poll while pending. Mocks: OpenAI
+  /v1/responses + careers.birchwood.test. test/company-link.test.js. OpenAI/Apify formats from docs, NOT tested live
 - `src/ats-score.js` — ATS match (2026-12-22 user request "add the ATS match score"; pure, free): `atsKeywords` = the
   posting's catalog skills (title/tags 2, description 1; nice-to-haves / other choices left out via skills.js
   `optionalSkills`), the title's role words (`roleWords`, level words dropped, 2), the tailoring's "words to use" that

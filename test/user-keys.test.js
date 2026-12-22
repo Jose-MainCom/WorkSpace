@@ -280,6 +280,30 @@ test('Apify: one actor run per search with the customer\'s token, credit left, j
   const blue = jobs.find((j) => j.company === 'Bluefin Logistics');
   assert.deepEqual([blue.workType, blue.salaryMin], ['onsite', 124800], '$60 an hour');
 
+  // wider / deep searches: Google results through Apify's Google Search actor (one run per page count; never a
+  // LinkedIn scraper), LinkedIn queries read 5 pages -> more LinkedIn job links
+  mockCalls.length = 0;
+  r = await carol.get('/api/search?stack=react&depth=deep&work=remote,hybrid,onsite');
+  const ws = r.json.status.find((x) => x.source === 'websearch');
+  assert.ok(ws.ok, JSON.stringify(ws));
+  assert.match(ws.note, /result pages, last \d+ days\) via Apify \(your token\) \(deep\): \d+ results, \d+ job pages, [1-9]\d* LinkedIn/);
+  const gs = mockCalls.filter((c) => c.url.includes('/v2/acts/apify~google-search-scraper/run-sync-get-dataset-items'));
+  assert.ok(gs.length >= 1 && gs.length <= 3, `${gs.length} runs`);
+  assert.ok(gs.every((c) => c.method === 'POST' && c.headers.Authorization === `Bearer ${AP}` && !c.url.includes(AP)));
+  const inputs = gs.map((c) => JSON.parse(c.body));
+  const liRun = inputs.find((i) => i.queries.split('\n').every((q) => q.startsWith('site:linkedin.com/jobs/view')));
+  assert.ok(liRun, JSON.stringify(inputs));
+  assert.deepEqual([liRun.maxPagesPerQuery, liRun.countryCode, liRun.languageCode], [5, 'us', 'en']);
+  assert.match(liRun.quickDateRange, /^d\d+$|^m1$/, 'days + 2 (Google lists job pages late)');
+  assert.match(liRun.queries, /-jobgether/);
+  const liJobs = r.json.jobs.filter((j) => j.source === 'websearch' && j.url.startsWith('https://www.linkedin.com/jobs/view/'));
+  assert.ok(liJobs.length >= 5, `${liJobs.length} LinkedIn jobs`);
+  assert.ok(liJobs.some((j) => j.company === 'Birchwood Apps' && j.location === 'Denver, CO'), JSON.stringify(liJobs.map((j) => [j.company, j.location])));
+  assert.ok(!mockCalls.some((c) => c.host.endsWith('linkedin.com')), 'LinkedIn itself is never opened');
+  process.env.APIFY_WEB_SEARCH = 'off';
+  assert.equal((await carol.get('/api/sources')).json.find((x) => x.name === 'websearch').enabled, false, 'APIFY_WEB_SEARCH=off');
+  delete process.env.APIFY_WEB_SEARCH;
+
   // remote only: the actor's work-arrangement filter
   mockCalls.length = 0;
   await carol.get('/api/search?stack=vue&work=remote');

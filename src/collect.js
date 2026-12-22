@@ -159,7 +159,7 @@ export async function fetchAllDetailed(opts, cache = null, { waitMs = null } = {
     const key = [s.name, s.byKeyword ? [...searchTerms(opts)].map((x) => x.toLowerCase()).sort().join(',') : '',
       opts.country || '', opts.maxPages || '', s.cacheKey ? s.cacheKey(opts) : ''].join('|');
     const hit = s.noCache ? null : cache?.get(key);
-    if (hit) return Promise.resolve({ jobs: hit, cached: true });
+    if (hit) return Promise.resolve({ jobs: hit, cached: true, ...(hit.note && { note: `${hit.note} (cached)` }) });
     if (!s.noCache && running.has(key)) return running.get(key);
     const t0 = Date.now();
     const p = (async () => {
@@ -169,6 +169,7 @@ export async function fetchAllDetailed(opts, cache = null, { waitMs = null } = {
       for (const r of raw) {
         try { mapped.push(s.map(r)); } catch { /* skip malformed item */ }
       }
+      if (out.note) Object.defineProperty(mapped, 'note', { value: out.note }); // shown again on a cache hit
       if (!s.noCache) cache?.set(key, mapped);
       return { jobs: mapped, cached: Boolean(out.cached), note: out.note, ms: Date.now() - t0 };
     })();

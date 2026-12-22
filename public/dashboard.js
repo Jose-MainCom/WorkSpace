@@ -718,21 +718,37 @@
   }
   $('queueProfileSel').addEventListener('change', () => { location.hash = `queue/${$('queueProfileSel').value}`; });
 
+  // LinkedIn jobs: the company's own application link (company-link.js) and where it came from
+  const LINK_VIA = { board: 'the company\'s job board', apify: 'the company\'s career site, via Apify', openai: 'OpenAI web search, checked', listing: 'the listing' };
+  const isLinkedIn = (j) => (j.platform || '') === 'linkedin' || /linkedin\.com\/(comm\/)?jobs\/view/i.test(j.url || '');
+  function linkPill(m) {
+    const c = m.companyLink;
+    if (!c) return '';
+    if (c.state === 'pending') return '<span class="pill pending" title="Looking for this job on the company\'s own site: board, career sites (Apify), then OpenAI web search">🔎 finding company link…</span>';
+    if (c.state === 'none') return `<span class="pill muted" title="${esc(c.why || 'Not found on the company\'s board, career sites or the web')}">no company link</span>`;
+    if (c.via === 'openai') return `<span class="pill clink ai" title="LinkedIn listing → OpenAI web search found the company's own posting (${esc(c.checked === 'board' ? 'checked on its job board' : 'checked: the page names this job')})">🤖 company link · OpenAI</span>`;
+    return `<span class="pill clink" title="From the LinkedIn listing: the same job found on ${esc(LINK_VIA[c.via] || 'the company\'s site')}"><b>in</b> LinkedIn → company link</span>`;
+  }
+  function linkButton(m) {
+    if (!['new', 'saved'].includes(m.status) || !isLinkedIn(m.job) || m.companyLink?.state === 'found' || m.companyLink?.state === 'pending') return '';
+    if (m.job.companyUrl && !m.companyLink) return '';
+    return `<button type="button" class="btn" data-act="find-link" title="Look for this job on the company's own site (board, career sites via Apify, then OpenAI web search). LinkedIn itself is never read.">🔎 ${m.companyLink ? 'Try again' : 'Find company link'}</button>`;
+  }
   const NEXT_STEP = { new: 'Open it, then apply on the job site', saved: 'Apply on the job site', applied: 'Waiting for an answer', interview: 'Interviewing', offer: 'Offer received' };
 
   // ---------------------------------------------------------------- queue search and filters
   // Filtered on the server (queue-filter.js), so the CSV export downloads exactly what is listed. The filters
   // stay set while you switch stages and profiles.
   const WORK_TYPES = ['remote', 'hybrid', 'onsite'];
-  const qf = { q: '', platform: '', work: [], minFit: '', salary: '', since: '', posted: '', sort: 'best' };
-  const filtersOn = () => Boolean(qf.q.trim() || qf.platform || qf.work.length || qf.minFit || qf.salary || qf.since || qf.posted);
+  const qf = { q: '', platform: '', work: [], minFit: '', salary: '', since: '', posted: '', link: '', sort: 'best' };
+  const filtersOn = () => Boolean(qf.q.trim() || qf.platform || qf.work.length || qf.minFit || qf.salary || qf.since || qf.posted || qf.link);
   function queueParams() {
     const ps = new URLSearchParams();
     if (queueStatus) ps.set('status', queueStatus);
     if (qf.q.trim()) ps.set('q', qf.q.trim());
     if (qf.platform) ps.set('platform', qf.platform);
     if (qf.work.length) ps.set('work', qf.work.join(','));
-    for (const key of ['minFit', 'salary', 'since', 'posted']) if (qf[key]) ps.set(key, qf[key]);
+    for (const key of ['minFit', 'salary', 'since', 'posted', 'link']) if (qf[key]) ps.set(key, qf[key]);
     if (qf.sort !== 'best') ps.set('sort', qf.sort);
     return ps;
   }
@@ -751,15 +767,32 @@
 
   function renderFacets(f, matched, total) {
     // job sites: every site in this stage, most first (the selected one stays even at 0)
-    const sites = Object.entries(f.platform).sort((a, b) => b[1] - a[1]);
-    if (qf.platform && !f.platform[qf.platform]) sites.push([qf.platform, 0]);
+    // ("linkedin+link" = its jobs with the company's own link found: listed right under the site)
+    const sites = Object.entries(f.platform).filter(([x]) => !x.endsWith('+link')).sort((a, b) => b[1] - a[1]);
+    if (qf.platform && !qf.platform.endsWith('+link') && !f.platform[qf.platform]) sites.push([qf.platform, 0]);
     $('qfSite').innerHTML = `<option value="">All job sites (${total})</option>`
-      + sites.map(([site, n]) => `<option value="${esc(site)}">${esc(PLATFORM[site] || site)} (${n})</option>`).join('');
+      + sites.map(([site, n]) => {
+        const sub = f.platform[`${site}+link`] || (qf.platform === `${site}+link` ? 0 : null);
+        return `<option value="${esc(site)}">${esc(PLATFORM[site] || site)} (${n})</option>`
+          + (sub != null ? `<option value="${esc(site)}+link">\u00a0\u00a0↳ ${esc(PLATFORM[site] || site)} → company link (${sub})</option>` : '');
+      }).join('');
     $('qfSite').value = qf.platform;
+    // company links of LinkedIn jobs (found on the company's board / career site, or by OpenAI)
+    const L = f.link || {};
+    $('qfLink').hidden = !L.linkedin && !qf.link;
+    $('qfLink').innerHTML = [['', 'Any company link'], ['linkedin', `LinkedIn jobs (${L.linkedin || 0})`], ['found', `🔗 With company link (${L.found || 0})`],
+      ['listing', `\u00a0\u00a0↳ from the LinkedIn listing (${L.listing || 0})`], ['ai', `\u00a0\u00a0↳ 🤖 found by OpenAI (${L.ai || 0})`],
+      ['pending', `🔎 Still looking (${L.pending || 0})`], ['none', `Not found (${L.none || 0})`]]
+      .map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join('');
+    $('qfLink').value = qf.link;
+    $('qfFindLinks').hidden = !L.unchecked;
+    $('qfFindLinks').textContent = `🔎 Find company links (${L.unchecked || 0})`;
+    clearTimeout(linkPoll);
+    if (L.pending) linkPoll = setTimeout(() => { if (location.hash.startsWith('#queue') && !busy()) reload(); }, 20000);
     $('qfWork').innerHTML = WORK_TYPES.map((w) => `<button type="button" class="toggle ${qf.work.includes(w) ? 'on' : ''}" data-w="${w}" aria-pressed="${qf.work.includes(w)}">`
       + `${w[0].toUpperCase()}${w.slice(1)}<span class="n">${f.workType[w] || 0}</span></button>`).join('');
     $('qfFit').hidden = !f.withFit && !qf.minFit;
-    for (const id of ['qfSite', 'qfFit', 'qfSalary', 'qfSince', 'qfPosted']) $(id).classList.toggle('on', Boolean($(id).value));
+    for (const id of ['qfSite', 'qfFit', 'qfSalary', 'qfSince', 'qfPosted', 'qfLink']) $(id).classList.toggle('on', Boolean($(id).value));
     const where = queueStatus ? `in ${STATUS_LABEL[queueStatus]}` : 'in the whole queue';
     $('qfCount').innerHTML = filtersOn()
       ? `<b>${matched}</b> of ${plural(total, 'job')} ${esc(where)} match`
@@ -769,6 +802,7 @@
   }
 
   let qfTimer;
+  let linkPoll;
   let loadSeq = 0;
   const reload = (delay = 0) => {
     clearTimeout(qfTimer);
@@ -779,7 +813,7 @@
     if (e.key === 'Escape' && $('qfText').value) { e.preventDefault(); $('qfText').value = ''; qf.q = ''; reload(); }
   });
   $('queueFilters').addEventListener('submit', (e) => { e.preventDefault(); qf.q = $('qfText').value; reload(); });
-  for (const [id, key] of [['qfSite', 'platform'], ['qfFit', 'minFit'], ['qfSalary', 'salary'], ['qfSince', 'since'], ['qfPosted', 'posted'], ['qfSort', 'sort']]) {
+  for (const [id, key] of [['qfSite', 'platform'], ['qfFit', 'minFit'], ['qfSalary', 'salary'], ['qfSince', 'since'], ['qfPosted', 'posted'], ['qfLink', 'link'], ['qfSort', 'sort']]) {
     $(id).addEventListener('change', () => { qf[key] = $(id).value; reload(); });
   }
   $('qfWork').addEventListener('click', (e) => {
@@ -790,11 +824,20 @@
     reload();
   });
   function clearFilters() {
-    Object.assign(qf, { q: '', platform: '', work: [], minFit: '', salary: '', since: '', posted: '' });
-    for (const id of ['qfText', 'qfFit', 'qfSalary', 'qfSince', 'qfPosted']) $(id).value = '';
+    Object.assign(qf, { q: '', platform: '', work: [], minFit: '', salary: '', since: '', posted: '', link: '' });
+    for (const id of ['qfText', 'qfFit', 'qfSalary', 'qfSince', 'qfPosted', 'qfLink']) $(id).value = '';
     reload();
   }
   $('qfClear').onclick = clearFilters;
+  // LinkedIn jobs never looked up (found before this feature): look them up now, in the background
+  $('qfFindLinks').onclick = async () => {
+    $('qfFindLinks').disabled = true;
+    try {
+      const r = await api(`/api/profiles/${encodeURIComponent(queueProfile.id)}/company-links`, { method: 'POST', body: {} });
+      flash(r.queued ? `Looking up the company links of ${plural(r.queued, 'LinkedIn job')}: they show up on the cards as they're found.` : 'Nothing to look up.', false, 6000);
+      reload();
+    } catch (e) { flash(e.message, true); } finally { $('qfFindLinks').disabled = false; }
+  };
 
   // ---------------------------------------------------------------- 🗑 Clear jobs (POST /api/profiles/:id/clear)
   // Removes the jobs listed in a stage still to apply to (New, Saved, Skipped, or those three in "Everything"): the
@@ -808,7 +851,7 @@
       if (qf.q.trim()) body.q = qf.q.trim();
       if (qf.platform) body.platform = qf.platform;
       if (qf.work.length) body.work = qf.work.join(',');
-      for (const key of ['minFit', 'salary', 'since', 'posted']) if (qf[key]) body[key] = qf[key];
+      for (const key of ['minFit', 'salary', 'since', 'posted', 'link']) if (qf[key]) body[key] = qf[key];
     }
     return body;
   };
@@ -1020,18 +1063,20 @@
           ${m.tailored || m.ats ? atsSlot(m) : ''}
           ${m.tailorPending ? '<span class="pill pending" title="Auto bid: tailoring in the background, check back in a few minutes">⏳ tailoring soon</span>' : ''}
           ${m.tailorError ? `<span class="pill bad" title="${esc(m.tailorError)}">tailoring failed</span>` : ''}
+          ${linkPill(m)}
           ${m.check ? checkPill(m.check) : ''}
           ${(atsSkills(m)?.have || j.matchedSkills || j.matched || []).map((s) => `<span class="pill stack">${hl(s)}</span>`).join('')}
           ${(() => { const miss = atsSkills(m)?.miss || j.missingSkills || []; return miss.length ? `<span class="muted" title="${atsSkills(m) ? 'Skills the posting asks for that the resume you would send doesn\'t show' : ''}">lacks ${esc(miss.join(', '))}</span>` : ''; })()}
         </div>
         <div class="tags actions-row">
           <a class="btn" href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer" data-act="open">Open job ↗</a>
-          ${j.companyUrl ? `<a class="btn" href="${esc(safeUrl(j.companyUrl))}" target="_blank" rel="noopener noreferrer" data-act="open" title="The same job on the company's own careers site (the autofill extension fills its form)">Company site ↗</a>` : ''}
+          ${j.companyUrl ? `<a class="btn ${m.companyLink?.state === 'found' ? 'primary-soft' : ''}" href="${esc(safeUrl(j.companyUrl))}" target="_blank" rel="noopener noreferrer" data-act="open" title="The same job on the company's own careers site (the autofill extension fills its form)">${m.companyLink?.state === 'found' ? 'Apply on company site ↗' : 'Company site ↗'}</a>` : ''}
+          ${linkButton(m)}
           <button type="button" class="btn tailor-btn" data-act="tailor" title="Read the job description and tailor the cover letter, answers and resume to it">✨ Tailor</button>
           ${m.resume ? `<a class="btn" href="${resumeUrl(m, 'pdf')}" download title="The resume tailored for this job, ready to upload">⤓ Resume</a>` : ''}
           ${m.packet?.coverLetter ? `<a class="btn" href="${letterUrl(m, 'pdf')}" download title="The cover letter as a PDF, ready to attach">⤓ Cover letter</a>` : ''}
           ${m.status === 'new' ? '<button type="button" class="btn ghost" data-act="skip">Skip</button>' : ''}
-          <span class="meta">${esc(NEXT_STEP[m.status] || '')}</span>
+          <span class="meta">${esc(m.status === 'new' && m.companyLink?.state === 'found' ? 'Apply on the company\'s own site' : NEXT_STEP[m.status] || '')}</span>
         </div>
         ${m.check && ['new', 'saved'].includes(m.status) ? checkDetails(m.check) : ''}
         <div class="tailor-box" hidden></div>
@@ -1383,6 +1428,7 @@
       <div class="aa-job-side">
         <span class="pill chk ${v.cls}">${v.icon} ${v.label}</span>
         ${atsSlot(m)}
+        ${linkPill(m)}
         <span class="aa-how" title="${esc(c.how)}">${auto ? '🤖 can be sent for you' : `✋ you apply on ${esc(site)}`}</span>
         <div class="tags">
           ${j.companyUrl ? `<a class="btn small" href="${esc(safeUrl(j.companyUrl))}" target="_blank" rel="noopener noreferrer" data-aa="open" title="The same job on the company's own careers site">Company site ↗</a>` : `<a class="btn small" href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer" data-aa="open">Open ↗</a>`}
@@ -2525,6 +2571,13 @@
         download(letterUrl(m, el.dataset.kind === 'docx' ? 'docx' : 'pdf'));
       } else if (act === 'skip') {
         await setStatus(m.id, 'skipped');
+      } else if (act === 'find-link') {
+        el.disabled = true;
+        el.textContent = '🔎 Looking…';
+        const r = await api(`/api/matches/${encodeURIComponent(m.id)}/company-link`, { method: 'POST', body: {} });
+        const c = r.companyLink;
+        flash(c?.state === 'found' ? `Company link found (${LINK_VIA[c.via] || c.via}).` : `No company link found${c?.why ? `: ${c.why}` : '.'}`, c?.state !== 'found', 7000);
+        reload();
       }
     } catch (err) { flash(err.message, true); }
   });
@@ -2541,9 +2594,9 @@
       const { run } = await api(`/api/profiles/${encodeURIComponent(queueProfile.id)}/run`, { method: 'POST', body: {} });
       const web = run.sources?.find((x) => x.source === 'websearch');
       const webText = !web ? ''
-        : web.ok ? ` Google search: ${web.count} job pages (${web.note}).`
-          : web.pending ? ' Google search is still loading: its jobs come with the next run.'
-            : /API key/.test(web.skipped || '') ? ' Google search is off: set BRAVE_API_KEY or SERPAPI_KEY on the server.'
+        : web.ok ? ` Google search: ${web.count} job pages${web.note ? ` (${web.note})` : ''}.`
+          : web.pending ? ' Google search (Apify runs take 1–3 minutes) is still loading: its jobs come with the next "Search now" or run.'
+            : /API key/.test(web.skipped || '') ? ' Google search is off: add an Apify token (Settings → Gmail & account → Job search), or set APIFY_TOKEN, BRAVE_API_KEY or SERPAPI_KEY on the server.'
               : web.error ? ` Google search failed: ${web.error}` : '';
       const pending = (run.sources || []).filter((x) => x.pending && x.source !== 'websearch').map((x) => x.source);
       const sites = Object.entries(run.byPlatform || {}).sort((a, b) => b[1] - a[1]).slice(0, 6)
@@ -2809,12 +2862,12 @@
     const { shares, following } = await api('/api/shares');
     $('slTable').hidden = !shares.length;
     $('slList').innerHTML = shares.map((s) => `<tr class="${s.active ? '' : 'off'}" data-sl="${esc(s.id)}" data-token="${esc(s.token)}">
-      <td><b>${esc(s.scope)}</b><div class="c meta">made ${esc(since(s.createdAt))}</div></td>
+      <td><b>${esc(s.scope)}</b>${s.found ? ` <span class="sh-tag">${esc(s.found)}</span>` : ''}<div class="c meta">made ${esc(since(s.createdAt))}</div></td>
       <td class="num">${s.count}</td><td class="num">${s.views}</td><td class="num">${s.followers}</td><td class="num">${s.adds}</td>
       <td>${s.active ? '<button type="button" class="btn" data-slcopy>Copy link</button> <button type="button" class="btn danger" data-sloff>Turn off</button>' : 'off'}</td></tr>`).join('');
     $('syHead').hidden = $('syTable').hidden = !following.length;
     $('syList').innerHTML = following.map((f) => `<tr class="${f.active ? '' : 'off'}" data-token="${esc(f.token)}">
-      <td>${f.active ? `<a href="#share/${esc(f.token)}"><b>${esc(f.title)}</b></a><div class="c meta">from ${esc(f.from)}</div>` : '<b>Turned off by its owner</b>'}</td>
+      <td>${f.active ? `<a href="#share/${esc(f.token)}"><b>${esc(f.title)}</b></a>${f.found ? ` <span class="sh-tag">${esc(f.found)}</span>` : ''}<div class="c meta">from ${esc(f.from)}</div>` : '<b>Turned off by its owner</b>'}</td>
       <td class="num">${f.count}</td><td class="num">${f.fresh ? `<b>${f.fresh}</b>` : 0}</td>
       <td>${esc(f.profile || 'profile gone')}</td>
       <td>${f.lastSyncAt ? `${esc(since(f.lastSyncAt))}<div class="c meta">+${f.lastAdded}</div>` : ''}</td>
@@ -2823,15 +2876,31 @@
   async function copyText(text) {
     try { await navigator.clipboard.writeText(text); flash('Link copied: paste it to the people you want to share with.', false, 5000); } catch { flash('Copy it from the box: your browser didn\'t allow copying.', true); }
   }
+  // found time line: rolling "last n days" or between two days (in this browser's time zone)
+  const todayIso = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
+  $('slFound').onchange = () => {
+    const range = $('slFound').value === 'range';
+    $('slRange').hidden = !range;
+    if (range) {
+      $('slFrom').max = $('slTo').max = todayIso();
+      if (!$('slFrom').value && !$('slTo').value) { const d = new Date(Date.now() - 6 * 86400_000); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); $('slFrom').value = d.toISOString().slice(0, 10); $('slTo').value = todayIso(); }
+    }
+  };
+  const foundBody = () => {
+    const v = $('slFound').value;
+    if (v === 'range') return { foundFrom: $('slFrom').value, foundTo: $('slTo').value, offset: -new Date().getTimezoneOffset() };
+    return v ? { foundDays: Number(v) } : {};
+  };
   $('slCreate').onclick = async () => {
+    if ($('slFound').value === 'range' && !$('slFrom').value && !$('slTo').value) return flash('Pick at least one date, or another "Found" choice.', true);
     $('slCreate').disabled = true;
     try {
-      const { share } = await api('/api/shares', { method: 'POST', body: { profileId: $('slProfile').value } });
+      const { share } = await api('/api/shares', { method: 'POST', body: { profileId: $('slProfile').value, ...foundBody() } });
       $('slUrl').value = shareUrl(share.token);
       $('slMade').hidden = false;
       $('slNative').hidden = !navigator.share;
       $('slUrl').select();
-      flash(`Your link to ${share.scope.toLowerCase() === 'all my profiles' ? 'all your profiles' : share.scope} (${plural(share.count, 'job')} now): copy it and send it.`, false, 6000);
+      flash(`Your link to ${share.scope.toLowerCase() === 'all my profiles' ? 'all your profiles' : share.scope}${share.found ? `, jobs ${share.found}` : ''} (${plural(share.count, 'job')} now): copy it and send it.`, false, 6000);
       await loadShareLinks();
     } catch (e) { flash(e.message, true); } finally { $('slCreate').disabled = false; }
   };
@@ -2897,7 +2966,7 @@
     sv.links = d.links;
     sv.following = d.following;
     const fresh = d.links.filter((j) => !j.have).length;
-    header(d.title, `${d.mine ? 'Your share link' : `Shared by ${d.from}`} · ${plural(d.links.length, 'job')}${d.mine ? '' : ` · ${fresh} new for you`}`, [['JobLink Shared', '#shared']]);
+    header(d.title, `${d.mine ? 'Your share link' : `Shared by ${d.from}`} · ${plural(d.links.length, 'job')}${d.found ? ` ${d.found}` : ''}${d.mine ? '' : ` · ${fresh} new for you`}`, [['JobLink Shared', '#shared']]);
     const { profiles } = await api('/api/profiles');
     const own = profiles.filter((p) => p.userId === me.id);
     $('svProfile').innerHTML = own.length ? own.map((p) => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join('') : '<option value="">Create a profile first</option>';
@@ -2905,7 +2974,7 @@
     $('svSyncBar').hidden = d.mine;
     $('svSync').textContent = d.following ? '🔄 Sync now' : `🔄 Sync ${fresh ? `${fresh} new ` : ''}and keep syncing`;
     const into = d.following ? own.find((p) => p.id === d.following.profileId)?.label : '';
-    $('svFrom').textContent = d.mine ? 'This is your own share link: this is what the people you send it to see. It always shows your current jobs.'
+    $('svFrom').textContent = d.mine ? `This is your own share link: this is what the people you send it to see. It always shows your current jobs${d.found ? ` ${d.found}` : ''}.`
       : d.following ? `You sync this link into ${into || 'a profile'}: new jobs from it come into that queue by themselves. Jobs you already have are marked "yours".`
         : 'Sync it to get every job you don\'t have yet into a profile\'s queue, and the ones added later too. Or tick a few and add just those. Jobs you already have are marked "yours".';
     $('svAll').checked = false;
@@ -2914,6 +2983,7 @@
       <td><div class="t">${esc(j.title)}${j.have ? '<span class="sh-tag have">yours</span>' : ''}</div><div class="c">${esc(j.company || '')}</div></td>
       <td><div>${esc(j.location || '')}</div><div class="c">${esc(j.workType || '')}</div></td>
       <td>${esc(salaryText(j))}</td>
+      <td class="c">${j.foundAt ? `<span title="${esc(new Date(j.foundAt).toLocaleString())}">${esc(since(j.foundAt))}</span>` : ''}</td>
       <td><a href="${esc(j.url)}" target="_blank" rel="noopener noreferrer">${esc(j.platform || 'open')} ↗</a>${j.companyUrl ? `<div class="c"><a href="${esc(j.companyUrl)}" target="_blank" rel="noopener noreferrer">company form ↗</a></div>` : ''}</td></tr>`).join('');
     svPicked();
   }

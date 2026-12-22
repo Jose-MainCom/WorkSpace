@@ -247,6 +247,17 @@ function tailorAnswer(props) {
     : CLAUDE_JOB;
 }
 function chatFixture(u, init) {
+  // OpenAI Responses API + web_search (company-link.js): Birchwood's job is on its careers site; "Nowhere" gets a
+  // LinkedIn link back (never accepted)
+  if (u.host === 'api.openai.com' && u.pathname === '/v1/responses') {
+    const input = String(JSON.parse(init.body || '{}').input || '');
+    const url = /Birchwood/.test(input) ? 'https://careers.birchwood.test/jobs/react-engineer-1' : /Nowhere/.test(input) ? 'https://www.linkedin.com/jobs/view/987654321' : '';
+    const text = JSON.stringify({ url, confidence: url ? 'high' : 'low', note: url ? 'Found on the company careers site.' : 'No company page found.' });
+    return { id: 'resp_mock', object: 'response', output: [
+      { type: 'web_search_call', id: 'ws_1', status: 'completed', action: { type: 'search', query: 'job posting' } },
+      { type: 'message', id: 'msg_1', role: 'assistant', content: [{ type: 'output_text', text, annotations: url ? [{ type: 'url_citation', url, title: 'Careers', start_index: 0, end_index: 10 }] : [] }] },
+    ] };
+  }
   if (u.host === 'openrouter.ai' && u.pathname === '/api/v1/models') {
     return { data: [
       { id: 'meta-llama/llama-mock:free', name: 'Llama Mock (free)', pricing: { prompt: '0', completion: '0' }, context_length: 131072, architecture: { output_modalities: ['text'] } },
@@ -320,6 +331,22 @@ const KEY_API_FIXTURES = {
     }
     if (!/^\/v2\/acts\/[^/]+\/run-sync-get-dataset-items$/.test(u.pathname)) return { __status: 404 };
     if (/broke/.test(init.body || '')) return { __status: 402 };
+    if (u.pathname.includes('google-search-scraper')) {
+      // Google Search Results Scraper: one record per query per results page; LinkedIn queries find one more
+      // LinkedIn job on each page
+      const input = JSON.parse(init.body || '{}');
+      const out = [];
+      for (const term of String(input.queries || '').split('\n').filter(Boolean)) {
+        const li = term.includes('linkedin.com');
+        for (let page = 1; page <= (input.maxPagesPerQuery || 1); page++) {
+          const organicResults = (page === 1 ? WEB_RESULTS.filter((r) => !li || r.link.includes('linkedin.com')) : [])
+            .map((r, i) => ({ title: r.title, url: r.link, description: r.snippet, position: i + 1, type: 'organic' }));
+          if (li) organicResults.push({ title: `Birchwood Apps hiring React Engineer ${page} in Denver, CO | LinkedIn`, url: `https://www.linkedin.com/jobs/view/react-engineer-${page}-at-birchwood-apps-41000000${page}?trk=public_jobs`, description: 'Hybrid in Denver. React and TypeScript.', type: 'organic' });
+          out.push({ searchQuery: { term, page, type: 'SEARCH', countryCode: input.countryCode || 'us' }, organicResults });
+        }
+      }
+      return out;
+    }
     return [
       { id: 2507111001, title: 'Senior Frontend Engineer, React', organization: 'Cedar Analytics', url: 'https://job-boards.greenhouse.io/cedaranalytics/jobs/7701', date_posted: ago(1).slice(0, 23), locations_normalized: ['Denver, Colorado, United States'], location_type: null, source: 'greenhouse', source_type: 'ats', ai_work_arrangement: 'Remote OK', ai_salary_min_value: 140000, ai_salary_max_value: 165000, ai_salary_unit_text: 'YEAR', ai_key_skills: ['React', 'TypeScript'], ai_employment_type: ['FULL_TIME'], description_text: 'Remote in the US or in our Denver office. React and TypeScript.' },
       { id: 2507111002, title: 'Platform Engineer (Node.js)', organization: 'Bluefin Logistics', url: 'https://jobs.ashbyhq.com/bluefin/3f2e1d0c', date_posted: ago(3).slice(0, 23), locations_normalized: ['Atlanta, Georgia, United States'], location_type: null, source: 'ashby', source_type: 'ats', ai_work_arrangement: 'On-site', ai_salary_value: 60, ai_salary_unit_text: 'HOUR', ai_key_skills: ['Node.js', 'Kubernetes'], ai_employment_type: ['FULL_TIME'], description_text: 'On-site in Atlanta. Node.js services.' },
@@ -327,7 +354,9 @@ const KEY_API_FIXTURES = {
   },
 };
 
-const FIXTURES_ALL = { ...FIXTURES, ...FIXTURES_MORE, ...KEY_API_FIXTURES, 'api.anthropic.com': claudeFixture, ...Object.fromEntries(CHAT_HOSTS.map((h) => [h, chatFixture])), 'ai.example.test': customAiFixture };
+// a company careers page (company-link.js checks that an AI's link names the job)
+const careersPage = () => ({ html: '<html><head><title>React Engineer 1 - Birchwood Apps Careers</title></head><body><h1>React Engineer 1</h1><p>Birchwood Apps, Denver CO</p></body></html>' });
+const FIXTURES_ALL = { 'careers.birchwood.test': careersPage, ...FIXTURES, ...FIXTURES_MORE, ...KEY_API_FIXTURES, 'api.anthropic.com': claudeFixture, ...Object.fromEntries(CHAT_HOSTS.map((h) => [h, chatFixture])), 'ai.example.test': customAiFixture };
 
 /** Every request the mock answered: { host, method, url, body } — lets tests count API calls. */
 export const mockCalls = [];

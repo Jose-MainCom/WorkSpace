@@ -18,6 +18,7 @@ import { shareJobs, withSharedPrefs, sharedPrefs } from './shared-links.js';
 import { syncFollowed } from './share-links.js';
 import { appliedKeys, appliedBefore } from './applied.js';
 import { atsFor, withAtsFit } from './ats-score.js';
+import { wantsLink, perRun as linksPerRun, resolveCompanyLinks, resolveSoon } from './company-link.js';
 
 export const MATCH_STATUSES = ['new', 'saved', 'applied', 'interview', 'offer', 'rejected', 'skipped'];
 const KEEP_PER_PROFILE = 1000;
@@ -93,7 +94,7 @@ export async function runProfile(profileId, { cache = null, waitMs = 60_000, rea
       depth: opts.depth,
       // where the found jobs' links go, e.g. { ziprecruiter: 12, indeed: 8, greenhouse: 5 }
       byPlatform: found.reduce((o, j) => { const k = j.platform || j.source; o[k] = (o[k] || 0) + 1; return o; }, {}),
-      sources: status.map((s) => ({ source: s.source, ok: s.ok, count: s.count, skipped: s.skipped, pending: s.pending, error: s.error, note: s.note })),
+      sources: status.map((s) => ({ source: s.source, ok: s.ok, count: s.count, cached: s.cached || undefined, skipped: s.skipped, pending: s.pending, error: s.error, note: s.note })),
     };
     profiles.update(profileId, {
       lastRun: summary,
@@ -168,8 +169,12 @@ export function queueJobs(profile, jobs, { runAt = new Date().toISOString(), rea
   // Auto bid: the best new matches of a search get their letter (and resume) tailored in the background.
   const autoTailor = ['letter', 'all'].includes(profile.auto?.tailor) && ['schedule', 'manual', 'gmail'].includes(reason)
     ? Math.min(profile.auto.tailorMax || 5, 20) : 0;
+  // LinkedIn jobs: the company's own application link is looked up in the background (company-link.js)
+  let linkLeft = ['schedule', 'manual', 'gmail', 'import', 'share'].includes(reason) ? linksPerRun() : 0;
   for (const [rank, job] of fresh.slice(0, limit).entries()) {
     const { description, ...slim } = job;
+    const lookLink = linkLeft > 0 && wantsLink(job);
+    if (lookLink) linkLeft--;
     const pending = rank < autoTailor;
     // the listing's full text, when the source gave more than a snippet (boards, SerpApi, Remotive…)
     const full = rank < Math.max(DESCRIBE_PER_RUN(), autoTailor) && String(description || '').length > 400
@@ -190,10 +195,12 @@ export function queueJobs(profile, jobs, { runAt = new Date().toISOString(), rea
       packet: applicationPacket(profile, job),
       foundBy: reason,
       ...(full && { description: full }),
+      ...(lookLink && { companyLink: { state: 'pending', from: 'linkedin', at: runAt } }),
       ...(pending && { tailorPending: profile.auto.tailor, description: full || cleanDescription(description).slice(0, MAX_DESCRIPTION) }),
     }));
   }
   trim(profile.id);
+  if (added.some((m) => m.companyLink?.state === 'pending')) resolveSoon(); // LinkedIn jobs' company links, in the background
   return { added, fresh, skippedApplied };
 }
 
@@ -244,6 +251,9 @@ export async function tick({ deadline = Infinity, ...opts } = {}) {
     // Auto bid: tailor what the runs marked, while there is time.
     const t = await tailorPendingMatches({ deadline });
     if (t) console.log(`[auto bid] tailored ${t} job${t === 1 ? '' : 's'}`);
+    // LinkedIn jobs still waiting for their company link
+    const l = await resolveCompanyLinks({ deadline }).catch((e) => { console.warn(`[company link] ${e.message}`); return { done: 0 }; });
+    if (l.done) console.log(`[company link] ${l.found} of ${l.done} found`);
   } finally {
     ticking = false;
   }

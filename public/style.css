@@ -532,6 +532,10 @@ mark.hl { background: var(--warn-line); color: inherit; padding: 0 1px; border-r
 .tb-resume-out pre { margin-top: 8px; max-height: 420px; overflow: auto; }
 .pill.pending { background: var(--warn-tint); color: var(--warn); border-color: var(--warn-line); }
 .pill.bad { background: var(--err-tint); color: var(--err); border-color: var(--err-line); }
+.pill.clink { background: var(--ok-tint); color: var(--ok); border-color: var(--ok-line); }
+.pill.clink b { display: inline-block; font-size: 10px; line-height: 1; padding: 2px 3px; margin-right: 3px; border-radius: 3px; background: #0a66c2; color: #fff; font-weight: 700; }
+.pill.clink.ai { background: var(--accent-soft); color: var(--accent-2); border-color: var(--accent-line); }
+.pill.muted { color: var(--muted); }
 
 .tb-desc-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; }
 
@@ -896,6 +900,11 @@ button.aa-tile:hover { border-color: var(--line-2); }
 .sl-made { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; padding: 10px 12px; background: var(--ok-soft); border-radius: var(--radius-sm); }
 .sl-made input { flex: 1 1 320px; width: auto; font-family: ui-monospace, monospace; font-size: 13px; }
 #slTable, #syTable { margin-top: 14px; }
+#sharePanel .row > .field.go { flex: 0 0 auto; }
+#sharePanel .row > .field { flex-basis: 180px; }
+#sharePanel .row > #slRange { flex: 1 1 320px; }
+#slRange .inline { flex-wrap: nowrap; align-items: center; }
+#slRange input { width: auto; min-width: 0; flex: 1 1 130px; }
 #syHead { margin-top: 14px; justify-content: space-between; }
 #slTable tr.off, #syTable tr.off { opacity: .5; }
 .x-status { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; margin-top: 10px; }

@@ -431,6 +431,7 @@
           <option value="">Posted any time</option><option value="1">Posted in the last 24 h</option><option value="3">Posted in the last 3 days</option>
           <option value="7">Posted in the last 7 days</option><option value="14">Posted in the last 14 days</option><option value="30">Posted in the last 30 days</option>
         </select>
+        <select id="qfLink" aria-label="Company link" title="LinkedIn jobs: the company's own application link, found on its job board / career site or by OpenAI" hidden></select>
         <label class="qf-sort">Sort
           <select id="qfSort">
             <option value="best">Best match</option><option value="found">Recently found</option><option value="posted">Recently posted</option>
@@ -440,6 +441,7 @@
       </div>
       <div class="qf-status"><span id="qfCount" class="meta" aria-live="polite"></span>
         <button type="button" class="btn ghost small" id="qfClear" hidden>Clear filters</button>
+        <button type="button" class="btn small" id="qfFindLinks" hidden title="LinkedIn jobs found before company links were looked up: find them on the company's own site (board, career sites via Apify, then OpenAI web search)">🔎 Find company links</button>
         <button type="button" class="btn small danger qf-clearjobs" id="clearJobsBtn" hidden
           title="Remove the jobs listed in this stage from the queue (never applied ones)">🗑 Clear jobs</button></div>
     </form>
@@ -680,10 +682,24 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
           them too. The link shows listings only (title, company, links, place, pay) and your first name: never your statuses,
           notes, letters or email. Turn it off any time.</p>
         <div class="row">
-          <div class="field"><label for="slProfile">Jobs from</label>
-            <div class="inline"><select id="slProfile"></select>
-              <button type="button" class="primary" id="slCreate">Get share link</button></div></div>
+          <div class="field"><label for="slProfile">Jobs from</label><select id="slProfile"></select></div>
+          <div class="field"><label for="slFound">Found</label>
+            <select id="slFound">
+              <option value="">Any time</option>
+              <option value="1">In the last 24 hours</option>
+              <option value="3">In the last 3 days</option>
+              <option value="7">In the last 7 days</option>
+              <option value="14">In the last 14 days</option>
+              <option value="30">In the last 30 days</option>
+              <option value="90">In the last 90 days</option>
+              <option value="range">Between dates…</option>
+            </select></div>
+          <div class="field" id="slRange" hidden><label for="slFrom">From – to</label>
+            <div class="inline"><input type="date" id="slFrom" aria-label="Found from"> <span class="meta">–</span>
+              <input type="date" id="slTo" aria-label="Found until"></div></div>
+          <div class="field go"><label>&nbsp;</label><button type="button" class="primary" id="slCreate">Get share link</button></div>
         </div>
+        <p class="meta" id="slFoundHint">"In the last …" links keep rolling: older finds drop off, new ones join. Leave a date empty for an open end.</p>
         <div class="sl-made" id="slMade" hidden>
           <input id="slUrl" readonly aria-label="Share link">
           <button type="button" class="btn" id="slCopy">Copy link</button>
@@ -755,7 +771,7 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
         <button type="button" class="btn" id="svAdd" disabled>Add selected once</button>
       </div>
       <div class="site-table-wrap"><table class="site-table sh-table">
-        <thead><tr><th></th><th>Job</th><th>Where</th><th>Pay</th><th>Link</th></tr></thead>
+        <thead><tr><th></th><th>Job</th><th>Where</th><th>Pay</th><th>Found</th><th>Link</th></tr></thead>
         <tbody id="svList"></tbody>
       </table></div>
     </div>

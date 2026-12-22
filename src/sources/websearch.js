@@ -19,6 +19,13 @@
 // (Settings → Gmail & account, src/user-keys.js) comes before the server's keys for their searches.
 //   brave   BRAVE_API_KEY    api.search.brave.com — about $5 of free credit a month (~1,000 queries)
 //   serpapi SERPAPI_KEY      serpapi.com engine=google — shares the 250/month free plan with Google Jobs
+//   apify   APIFY_TOKEN      Apify's Google Search Results Scraper actor (apify~google-search-scraper, through Apify's
+//                            official API; 2026-12-22 user request "more LinkedIn job posts with the Apify API"): every
+//                            planned query in ONE run (one per page count), billed per results page (from $1.80 per
+//                            1,000 pages, Apify credit). LinkedIn queries read WEB_SEARCH_LINKEDIN_PAGES pages (5).
+//                            Still only Google's result titles/links/snippets: LinkedIn pages are never opened, and
+//                            LinkedIn scraper actors stay refused (key-apis.js apifyActor). APIFY_WEB_SEARCH=off turns
+//                            it off; APIFY_SEARCH_MAX_PAGES (150) caps the pages of one search.
 // Google's own Custom Search JSON API is closed to new users and shuts down on 2027-01-01.
 
 import { getJson, sleep } from './http.js';
@@ -36,6 +43,21 @@ export const SITE_GROUPS = {
 };
 
 const RECENCY = (days) => (!days ? 'm' : days <= 1 ? 'd' : days <= 7 ? 'w' : days <= 31 ? 'm' : 'y');
+// Google lists a job page a day or two after it is posted (LinkedIn's especially): a 24-hour search for "past 24
+// hours" found almost nothing (2026-12-22). Web searches look back WEB_SEARCH_LAG_DAYS (2) days more than the search's
+// window; filterJobs still drops jobs whose snippet dates them ("3 days ago") older than the window.
+const lagDays = () => Math.min(Math.max(Number(process.env.WEB_SEARCH_LAG_DAYS ?? 2) || 0, 0), 14);
+/** The search engines' date window for a search's `days`: { n (days, 0 = a month), letter (d|w|m|y), qdr ('d3', 'm'…), brave }. */
+export function googleWindow(days, now = Date.now()) {
+  const n = days ? Math.round(days) + lagDays() : 0;
+  const ymd = (t) => new Date(t).toISOString().slice(0, 10);
+  return {
+    n,
+    letter: RECENCY(n),
+    qdr: n && n <= 60 ? `d${n}` : RECENCY(n),
+    brave: n ? `${ymd(now - n * 86400_000)}to${ymd(now)}` : BRAVE_FRESHNESS.m,
+  };
+}
 const BRAVE_FRESHNESS = { d: 'pd', w: 'pw', m: 'pm', y: 'py' };
 
 const PROVIDERS = {
@@ -43,7 +65,7 @@ const PROVIDERS = {
     key: 'BRAVE_API_KEY',
     async search(q, { country, page, recency, key, http }) {
       const qs = new URLSearchParams({
-        q, count: '20', offset: String(page), search_lang: 'en', freshness: BRAVE_FRESHNESS[recency],
+        q, count: '20', offset: String(page), search_lang: 'en', freshness: recency.brave,
         country: country ? country.toUpperCase() : 'ALL',
       });
       const d = await getJson(`https://api.search.brave.com/res/v1/web/search?${qs}`, {
@@ -60,22 +82,77 @@ const PROVIDERS = {
     key: 'SERPAPI_KEY',
     async search(q, { country, page, recency, key, http }) {
       const qs = new URLSearchParams({
-        engine: 'google', q, hl: 'en', num: '10', start: String(page * 10), tbs: `qdr:${recency}`, api_key: key,
+        engine: 'google', q, hl: 'en', num: '10', start: String(page * 10), tbs: `qdr:${recency.qdr}`, api_key: key,
       });
       if (country) qs.set('gl', country);
       const d = await getJson(`https://serpapi.com/search.json?${qs}`, { timeoutMs: 30000, ...http });
       return (d.organic_results || []).map((r) => ({ title: r.title, link: r.link, snippet: r.snippet, date: r.date }));
     },
   },
+  apify: { key: 'APIFY_TOKEN', batch: true }, // apifySearch below: all queries in one actor run
 };
+
+export const APIFY_SEARCH_ACTOR = 'apify~google-search-scraper';
+const ORDER = ['brave', 'serpapi', 'apify'];
+const usable = (p) => p !== 'apify' || !/^(off|0|false|no)$/i.test(String(process.env.APIFY_WEB_SEARCH || ''));
 
 /** The search API a search uses: the customer's own key first, else the server's (WEB_SEARCH_PROVIDER, or the first with a key). */
 export function webProvider(opts) {
-  const own = ['brave', 'serpapi'].find((p) => opts?.[KEYS]?.[PROVIDERS[p].key]);
+  const own = ORDER.find((p) => usable(p) && opts?.[KEYS]?.[PROVIDERS[p].key]);
   if (own) return own;
   const want = String(process.env.WEB_SEARCH_PROVIDER || '').toLowerCase();
-  if (want && PROVIDERS[want] && process.env[PROVIDERS[want].key]) return want;
-  return ['brave', 'serpapi'].find((p) => process.env[PROVIDERS[p].key]) || null;
+  if (want && PROVIDERS[want] && usable(want) && process.env[PROVIDERS[want].key]) return want;
+  return ORDER.find((p) => usable(p) && process.env[PROVIDERS[p].key]) || null;
+}
+
+const normQ = (q) => String(q || '').toLowerCase().replace(/\s+/g, ' ').trim();
+/**
+ * Apify's Google Search Results Scraper: the planned queries in one run per page count (input `queries` = one per line,
+ * `maxPagesPerQuery`, `quickDateRange` qdr value; output = one record per results page: searchQuery.term +
+ * organicResults [{title, url, description}]). Returns { results: [{ title, link, snippet, group }], pages, errors }.
+ */
+export async function apifySearch(tasks, { country, recency, key, http, maxPages }) {
+  const { apifyActor } = await import('./key-apis.js'); // loaded late: a static import makes a module cycle
+  const { actor, error } = apifyActor(process.env.APIFY_SEARCH_ACTOR || APIFY_SEARCH_ACTOR);
+  if (error) throw new Error(error);
+  const take = [];
+  let pages = 0;
+  for (const t of tasks) {
+    if (pages + t.pages > maxPages) continue;
+    pages += t.pages;
+    take.push(t);
+  }
+  const groupOf = new Map(take.map((t) => [normQ(t.sent), t.group]));
+  const byPages = new Map();
+  for (const t of take) byPages.set(t.pages, [...(byPages.get(t.pages) || []), t]);
+  // on Vercel a function ends after 60 s: a longer run would be billed and its answer lost
+  const secs = process.env.VERCEL ? 45 : 150;
+  const qs = new URLSearchParams({ timeout: String(secs), clean: 'true' });
+  const runs = await Promise.allSettled([...byPages].map(([n, list]) => {
+    const input = { queries: list.map((t) => t.sent).join('\n'), maxPagesPerQuery: n, languageCode: 'en', mobileResults: false, quickDateRange: /\d/.test(recency.qdr) ? recency.qdr : `${recency.qdr}1` };
+    if (country) input.countryCode = country.toLowerCase();
+    return getJson(`https://api.apify.com/v2/acts/${encodeURIComponent(actor)}/run-sync-get-dataset-items?${qs}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+      timeoutMs: (secs + 10) * 1000,
+      retries: 0, // a rerun is billed again
+      ...http,
+    });
+  }));
+  const results = [];
+  const errors = [];
+  for (const r of runs) {
+    if (r.status === 'rejected') { errors.push(r.reason?.message || String(r.reason)); continue; }
+    const recs = Array.isArray(r.value) ? r.value : r.value?.items || [];
+    for (const rec of recs) {
+      const group = groupOf.get(normQ(rec?.searchQuery?.term)) || '';
+      for (const o of rec?.organicResults || []) {
+        if (o?.url) results.push({ title: o.title || '', link: o.url, snippet: o.description || '', date: o.date, group });
+      }
+    }
+  }
+  return { results, pages, queries: take.length, skipped: tasks.length - take.length, errors, actor, records: runs.reduce((n, r) => n + (r.status === 'fulfilled' && Array.isArray(r.value) ? r.value.length : 0), 0) };
 }
 
 // "Go", "C", "R", "Next" alone match far too much: search for "go developer" instead.
@@ -255,9 +332,9 @@ export const websearch = {
   needsKey: true,
   wideOnly: true,
   enabled: (opts) => Boolean(webProvider(opts)),
-  keyHint: 'BRAVE_API_KEY or SERPAPI_KEY',
+  keyHint: 'BRAVE_API_KEY, SERPAPI_KEY or APIFY_TOKEN',
   cacheKey: (o) => `${o.deep ? 'deep' : 'wide'}|${o.days || ''}|${o.workTypes?.join(',') || ''}|${(o.platforms || []).join(',')}`
-    + `|${process.env.WEB_SEARCH_SITES || ''}|${process.env.WEB_SEARCH_MAX_QUERIES || ''}|${[...(o.blockSites || [])].sort().join(',')}`,
+    + `|${process.env.WEB_SEARCH_SITES || ''}|${process.env.WEB_SEARCH_MAX_QUERIES || ''}|${[...(o.blockSites || [])].sort().join(',')}|${webProvider(o) || ''}`,
   async fetch(opts) {
     const provider = webProvider(opts);
     const api = PROVIDERS[provider];
@@ -270,8 +347,35 @@ export const websearch = {
       deepPages: clampPages(process.env.WEB_SEARCH_DEEP_PAGES, 3),
     });
     const budget = queryBudget(opts, provider);
-    const recency = RECENCY(opts.days);
+    const recency = googleWindow(opts.days);
     const country = opts.country || '';
+    const sent = (t) => (t.group === 'linkedin' ? t.q + excludeWordsQuery() : t.q);
+
+    if (api.batch) {
+      // Apify: everything in one run; LinkedIn's queries read deeper (results pages are cheap there)
+      const liPages = clampPages(process.env.WEB_SEARCH_LINKEDIN_PAGES, 5);
+      const maxPages = Math.min(Math.max(Number(process.env.APIFY_SEARCH_MAX_PAGES) || 150, 1), 500);
+      const plan = tasks.slice(0, budget).map((t) => ({ ...t, sent: sent(t), pages: t.group === 'linkedin' ? Math.max(t.pages, liPages) : t.pages }));
+      const r = await apifySearch(plan, { country, recency, key, http, maxPages });
+      const items = [];
+      const seen = new Set();
+      for (const x of r.results) {
+        if (!jobPageSite(x.link)) continue;
+        const k = cleanJobUrl(x.link);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        items.push({ ...x, group: x.group || jobPageSite(x.link) });
+      }
+      console.log(`[websearch] Apify ${r.actor}: ${r.queries} queries, ${r.pages} pages asked, ${r.records} pages back, ${r.results.length} results, `
+        + `${items.length} job pages (${items.filter((x) => jobPageSite(x.link) === 'linkedin').length} LinkedIn), window ${recency.qdr}${r.errors.length ? `; errors: ${r.errors.join(' | ')}` : ''}`);
+      if (!items.length && r.errors.length) throw new Error(r.errors[0]);
+      const li = items.filter((x) => jobPageSite(x.link) === 'linkedin').length;
+      const note = `${r.queries} Google ${r.queries === 1 ? 'query' : 'queries'} (${r.pages} result pages, last ${recency.n || 30} days) via Apify${own ? ' (your token)' : ''}${opts.deep ? ' (deep)' : ''}`
+        + `: ${r.results.length} results, ${items.length} job pages, ${li} LinkedIn`
+        + (tasks.length > r.queries ? `, ${tasks.length - r.queries} more skipped at the limit` : '')
+        + (r.errors.length ? `; ${r.errors.length} run${r.errors.length === 1 ? '' : 's'} failed (${r.errors[0]})` : '');
+      return { items, note };
+    }
 
     const items = [];
     const seen = new Set();
@@ -285,7 +389,7 @@ export const websearch = {
         let res;
         queries++;
         try {
-          res = await api.search(group === 'linkedin' ? q + excludeWordsQuery() : q, { country, page, recency, key, http });
+          res = await api.search(sent({ group, q }), { country, page, recency, key, http });
         } catch (e) {
           errors.push(`${group}: ${e.message}`);
           return;

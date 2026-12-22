@@ -92,7 +92,7 @@ for (const [provider, host] of [['brave', 'api.search.brave.com'], ['serpapi', '
     assert.equal(calls.length, 5, 'one query per site group (pages stop when a page comes back short)');
     if (provider === 'brave') {
       assert.match(new URL(calls[0].url).searchParams.get('q'), /^site:linkedin\.com\/jobs\/view /);
-      assert.match(calls[0].url, /freshness=pw/);
+      assert.match(calls[0].url, /freshness=\d{4}-\d{2}-\d{2}to\d{4}-\d{2}-\d{2}/, '7 days + 2 (Google lists job pages late)');
       assert.match(calls[0].url, /country=US/);
     } else {
       assert.match(calls[0].url, /engine=google&/);
@@ -265,4 +265,15 @@ test('.NET and C# are searched as job-title phrases (Google drops the dot in ".n
 test('sources removed on 2026-12-21 (JSearch, ZipRecruiter API, USAJOBS, Findwork) are ignored, not an error', () => {
   assert.deepEqual(buildOptions({ stack: 'react', sources: 'jsearch,serpapi,findwork' }).sources, ['serpapi']);
   assert.throws(() => buildOptions({ stack: 'react', sources: 'nosuchsource' }), /Unknown source/);
+});
+
+test('web searches look back 2 days more than the search window (Google lists job pages late)', async () => {
+  const { googleWindow } = await import('../src/sources/websearch.js');
+  const now = Date.parse('2026-12-22T12:00:00Z');
+  assert.deepEqual(googleWindow(1, now), { n: 3, letter: 'w', qdr: 'd3', brave: '2026-12-19to2026-12-22' });
+  assert.equal(googleWindow(7, now).qdr, 'd9');
+  assert.deepEqual(googleWindow(0, now), { n: 0, letter: 'm', qdr: 'm', brave: 'pm' });
+  process.env.WEB_SEARCH_LAG_DAYS = '0';
+  assert.equal(googleWindow(1, now).qdr, 'd1');
+  delete process.env.WEB_SEARCH_LAG_DAYS;
 });
