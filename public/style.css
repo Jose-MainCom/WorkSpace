@@ -1053,3 +1053,4 @@ body.loading .topbar::after { content: ''; position: absolute; left: 0; right: 0
 .ats-checks li.warn span { color: var(--warn); }
 .site-msg.warn { background: var(--warn-tint); border: 1px solid var(--warn-line); border-radius: 8px; padding: 8px 10px; color: var(--text); }
 .site-msg.warn ul { margin: 4px 0 0; padding-left: 18px; }
+.pill.applied-before { background: var(--panel-3); color: var(--muted); border: 1px solid var(--line-2); }

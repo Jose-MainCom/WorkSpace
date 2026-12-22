@@ -283,6 +283,15 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   dates, `resumeReadability` (little text = scanned, garbled chars, s p a c e d letters, run-together words, no
   section headings, no email; also returned by `POST /api/resume/parse` as `readability` -> editor warning). Chip
   "· ⚠ n", Tailor box list. test/ats-score.test.js
+- `src/applied.js` — applied before (2026-12-22 user request "Don't search job links that you've already applied
+  before"): `wasApplied` (status applied/interview/offer/rejected or appliedAt), `jobKeys` (url, companyUrl, apply
+  links (normalizeUrl), title|company, `roleKey` = company without Inc/LLC… + sorted title words without "(Remote)"-style
+  notes; level words kept: Senior ≠ Junior), `appliedKeys(userId)` = every profile's applied jobs + `user.appliedKeys`
+  (never sent; `rememberApplied` before deleteProfile / cleanOrphans remove applied jobs, ≤ MAX_APPLIED_KEYS 6000).
+  autopilot `queueJobs` skips them (not for reason 'added'; `skippedApplied` in the run summary + "Search now" flash),
+  `newJobsCount` too; server `/api/search` marks `appliedBefore` on a copy (+ count), the CSV leaves them out; Find
+  jobs hides them behind `#appliedToggle` ("✓ applied before" pill when shown). importJobs already skips any job the
+  owner has. test/applied.test.js
 - `src/apply-check.js` — ⚡ Auto apply (Review & apply): `applyCheck(profile, match)` -> `match.check` {level ready|review|
   blocked, blockers, warnings (`SOFT_WARNINGS` skills/shortdesc still = ready; years, worktype, location, salary, clearance, citizenship, sponsorship, degree,
   certification, travel, language, shift, drug), study, how (where/how to apply per site)}. Saving a profile (PUT) re-fits its new/saved jobs (`refitJob`, resume

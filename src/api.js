@@ -104,6 +104,7 @@ import { setupWarnings } from './platform.js';
 import { keysView, saveKeys, testKey, refreshQuotas } from './user-keys.js';
 import { filterMatches, sortMatches, facets, hasFilters } from './queue-filter.js';
 import { atsUpdate, resumeReadability } from './ats-score.js';
+import { rememberApplied } from './applied.js';
 import { parseJob, tailorMatch, saveTailored, tailorView, saveTailorSettings, testTailor, listModels, loadDescription, cleanDescription, jobFromFields, MAX_DESCRIPTION, refreshedRulesResume, refitJob, findCompanyForm, autoFormOf, tailorSettings, addedSkillLimit, withSkillLimit, resumeRules } from './tailor.js';
 import { resumePdf, resumeDocx, resumePlainText, letterPdf, letterDocx, letterPlainText } from './resume-doc.js';
 import { platformOf, normalizeUrl } from './normalize.js';
@@ -1015,6 +1016,8 @@ function confirmPatch(item, confirm = [], unconfirm = []) {
  */
 function deleteProfile(p) {
   const { users, profiles, matches, shares } = getDb();
+  // its applied jobs stay out of later searches after it's gone
+  rememberApplied(matches.filter((x) => x.profileId === p.id));
   profiles.remove(p.id);
   const jobs = matches.removeWhere((x) => x.profileId === p.id);
   const links = shares.removeWhere((s) => s.profileId === p.id);

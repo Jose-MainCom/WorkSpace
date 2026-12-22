@@ -2493,7 +2493,7 @@
       const pending = (run.sources || []).filter((x) => x.pending && x.source !== 'websearch').map((x) => x.source);
       const sites = Object.entries(run.byPlatform || {}).sort((a, b) => b[1] - a[1]).slice(0, 6)
         .map(([k, n]) => `${PLATFORM[k] || k} ${n}`).join(', ');
-      flash(`Found ${run.found} matching jobs${sites ? ` (${sites})` : ''}, ${run.added} new in the queue.${webText}`
+      flash(`Found ${run.found} matching jobs${sites ? ` (${sites})` : ''}, ${run.added} new in the queue${run.skippedApplied ? ` (${run.skippedApplied} you applied to before left out)` : ''}.${webText}`
         + (pending.length ? ` Still loading: ${pending.join(', ')} (next run picks them up).` : ''), false, 20000);
       queueStatus = 'new';
       counts();

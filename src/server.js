@@ -26,6 +26,7 @@ import { ALL_SOURCES, REMOTE_ONLY } from './sources/index.js';
 import { getStore, parseSiteRef, siteId } from './sites.js';
 import { checkBoard, guessCompany, warmBoards } from './sources/boards.js';
 import { handleApi } from './api.js';
+import { appliedKeys, appliedBefore } from './applied.js';
 import { startGmailSync, gmailPass } from './gmail.js';
 import { googleConfigured } from './google.js';
 import { parseCookies, readSession, userFromToken, ensureAdmin, useSharedSecret, COOKIE } from './auth.js';
@@ -299,9 +300,17 @@ async function handle(req, res) {
       if (e instanceof UserError) return send(res, 400, { error: e.message });
       throw e;
     }
-    const result = await search(opts, user);
+    let result = await search(opts, user);
+    // jobs this person applied to before (any profile): marked, hidden by the page unless asked; never in the CSV
+    if (user) {
+      const keys = appliedKeys(user.id);
+      let n = 0;
+      const jobs = result.jobs.map((j) => (appliedBefore(j, keys) ? (n++, { ...j, appliedBefore: true }) : j));
+      result = { ...result, jobs, appliedBefore: n }; // a copy: the search result is shared by everyone asking the same
+      if (url.pathname.endsWith('.csv')) result.jobs = jobs.filter((j) => !j.appliedBefore);
+    }
     if (url.pathname.endsWith('.csv')) {
-      const name = `jobs-${opts.stack.join('-').replace(/[^a-z0-9-]/gi, '')}-${new Date().toISOString().slice(0, 10)}.csv`;
+      const name = `jobs-${(opts.titles.length ? opts.titles : opts.stack).join('-').replace(/[^a-z0-9-]/gi, '')}-${new Date().toISOString().slice(0, 10)}.csv`;
       return send(res, 200, jobsToCsv(result.jobs), {
         'Content-Type': 'text/csv; charset=utf-8',
         'Content-Disposition': `attachment; filename="${name}"`,

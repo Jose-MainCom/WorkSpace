@@ -358,7 +358,11 @@
   function renderResults() {
     const data = lastResult;
     const q = $('quick').value.trim().toLowerCase();
-    let jobs = data.jobs.slice();
+    // jobs you applied to before (any profile) are hidden unless you ask to see them
+    const applied = data.jobs.filter((j) => j.appliedBefore).length;
+    $('appliedToggle').hidden = !applied;
+    $('appliedToggle').textContent = showApplied ? `Hide the ${applied} you applied to before` : `${applied} you applied to before are hidden (show them)`;
+    let jobs = data.jobs.filter((j) => showApplied || !j.appliedBefore);
     if (q) jobs = jobs.filter((j) => `${j.title} ${j.company} ${j.location}`.toLowerCase().includes(q));
     const sort = $('sort').value;
     if (sort === 'newest') jobs.sort((a, b) => (Date.parse(b.postedAt) || 0) - (Date.parse(a.postedAt) || 0));
@@ -369,7 +373,7 @@
 
     $('count').textContent = jobs.length;
     $('countLabel').textContent = jobs.length === 1 ? 'job' : 'jobs';
-    $('fetched').textContent = q ? `(of ${data.count} matching)` : `matched out of ${data.fetched} scanned`;
+    $('fetched').textContent = q ? `(of ${data.count - (showApplied ? 0 : applied)} matching)` : `matched out of ${data.fetched} scanned`;
 
     const SOURCE_LABEL = { boards: 'company boards', websearch: 'Google search', fantastic: 'Active Jobs DB', jooble: 'Jooble', apify: 'Apify' };
     $('sources').innerHTML = data.status.map((s) => {
@@ -382,7 +386,9 @@
     }).join('');
 
     if (!jobs.length) {
-      $('list').innerHTML = `<div class="empty">No jobs matched. Try more stack items, "Any of them", more work types, or a wider salary range.</div>`;
+      $('list').innerHTML = applied && !showApplied && !q
+        ? `<div class="empty">Every job found is one you applied to before (${applied}). Try other job titles or skills, or a wider search.</div>`
+        : `<div class="empty">No jobs matched. Try more job titles or stack items, "Any of them", more work types, or a wider salary range.</div>`;
       return;
     }
     $('list').innerHTML = jobs.map((j) => {
@@ -403,6 +409,8 @@
         </div>
         <div class="tags">
           <span class="pill ${esc(j.workType)}">${esc(j.workType)}</span>
+          ${j.appliedBefore ? '<span class="pill applied-before" title="You applied to this job before (in one of your profiles)">✓ applied before</span>' : ''}
+          ${j.matchedTitle ? `<span class="pill title" title="Its title matches this job title">${esc(j.matchedTitle)}</span>` : ''}
           ${(j.matchedSkills || j.matched || []).map((m) => `<span class="pill stack">${esc(m)}</span>`).join('')}
         </div>
         ${gaps ? `<div class="missing">${esc(gaps)}</div>` : ''}
@@ -410,6 +418,8 @@
     }).join('');
   }
   $('quick').addEventListener('input', () => lastResult && renderResults());
+  let showApplied = false;
+  $('appliedToggle').addEventListener('click', () => { showApplied = !showApplied; if (lastResult) renderResults(); });
 
   // ---------------------------------------------------------------- job sites (company boards DB)
   let sites = [];

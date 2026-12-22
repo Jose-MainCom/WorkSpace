@@ -16,6 +16,7 @@ import { nextRun } from './schedule.js';
 import { ALL_SOURCES } from './sources/index.js';
 import { shareJobs, withSharedPrefs, sharedPrefs } from './shared-links.js';
 import { syncFollowed } from './share-links.js';
+import { appliedKeys, appliedBefore } from './applied.js';
 
 export const MATCH_STATUSES = ['new', 'saved', 'applied', 'interview', 'offer', 'rejected', 'skipped'];
 const KEEP_PER_PROFILE = 1000;
@@ -74,7 +75,7 @@ export async function runProfile(profileId, { cache = null, waitMs = 60_000, rea
     const found = filterJobs(raw, opts);
     try { shareJobs(found, owner); } catch (e) { console.warn(`[shared] ${e.message}`); }
 
-    const { added, fresh } = queueJobs(profile, found, { runAt: startedAt, reason, limit: profile.auto?.maxPerRun || 25 });
+    const { added, fresh, skippedApplied } = queueJobs(profile, found, { runAt: startedAt, reason, limit: profile.auto?.maxPerRun || 25 });
     // share links the owner syncs into this profile: their new jobs too
     let synced = 0;
     try { if (owner?.syncs?.length) synced = syncFollowed(owner, { profileId }).reduce((n, r) => n + (r.added || 0), 0); } catch (e) { console.warn(`[sync] ${e.message}`); }
@@ -86,6 +87,7 @@ export async function runProfile(profileId, { cache = null, waitMs = 60_000, rea
       added: added.length,
       synced,
       skippedKnown: found.length - fresh.length,
+      skippedApplied, // applied to before (any profile): never queued again
       wide: opts.wide,
       depth: opts.depth,
       // where the found jobs' links go, e.g. { ziprecruiter: 12, indeed: 8, greenhouse: 5 }
@@ -135,22 +137,28 @@ async function fetchForRun(profile, opts, { cache, waitMs, reason, owner }) {
 /** How many of these jobs the profile's queue doesn't have yet. */
 function newJobsCount(profile, jobs) {
   const known = knownKeys(profile);
-  return jobs.filter((j) => !known.has(normalizeUrl(j.url)) && !known.has(titleKey(j))).length;
+  const applied = appliedKeys(profile.userId);
+  return jobs.filter((j) => !known.has(normalizeUrl(j.url)) && !known.has(titleKey(j)) && !appliedBefore(j, applied)).length;
 }
 
 /**
  * Put jobs (already filtered and in best-first order) into a profile's apply queue, skipping any it
  * already has (same link, or same title + company) or cleared. Used by searches and by the Gmail alert import.
- * Returns { added: [match], fresh: [job] } (fresh = every job not queued before, even past `limit`).
+ * Returns { added: [match], fresh: [job], skippedApplied } (fresh = every job not queued before, even past `limit`;
+ * skippedApplied = jobs left out because the person applied to them before, in any profile).
  */
 export function queueJobs(profile, jobs, { runAt = new Date().toISOString(), reason = 'schedule', limit = Infinity } = {}) {
   const { matches } = getDb();
   const known = knownKeys(profile);
+  // jobs this person applied to before, in any profile: not again ("+ Add job" from a pasted description is asked for)
+  const applied = reason === 'added' ? new Set() : appliedKeys(profile.userId);
+  let skippedApplied = 0;
   const fresh = [];
   const blocked = blockedSites(process.env, getDb().users.get(profile.userId)?.blockedSites);
   for (const j of jobs) {
     const keys = [normalizeUrl(j.url), titleKey(j)];
     if (keys.some((k) => known.has(k))) continue;
+    if (appliedBefore(j, applied)) { skippedApplied++; continue; }
     if (isBlockedJob(j, blocked)) continue; // Jobgether + the owner's blocked sites (Gmail alerts skip filterJobs)
     keys.forEach((k) => known.add(k)); // the same job twice in one batch counts once
     fresh.push(j);
@@ -181,7 +189,7 @@ export function queueJobs(profile, jobs, { runAt = new Date().toISOString(), rea
     }));
   }
   trim(profile.id);
-  return { added, fresh };
+  return { added, fresh, skippedApplied };
 }
 
 /** Keep the queue bounded: drop the oldest new/skipped matches past KEEP_PER_PROFILE. */

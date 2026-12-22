@@ -4,6 +4,7 @@
 // Admin → Storage clean-up shows what is there and removes it; the daily cron removes it too. Gmail settings are left
 // alone. With Redis every removed item is an HDEL (store.js persistDb).
 import { getDb } from './store.js';
+import { rememberApplied } from './applied.js';
 
 // a job written moments ago may belong to a profile another instance has just created: leave it for later
 export const GRACE_MS = 10 * 60_000;
@@ -28,6 +29,7 @@ export function cleanOrphans({ dryRun = false, now = Date.now() } = {}) {
   if (dryRun) return out;
 
   const gone = new Set(jobs.map((x) => x.id));
+  rememberApplied(jobs); // applied ones still stay out of searches
   if (gone.size) matches.removeWhere((x) => gone.has(x.id));
   const dead = new Set(links.map((s) => s.id));
   if (dead.size) shares.removeWhere((s) => dead.has(s.id));
