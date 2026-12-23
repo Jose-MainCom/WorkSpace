@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { installMockFetch, mockCalls } from '../dev/mock-fetch.js';
 import { client } from './helpers.js';
-import { isLinkedInJob, onJobBoard, pageNamesJob, wantsLink } from '../src/company-link.js';
+import { isLinkedInJob, linkSite, onJobBoard, pageNamesJob, wantsLink } from '../src/company-link.js';
 import { filterMatches, facets } from '../src/queue-filter.js';
 
 const getDbMatches = async () => (await import('../src/store.js')).getDb().matches;
@@ -224,6 +224,40 @@ test('older LinkedIn jobs: "Find company links" looks them up; without keys only
   assert.equal(f.link.unchecked, 0);
 });
 
+test('Glassdoor jobs (no apply link from their actor): the company board, then the Codex AI with the Glassdoor description', async () => {
+  const { resolveSoon, resolveCompanyLinks } = await import('../src/company-link.js');
+  const gd = (n) => `https://www.glassdoor.com/job-listing/j?jl=${n}`;
+  assert.equal(linkSite({ platform: 'glassdoor', url: gd(1010099990001) }), 'glassdoor');
+  assert.equal(linkSite({ platform: 'glassdoor', url: 'https://www.glassdoor.com/Overview/Working-at-Acme.htm' }), '', 'a company page is no job');
+  Object.assign(process.env, CODEX);
+  // a new member (carol and dave already have these jobs from LinkedIn: they would not be added again)
+  const erin = client(`http://127.0.0.1:${server.address().port}`);
+  assert.equal((await erin.post('/api/auth/register', { name: 'erin', email: 'erin@example.com', password: 'erin-password-1', agree: true })).status, 201);
+  for (const u of (await admin.get('/api/admin/users?status=pending')).json.users) await admin.patch(`/api/admin/users/${u.id}`, { status: 'approved' });
+  assert.equal((await erin.post('/api/auth/login', { email: 'erin@example.com', password: 'erin-password-1' })).status, 200);
+  const p = (await erin.post('/api/profiles', { ...PROFILE, label: 'Glassdoor jobs' })).json.profile;
+  mockCalls.length = 0;
+  const csv = 'title,company,url,location\n'
+    + `React Engineer 1,Birchwood Apps,${gd(1010099990001)},"Denver, CO"\n`
+    + `"Backend Engineer, Node.js",Acme Cloud,${gd(1010099990002)},"Dublin, Ireland"\n`;
+  assert.equal((await erin.post(`/api/profiles/${p.id}/import`, { text: csv })).json.added, 2);
+  await resolveSoon();
+  await resolveCompanyLinks();
+  const all = (await erin.get(`/api/profiles/${p.id}/matches?limit=50`)).json;
+  const by = (t) => all.matches.find((m) => m.job.title === t);
+  const birch = by('React Engineer 1');
+  assert.deepEqual([birch.companyLink.state, birch.companyLink.via, birch.companyLink.from, birch.job.companyUrl],
+    ['found', 'ai', 'glassdoor', 'https://careers.birchwood.test/jobs/react-engineer-1'], JSON.stringify(birch.companyLink));
+  assert.deepEqual([by('Backend Engineer, Node.js').companyLink.via, by('Backend Engineer, Node.js').companyLink.from], ['board', 'glassdoor']);
+  const ai = codexCalls();
+  assert.equal(ai.length, 1, 'only the job its board didn\'t have');
+  assert.match(ai[0].input[0].content, /Glassdoor job URL \(for reference; it is not an answer\): https:\/\/www\.glassdoor\.com\/job-listing\/j\?jl=1010099990001/);
+  assert.match(ai[0].instructions, /LinkedIn, Indeed or Glassdoor/);
+  assert.equal(all.facets.link.glassdoor, 2);
+  assert.ok(!mockCalls.some((c) => c.host.endsWith('glassdoor.com') || c.url.includes('search_mode')), 'Glassdoor is never opened; no LinkedIn job-page run');
+  for (const k of Object.keys(CODEX)) delete process.env[k];
+});
+
 test('queue filter helpers: link kinds', () => {
   const m = (link, extra = {}) => ({ job: { platform: 'linkedin', url: 'https://www.linkedin.com/jobs/view/1', ...extra }, status: 'new', companyLink: link });
   const items = [m({ state: 'found', via: 'board' }), m({ state: 'found', via: 'openai' }), m({ state: 'pending' }), m(undefined), m({ state: 'found', via: 'ai', who: 'Codex' })];
@@ -231,5 +265,5 @@ test('queue filter helpers: link kinds', () => {
   assert.equal(filterMatches(items, { link: 'ai' }).length, 2, 'the Codex AI and older OpenAI finds');
   assert.equal(filterMatches(items, { link: 'pending' }).length, 1);
   assert.equal(filterMatches(items, { link: 'linkedin' }).length, 5);
-  assert.deepEqual(facets(items).link, { linkedin: 5, indeed: 0, found: 3, listing: 1, ai: 2, pending: 1, none: 0, unchecked: 1 });
+  assert.deepEqual(facets(items).link, { linkedin: 5, indeed: 0, glassdoor: 0, found: 3, listing: 1, ai: 2, pending: 1, none: 0, unchecked: 1 });
 });

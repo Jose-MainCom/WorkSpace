@@ -262,27 +262,30 @@ test('Apify: the LinkedIn and Indeed actors (one run each, + johnvc job pages), 
   assert.equal(r.status, 200);
   const st = r.json.status.find((x) => x.source === 'apify');
   assert.ok(st.ok, JSON.stringify(st));
-  assert.match(st.note, /LinkedIn \+ Indeed via Apify \(fantastic 2, scraper 2, rapid 2, johnvc 1, valig 2, curious 3, bebity 2, indeed 2\) · 3 duplicates merged → 13 jobs · your token/);
+  assert.match(st.note, /LinkedIn \+ Indeed \+ Glassdoor via Apify \(fantastic 2, scraper 2, rapid 2, johnvc 1, valig 2, curious 3, bebity 2, indeed 2, glassdoor 4\) · 4 duplicates merged → 16 jobs · your token/);
   assert.ok(!r.body.includes(AP));
   const runs = mockCalls.filter((c) => c.host === 'api.apify.com');
   assert.deepEqual(runs.map((c) => new URL(c.url).pathname.split('/')[3]).sort(), [
     'borderline~indeed-scraper', 'cheap_scraper~linkedin-job-scraper', 'fantastic-jobs~advanced-linkedin-job-search-api',
     'bebity~linkedin-jobs-scraper', 'curious_coder~linkedin-jobs-scraper',
     'johnvc~linkedin-job-search-scraper', 'johnvc~linkedin-job-search-scraper', 'valig~linkedin-jobs-scraper', 'worldunboxer~rapid-linkedin-scraper',
-  ].sort(), 'one run of each actor (johnvc: its search, then its job pages); never the Career Site actor');
+    'valig~glassdoor-jobs-scraper', 'valig~glassdoor-jobs-scraper', 'valig~glassdoor-jobs-scraper',
+  ].sort(), 'one run of each actor (johnvc: its search, then its job pages; Glassdoor: one per term); never the Career Site actor');
   assert.ok(runs.every((c) => c.method === 'POST' && c.headers.Authorization === `Bearer ${AP}` && !c.url.includes(AP)));
   const body = (part) => JSON.parse(runs.find((c) => c.url.includes(part)).body);
   assert.deepEqual(body('fantastic-jobs'), { timeRange: '7d', limit: 50, titleSearch: ['react', 'node', 'c#'], descriptionType: 'text', locationSearch: ['United States'] });
   assert.deepEqual(body('cheap_scraper'), { keyword: ['react', 'node', 'c#'], maxItems: 50, saveOnlyUniqueItems: true, publishedAt: 'r2592000', locations: ['United States'] });
   assert.deepEqual(body('worldunboxer'), { jobs_titles: ['react', 'node', 'c#'], location: 'United States', jobs_entries: 50, include_job_details: true, posted_within: 'Past Month' });
   assert.deepEqual(body('borderline'), { query: 'react OR node OR c#', country: 'us', maxRows: 50, sort: 'date', fromDays: '14', enableUniqueJobs: true, includeSimilarJobs: false });
-  assert.deepEqual(body('valig~'), { keywords: 'react OR node OR c#', location: 'United States', limit: 50, datePosted: 'r2592000' });
+  assert.deepEqual(body('valig~linkedin'), { keywords: 'react OR node OR c#', location: 'United States', limit: 50, datePosted: 'r2592000' });
   const cur = body('curious_coder');
   assert.deepEqual([cur.limitPerSource, cur.scrapeCompany], [50, false]);
   const su = new URL(cur.urls[0]);
   assert.deepEqual([su.origin + su.pathname, su.searchParams.get('keywords'), su.searchParams.get('location'), su.searchParams.get('f_TPR')],
     ['https://www.linkedin.com/jobs/search/', 'react OR node OR c#', 'United States', 'r2592000']);
   assert.deepEqual(body('bebity'), { titles: ['react', 'node', 'c#'], locations: ['United States'], rows: 17, publishedAt: 'r2592000', companyProfile: false, enrichCompany: false });
+  assert.deepEqual(runs.filter((c) => c.url.includes('glassdoor')).map((c) => JSON.parse(c.body)).sort((a, b) => a.keywords.localeCompare(b.keywords)), ['c#', 'node', 'react']
+    .map((keywords) => ({ keywords, location: 'United States', daysOld: 30, sortBy: 'date_desc', limit: 17 })), 'Glassdoor: one phrase a run, the limit shared');
   const jv = runs.filter((c) => c.url.includes('johnvc')).map((c) => JSON.parse(c.body));
   assert.deepEqual(jv[0], { search_mode: 'search', keywords: 'react OR node OR c#', location: 'United States', maxItems: 50, datePosted: 'pastMonth' });
   assert.deepEqual(jv[1], { search_mode: 'job', jobUrls: ['https://www.linkedin.com/jobs/view/4500000001'], maxItems: 1 }, 'the job pages of its listings');
@@ -320,7 +323,17 @@ test('Apify: the LinkedIn and Indeed actors (one run each, + johnvc job pages), 
   assert.deepEqual([jobs.find((j) => j.company === 'Kestrel Travel').applyType, jobs.find((j) => j.company === 'Kestrel Travel').companyUrl], ['EASY_APPLY', undefined]);
   const prairie = jobs.find((j) => j.company === 'Prairie Bank');
   assert.deepEqual([prairie.companyUrl, prairie.applyType, prairie.workType, prairie.salaryMax], [undefined, 'INDEED_APPLY', 'remote', 130000], 'Indeed Apply: no outside link');
-  assert.ok(!mockCalls.some((c) => /(^|\.)(linkedin|indeed)\.com$/.test(c.host)), 'LinkedIn and Indeed themselves are never opened by the service');
+  // Glassdoor: the listing link by its id, yearly pay, no apply link (company-link.js looks it up); the same job from
+  // two runs is one job (salary kept from the copy that had it)
+  const alder = jobs.find((j) => j.company === 'Alder Analytics');
+  assert.deepEqual([alder.url, alder.platform, alder.id, alder.companyUrl, alder.workType, alder.salaryMin, alder.salaryMax, alder.via],
+    ['https://www.glassdoor.com/job-listing/j?jl=1010062900001', 'glassdoor', 'apify:gd:1010062900001', undefined, 'remote', 120000, 150000, 'glassdoor-scraper']);
+  assert.ok(Date.now() - Date.parse(alder.postedAt) < 2 * 86400000, 'posted = ageInDays ago');
+  assert.deepEqual([jobs.find((j) => j.company === 'Gull Payments').applyType, jobs.find((j) => j.company === 'Gull Payments').workType], ['EASY_APPLY', 'onsite']);
+  const wren = jobs.filter((j) => j.company === 'Wren Health');
+  assert.equal(wren.length, 1, 'one copy of the job both runs found');
+  assert.deepEqual([wren[0].salaryMin, wren[0].salaryMax, wren[0].workType], [124800, 145600, 'hybrid'], 'hourly pay as yearly');
+  assert.ok(!mockCalls.some((c) => /(^|\.)(linkedin|indeed|glassdoor)\.com$/.test(c.host)), 'LinkedIn, Indeed and Glassdoor themselves are never opened by the service');
 
   // Google results through Apify's Google Search actor: only when asked for (APIFY_WEB_SEARCH=on)
   assert.equal((await carol.get('/api/sources')).json.find((x) => x.name === 'websearch').enabled, false, 'off by default');
@@ -386,7 +399,8 @@ test('Apify: the LinkedIn and Indeed actors (one run each, + johnvc job pages), 
     ['linkedin-bebity', 'https://jobs.lever.co/y/1', 300, 100000, '2026-12-20T00:00:00.000Z', ['linkedin-rapid', 'linkedin-valig']]);
   assert.match(apifyActor('someone/indeed-scraper').error, /scrapes a job board/);
   assert.equal(apifyActor('cheap_scraper/linkedin-job-scraper').actor, 'cheap_scraper~linkedin-job-scraper');
-  for (const a of ['worldunboxer/rapid-linkedin-scraper', 'johnvc/linkedin-job-search-scraper', 'borderline/indeed-scraper', 'valig/linkedin-jobs-scraper', 'curious_coder/linkedin-jobs-scraper', 'bebity/linkedin-jobs-scraper']) assert.equal(apifyActor(a).actor, a.replace('/', '~'));
+  for (const a of ['worldunboxer/rapid-linkedin-scraper', 'johnvc/linkedin-job-search-scraper', 'borderline/indeed-scraper', 'valig/linkedin-jobs-scraper', 'curious_coder/linkedin-jobs-scraper', 'bebity/linkedin-jobs-scraper', 'valig/glassdoor-jobs-scraper']) assert.equal(apifyActor(a).actor, a.replace('/', '~'));
+  assert.match(apifyActor('someone/glassdoor-scraper').error, /scrapes a job board/);
   assert.match(apifyActor('not an actor').error, /is not an actor name/);
 
   // a refused token
@@ -410,7 +424,8 @@ test('"Search now" actor picker: the actors on offer, only the ticked ones run, 
   await carol.put('/api/me/keys', { apify: { key: 'apify_api_0123456789abcdefABCDEF' } });
   r = await carol.get(`/api/me/apify-actors?profile=${p.id}`);
   assert.deepEqual([r.json.token, r.json.ownToken, r.json.picked, r.json.perActor], [true, true, null, 100]);
-  assert.deepEqual(r.json.actors.map((a) => a.key), ['fantastic', 'scraper', 'rapid', 'johnvc', 'valig', 'curious', 'bebity', 'indeed']);
+  assert.deepEqual(r.json.actors.map((a) => a.key), ['fantastic', 'scraper', 'rapid', 'johnvc', 'valig', 'curious', 'bebity', 'indeed', 'glassdoor']);
+  assert.deepEqual(r.json.actors.find((a) => a.key === 'glassdoor'), { key: 'glassdoor', id: 'valig~glassdoor-jobs-scraper', site: 'glassdoor', label: 'Glassdoor Jobs Scraper (valig, most used)', price: 0.4, apply: 'search' });
   assert.deepEqual(r.json.actors.find((a) => a.key === 'indeed'), { key: 'indeed', id: 'borderline~indeed-scraper', site: 'indeed', label: 'Indeed Jobs Scraper (borderline)', price: 5, apply: 'yes' });
   assert.equal((await alice.get(`/api/me/apify-actors?profile=${p.id}`)).status, 404, 'another member\'s profile');
 

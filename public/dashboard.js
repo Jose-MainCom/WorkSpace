@@ -722,8 +722,9 @@
   const LINK_VIA = { linkedin: 'the LinkedIn listing\'s apply link (Apify)', indeed: 'the Indeed listing\'s apply link (Apify)', board: 'the company\'s job board', ai: 'AI web search, checked', apify: 'the company\'s career site, via Apify', openai: 'OpenAI web search, checked', listing: 'the listing' };
   const isLinkedIn = (j) => (j.platform || '') === 'linkedin' || /linkedin\.com\/(comm\/)?jobs\/view/i.test(j.url || '');
   const isIndeed = (j) => (j.platform || '') === 'indeed' || /(^|\.)indeed\.[a-z.]+\/(viewjob|rc\/clk|m\/viewjob)/i.test(String(j.url || '').replace(/^https?:\/\//, ''));
-  const linkSiteOf = (j) => (isLinkedIn(j) ? 'linkedin' : isIndeed(j) ? 'indeed' : '');
-  const SITE_MARK = { linkedin: ['in', 'LinkedIn'], indeed: ['i', 'Indeed'] };
+  const isGlassdoor = (j) => (j.platform || '') === 'glassdoor' && /[?&]jl=\d/.test(j.url || '');
+  const linkSiteOf = (j) => (isLinkedIn(j) ? 'linkedin' : isIndeed(j) ? 'indeed' : isGlassdoor(j) ? 'glassdoor' : '');
+  const SITE_MARK = { linkedin: ['in', 'LinkedIn'], indeed: ['i', 'Indeed'], glassdoor: ['g', 'Glassdoor'] };
   function linkPill(m) {
     const c = m.companyLink;
     if (!c) return '';
@@ -733,12 +734,12 @@
     if (c.via === 'ai' || c.via === 'openai') return `<span class="pill clink ai" title="${siteName} listing → ${esc(c.who || (c.via === 'openai' ? 'OpenAI' : 'AI'))} web search found the company's own posting (${esc(c.checked === 'board' ? 'checked on its job board' : 'checked: the page names this job')})">🤖 company link · ${esc(c.who || (c.via === 'openai' ? 'OpenAI' : 'AI'))}</span>`;
     const from = c.via === c.from || c.via === 'linkedin' || c.via === 'indeed' ? `The ${siteName} listing's own apply link (read through Apify): it sends applicants to the company's site`
       : `From the ${siteName} listing: the same job found on ${LINK_VIA[c.via] || 'the company\'s site'}`;
-    return `<span class="pill clink" title="${esc(from)}"><b class="${mark === 'i' ? 'indeed' : ''}">${mark}</b> ${siteName} → company link</span>`;
+    return `<span class="pill clink" title="${esc(from)}"><b class="${mark === 'i' ? 'indeed' : mark === 'g' ? 'glassdoor' : ''}">${mark}</b> ${siteName} → company link</span>`;
   }
   function linkButton(m) {
     if (!['new', 'saved'].includes(m.status) || !linkSiteOf(m.job) || m.companyLink?.state === 'found' || m.companyLink?.state === 'pending') return '';
     if (m.job.companyUrl && !m.companyLink) return '';
-    return `<button type="button" class="btn" data-act="find-link" title="Look for this job on the company's own site: its LinkedIn job page (Apify), its job board, then the Codex AI's web search with the listing's description and link">🔎 ${m.companyLink ? 'Try again' : 'Find company link'}</button>`;
+    return `<button type="button" class="btn" data-act="find-link" title="Look for this job on the company's own site: ${linkSiteOf(m.job) === 'linkedin' ? 'its LinkedIn job page (Apify), ' : ''}its job board, then the Codex AI's web search with the listing's description and link">🔎 ${m.companyLink ? 'Try again' : 'Find company link'}</button>`;
   }
   const NEXT_STEP = { new: 'Open it, then apply on the job site', saved: 'Apply on the job site', applied: 'Waiting for an answer', interview: 'Interviewing', offer: 'Offer received' };
 
@@ -785,8 +786,9 @@
     $('qfSite').value = qf.platform;
     // company links of LinkedIn / Indeed jobs (the listing's apply link, the company's board, or the Codex AI)
     const L = f.link || {};
-    $('qfLink').hidden = !L.linkedin && !L.indeed && !qf.link;
+    $('qfLink').hidden = !L.linkedin && !L.indeed && !L.glassdoor && !qf.link;
     $('qfLink').innerHTML = [['', 'Any company link'], ['linkedin', `LinkedIn jobs (${L.linkedin || 0})`], ...(L.indeed || qf.link === 'indeed' ? [['indeed', `Indeed jobs (${L.indeed || 0})`]] : []),
+      ...(L.glassdoor || qf.link === 'glassdoor' ? [['glassdoor', `Glassdoor jobs (${L.glassdoor || 0})`]] : []),
       ['found', `🔗 With company link (${L.found || 0})`],
       ['listing', `\u00a0\u00a0↳ from the listing (${L.listing || 0})`], ['ai', `\u00a0\u00a0↳ 🤖 found by AI (${L.ai || 0})`],
       ['pending', `🔎 Still looking (${L.pending || 0})`], ['none', `Not found (${L.none || 0})`]]
@@ -841,7 +843,7 @@
     $('qfFindLinks').disabled = true;
     try {
       const r = await api(`/api/profiles/${encodeURIComponent(queueProfile.id)}/company-links`, { method: 'POST', body: {} });
-      flash(r.queued ? `Looking up the company links of ${plural(r.queued, 'LinkedIn / Indeed job')}: they show up on the cards as they're found.` : 'Nothing to look up.', false, 6000);
+      flash(r.queued ? `Looking up the company links of ${plural(r.queued, 'LinkedIn / Indeed / Glassdoor job')}: they show up on the cards as they're found.` : 'Nothing to look up.', false, 6000);
       reload();
     } catch (e) { flash(e.message, true); } finally { $('qfFindLinks').disabled = false; }
   };
@@ -2596,10 +2598,31 @@
 
   // "Search now": pick the Apify actors first (when an Apify token is set), then run
   const sp = { list: [], perActor: 100 };
-  const SP_APPLY = { yes: 'gives the apply link', page: 'apply link looked up from the job page', no: 'no apply link' };
-  const spPicked = () => [...document.querySelectorAll('#spList input:checked')].map((x) => x.value);
+  const SP_APPLY = { yes: 'gives the apply link', page: 'apply link looked up from the job page', search: 'company link searched for afterwards', no: 'no apply link' };
+  const SP_SITE = { linkedin: 'LinkedIn', indeed: 'Indeed', glassdoor: 'Glassdoor' };
+  // two groups: LinkedIn, and everything outside LinkedIn (Indeed, Glassdoor…)
+  const spGroup = (a) => (a.site === 'linkedin' ? 'linkedin' : 'outside');
+  const spBoxes = () => [...document.querySelectorAll('#spList input[data-actor]')];
+  const spPicked = () => spBoxes().filter((x) => x.checked).map((x) => x.value);
   function spRender() {
     const picked = spPicked();
+    // group boxes (all / some / none) and "Where to look"
+    const on = { linkedin: 0, outside: 0 };
+    const all = { linkedin: 0, outside: 0 };
+    for (const a of sp.list) { all[spGroup(a)]++; if (picked.includes(a.key)) on[spGroup(a)]++; }
+    document.querySelectorAll('#spList input[data-group]').forEach((g) => {
+      const k = g.dataset.group;
+      g.checked = all[k] > 0 && on[k] === all[k];
+      g.indeterminate = on[k] > 0 && on[k] < all[k];
+    });
+    const where = on.linkedin && on.outside ? 'all' : on.linkedin ? 'linkedin' : on.outside ? 'outside' : '';
+    document.querySelectorAll('#spWhere [data-where]').forEach((b) => {
+      const me = b.dataset.where === where;
+      b.classList.toggle('on', me);
+      b.setAttribute('aria-pressed', String(me));
+      b.hidden = b.dataset.where !== 'all' && !all[b.dataset.where === 'linkedin' ? 'linkedin' : 'outside'];
+    });
+    $('spWhere').closest('.sp-where').hidden = !all.linkedin || !all.outside;
     const cost = sp.list.filter((a) => picked.includes(a.key)).reduce((n, a) => n + (a.price * sp.perActor) / 1000, 0);
     $('spCost').textContent = picked.length
       ? `${plural(picked.length, 'actor')}, up to ${sp.perActor} jobs each: at most about $${cost < 0.01 ? cost.toFixed(3) : cost.toFixed(2)} of Apify credit.`
@@ -2612,20 +2635,47 @@
     sp.list = info.actors;
     sp.perActor = info.perActor || 100;
     const picked = Array.isArray(info.picked) ? info.picked : info.actors.map((a) => a.key);
-    const site = { linkedin: 'LinkedIn', indeed: 'Indeed' };
-    $('spList').innerHTML = '<legend class="sr-only">Apify actors</legend>' + info.actors.map((a) => `<label class="sp-row">
-        <input type="checkbox" value="${esc(a.key)}" ${picked.includes(a.key) ? 'checked' : ''}>
+    const row = (a) => `<label class="sp-row">
+        <input type="checkbox" data-actor value="${esc(a.key)}" ${picked.includes(a.key) ? 'checked' : ''}>
         <span class="sp-name">${esc(a.label)}</span>
-        <span class="pill ${a.site === 'indeed' ? 'sp-indeed' : 'sp-li'}">${esc(site[a.site] || a.site)}</span>
+        <span class="pill sp-${a.site === 'linkedin' ? 'li' : esc(a.site)}">${esc(SP_SITE[a.site] || a.site)}</span>
         <span class="meta sp-price">$${Number(a.price).toFixed(2)} / 1,000 jobs</span>
         <span class="meta sp-apply">${a.apply === 'yes' ? '🔗 ' : ''}${esc(SP_APPLY[a.apply] || '')}</span>
-      </label>`).join('');
+      </label>`;
+    const groups = [['linkedin', 'LinkedIn'], ['outside', 'Outside LinkedIn']].map(([k, title]) => {
+      const list = info.actors.filter((a) => spGroup(a) === k);
+      if (!list.length) return '';
+      const where = k === 'outside' ? [...new Set(list.map((a) => SP_SITE[a.site] || a.site))].join(', ') : '';
+      return `<fieldset class="sp-group">
+        <legend><label class="sp-group-head"><input type="checkbox" data-group="${k}"> ${esc(title)}</label>
+          <span class="meta">${where ? `${esc(where)} · ` : ''}${plural(list.length, 'actor')}</span></legend>
+        ${list.map(row).join('')}
+      </fieldset>`;
+    });
+    $('spList').innerHTML = groups.join('');
     spRender();
     $('searchPick').showModal();
   };
-  $('spList').addEventListener('change', spRender);
-  const spSet = (fn) => { document.querySelectorAll('#spList input').forEach((x) => { x.checked = fn(sp.list.find((a) => a.key === x.value) || {}); }); spRender(); };
-  $('spAll').onclick = () => spSet(() => true);
+  const spSet = (fn) => { spBoxes().forEach((x) => { x.checked = fn(sp.list.find((a) => a.key === x.value) || {}); }); spRender(); };
+  $('spList').addEventListener('change', (e) => {
+    const g = e.target.closest('input[data-group]');
+    if (!g) return spRender();
+    // a group box ticks / unticks the whole group, the other group stays as it is
+    const want = g.checked;
+    spBoxes().forEach((x) => { const a = sp.list.find((y) => y.key === x.value); if (a && spGroup(a) === g.dataset.group) x.checked = want; });
+    spRender();
+  });
+  $('spWhere').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-where]');
+    if (!b) return;
+    const w = b.dataset.where;
+    // keep the pick inside a group when there is one (e.g. only the actors with apply links), else the whole group
+    const keep = new Set(spPicked());
+    const inGroup = (g) => sp.list.filter((a) => spGroup(a) === g);
+    const pickOf = (g) => { const had = inGroup(g).filter((a) => keep.has(a.key)); return new Set((had.length ? had : inGroup(g)).map((a) => a.key)); };
+    const want = new Set([...(w !== 'outside' ? pickOf('linkedin') : []), ...(w !== 'linkedin' ? pickOf('outside') : [])]);
+    spSet((a) => want.has(a.key));
+  });
   $('spNone').onclick = () => spSet(() => false);
   $('spLinks').onclick = () => spSet((a) => a.apply === 'yes');
   $('spCancel').onclick = () => $('searchPick').close();

@@ -408,6 +408,24 @@ const KEY_API_FIXTURES = {
         { jobKey: '2f7a00c1d2e3f4a5', jobUrl: 'https://www.indeed.com/viewjob?jk=2f7a00c1d2e3f4a5', title: 'Node.js Developer', companyName: 'Prairie Bank', location: { countryCode: 'US', formattedAddressShort: 'Remote' }, isRemote: true, jobType: ['Full-time', 'Remote'], salary: { salaryText: '$110,000 - $130,000 a year', salaryType: 'YEARLY', salaryMin: 110000, salaryMax: 130000 }, descriptionText: 'Remote. Node.js services for online banking.', datePublished: ago(2).slice(0, 10), age: '2 days ago', applyUrl: 'https://www.indeed.com/applystart?jk=2f7a00c1d2e3f4a5', easyApplyUrl: 'https://smartapply.indeed.com/beta/indeedapply/form/x', isEasyApply: true },
       ];
     }
+    if (u.pathname.includes('valig~glassdoor-jobs-scraper')) {
+      // Glassdoor (one keyword phrase a run): no apply link in its output; the full-stack job comes in two runs
+      const kw = String(JSON.parse(init.body || '{}').keywords || '').toLowerCase();
+      const both = { id: 1010062900003, title: 'Full Stack Engineer (React / Node.js)', url: 'https://www.glassdoor.com/job-listing/j?jl=1010062900003', seoUrl: 'https://www.glassdoor.com/job-listing/full-stack-engineer-wren-health-JV_IC1132348_KO0,19_KE20,31.htm?jl=1010062900003', ageInDays: 3, rating: 4.1, easyApply: false, employer: { id: 9003, name: 'Wren Health', url: 'https://www.glassdoor.com/Overview/Working-at-Wren-Health-EI_IE9003.htm' }, location: { countryId: 1, id: 1132348, name: 'Austin, TX', type: 'C' }, pay: { source: 'EMPLOYER_PROVIDED', currency: 'USD', period: 'HOURLY', min: 60, max: 70 }, description: '<p>Hybrid in Austin. React and Node.js for patient scheduling.</p>' };
+      if (kw === 'react') {
+        return [
+          { id: 1010062900001, title: 'React Developer', url: 'https://www.glassdoor.com/job-listing/j?jl=1010062900001', ageInDays: 1, easyApply: false, employer: { id: 9001, name: 'Alder Analytics' }, location: { name: 'Remote', type: 'S' }, pay: { source: 'EMPLOYER_PROVIDED', currency: 'USD', period: 'ANNUAL', min: 120000, max: 150000 }, description: '<p>Fully remote. React &amp; TypeScript for our analytics app.</p>' },
+          both,
+        ];
+      }
+      if (kw === 'node') {
+        return [
+          { id: 1010062900002, title: 'Node.js Developer', url: 'https://www.glassdoor.com/job-listing/j?jl=1010062900002', ageInDays: 2, easyApply: true, employer: { id: 9002, name: 'Gull Payments' }, location: { name: 'New York, NY', type: 'C' }, description: 'On-site in New York. Node.js payment APIs.' },
+          { ...both, pay: undefined },
+        ];
+      }
+      return [];
+    }
     if (u.pathname.includes('google-search-scraper')) {
       // Google Search Results Scraper: one record per query per results page; LinkedIn queries find one more
       // LinkedIn job on each page

@@ -484,12 +484,17 @@
     <p class="hint">Job boards, Google and JobLink Shared are always searched. Pick the Apify actors to run as well: they
       are paid from your Apify credit. The same job found by several of them counts once, and jobs already in this
       profile are never added again. Your pick is saved for this profile's scheduled searches too.</p>
-    <div class="sp-tools">
-      <button type="button" class="aa-link" id="spAll">Select all</button>
-      <button type="button" class="aa-link" id="spNone">Select none</button>
-      <button type="button" class="aa-link" id="spLinks" title="Only the actors that give the employer's own apply link">With apply links</button>
+    <div class="sp-where">
+      <span class="sp-where-label" id="spWhereLabel">Where to look</span>
+      <div class="seg" id="spWhere" role="group" aria-labelledby="spWhereLabel">
+        <button type="button" class="toggle" data-where="all" aria-pressed="false">LinkedIn + outside</button><button type="button" class="toggle" data-where="linkedin" aria-pressed="false">LinkedIn only</button><button type="button" class="toggle" data-where="outside" aria-pressed="false">Outside LinkedIn only</button>
+      </div>
     </div>
-    <fieldset class="sp-list" id="spList"><legend class="sr-only">Apify actors</legend></fieldset>
+    <div class="sp-tools">
+      <button type="button" class="aa-link" id="spLinks" title="Only the actors that give the employer's own apply link">With apply links</button>
+      <button type="button" class="aa-link" id="spNone">Select none</button>
+    </div>
+    <div class="sp-list" id="spList"></div>
     <p class="meta" id="spCost" aria-live="polite"></p>
     <div class="aa-cta end">
       <button type="button" class="btn" id="spCancel">Cancel</button>

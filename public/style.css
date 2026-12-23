@@ -537,8 +537,14 @@ mark.hl { background: var(--warn-line); color: inherit; padding: 0 1px; border-r
 .pill.clink b.indeed { background: #2557a7; padding: 2px 4px; }
 /* "Search now" picker: the Apify actors */
 .sp-dialog { max-width: 640px; }
+.sp-where { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 8px 0 4px; }
+.sp-where-label { font-weight: 600; }
 .sp-tools { display: flex; gap: 12px; margin: 4px 0 8px; }
-.sp-list { border: 0; padding: 0; margin: 0; display: grid; gap: 6px; }
+.sp-list { display: grid; gap: 12px; }
+.sp-group { border: 0; padding: 0; margin: 0; display: grid; gap: 6px; min-width: 0; }
+.sp-group legend { display: flex; align-items: baseline; gap: 10px; padding: 0; margin-bottom: 6px; width: 100%; }
+.sp-group-head { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; cursor: pointer; white-space: nowrap; flex: none; }
+.sp-group-head input { width: auto; margin: 0 0 0 4px; padding: 0; }
 .sp-row { display: grid; grid-template-columns: auto 1fr auto; grid-template-areas: "box name site" "box price apply"; gap: 2px 10px;
   align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
 .sp-row:has(input:checked) { border-color: var(--accent-line); background: var(--accent-soft); }
@@ -554,6 +560,8 @@ mark.hl { background: var(--warn-line); color: inherit; padding: 0 1px; border-r
 }
 .pill.sp-li { background: #0a66c2; color: #fff; border-color: #0a66c2; }
 .pill.sp-indeed { background: #2557a7; color: #fff; border-color: #2557a7; }
+.pill.sp-glassdoor { background: #0b7a35; color: #fff; border-color: #0b7a35; }
+.pill.clink b.glassdoor { background: #0b7a35; padding: 2px 4px; }
 .pill.clink.ai { background: var(--accent-soft); color: var(--accent-2); border-color: var(--accent-line); }
 .pill.muted { color: var(--muted); }
 

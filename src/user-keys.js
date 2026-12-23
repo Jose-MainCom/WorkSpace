@@ -65,7 +65,7 @@ export const USER_KEY_SERVICES = {
   },
   apify: {
     label: 'Apify', fields: { key: 'APIFY_TOKEN' }, quota: 'account', url: 'https://console.apify.com/settings/integrations',
-    adds: 'LinkedIn and Indeed jobs through Apify actors (LinkedIn: fantastic-jobs, cheap_scraper, worldunboxer, johnvc, valig, curious_coder, bebity; Indeed: borderline; the same job from several of them counts once), with the employer\'s own apply link when the listing has one (marked "LinkedIn → company link" / "Indeed → company link"); LinkedIn jobs without one get their job page read for it (johnvc, about $0.01 per 1,000)',
+    adds: 'LinkedIn, Indeed and Glassdoor jobs through Apify actors (LinkedIn: fantastic-jobs, cheap_scraper, worldunboxer, johnvc, valig, curious_coder, bebity; outside LinkedIn: borderline (Indeed), valig (Glassdoor); pick them on "Search now"; the same job from several of them counts once), with the employer\'s own apply link when the listing has one (marked "LinkedIn → company link" / "Indeed → company link"); LinkedIn jobs without one get their job page read for it (johnvc, about $0.01 per 1,000), Glassdoor jobs are looked up on the company\'s board',
     free: 'free plan: $5 of credit every month, no card (each search runs every actor for up to 50 jobs: about $0.50, most of it the Indeed actor at $5 per 1,000)',
   },
   // Tailor (AI): one key per AI service, listed on the Tailor page (ai-providers.js)

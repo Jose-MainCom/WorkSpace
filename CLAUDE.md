@@ -96,12 +96,16 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   applyUrl ('' = none), applyMethod (…OnsiteApply = Easy Apply, OffsiteApply), workRemoteAllowed, workplaceTypes),
   bebity (bebity~linkedin-jobs-scraper, ~$1/1,000: titles, locations, rows per title (limit / titles, ≥ 10),
   publishedAt, workTypes ['2'] remote, companyProfile/enrichCompany false; out id, jobUrl, description, salaryMin/Max/
-  Currency/Period, applyType EXTERNAL…, applyUrl, publishedAt, workType). All run in parallel per search (allSettled,
-  items tagged `_actor`), APIFY_JOBS_LIMIT 50/deep 100 EACH (~$0.50 a search with all eight, mostly Indeed); env
+  Currency/Period, applyType EXTERNAL…, applyUrl, publishedAt, workType), glassdoor (valig~glassdoor-jobs-scraper,
+  2026-12-22 user request, ~$0.40/1,000, site 'glassdoor', apply 'search': keywords = ONE phrase -> one run per term (≤ 3,
+  `glassdoorRuns`, limit shared, ≥ 10 each), location, daysOld (≤ 30), sortBy date_desc, remoteWorkType; out id,
+  url /job-listing/j?jl=<id>, title, employer {name}, location {name}, pay {currency, period ANNUAL|HOURLY…, min, max},
+  description (HTML), ageInDays (-> postedAt), easyApply; NO apply link: company-link.js looks it up). All run in
+  parallel per search (allSettled, items tagged `_actor`), APIFY_JOBS_LIMIT 50/deep 100 EACH (~$0.50 a search with all, mostly Indeed); env
   APIFY_ACTORS (default all, `apifyActors()`). No duplicates (2026-12-22 user request "make them not duplicated and not
   repeated with the existing jobs in the current profile"): LinkedIn links -> canonical /jobs/view/<id> (`canonicalLi`,
   ids `apify:li:<id>`); fetch maps every item (`apifyMap`) and `mergeCopies` keeps one per job (normalize.js
-  `boardJobKey`: 'li:<id>' from any LinkedIn link form / currentJobId, 'in:<jk>' for Indeed) = the most complete copy
+  `boardJobKey`: 'li:<id>' from any LinkedIn link form / currentJobId, 'in:<jk>' for Indeed, 'gd:<jl>' for Glassdoor) = the most complete copy
   (`fullness`: apply link 8, description 4, salary 2, date 1) filled in from the others (apply link + kind, longer
   description, salary, date, company, place; `viaAlso`); note "N duplicates merged → M jobs"; items go out as
   {_job} (map passes them through). `boardJobKey` is also a dedupe key in filterJobs (key3), autopilot queueJobs /
@@ -109,16 +113,20 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   knownKeys/isKnown and applied.js jobKeys: a job the profile already has (any link form, any title spelling) is never
   queued again.
   Actor picker (2026-12-22 user request "make actor selection to search job when you click search"): APIFY_JOB_ACTORS
-  entries carry label / price ($ per 1,000) / apply (yes | page | no); APIFY_ACTORS = what the server offers
+  entries carry label / price ($ per 1,000) / apply (yes | page | search | no); APIFY_ACTORS = what the server offers
   (`apifyActorList`, `offeredActors`), `apifyActors(env, picked)` narrows it to the keys ticked. "Search now" opens
   dialog `#searchPick` (dashboard `runNow` -> `GET /api/me/apify-actors?profile=` {actors, token, ownToken, perActor,
-  picked}; skipped without an Apify token; Select all / none / With apply links; cost estimate = price × perActor)
+  picked}; skipped without an Apify token; two groups (2026-12-22 user request "search option to LinkedIn seeking and
+  out of LinkedIn seeking"): LinkedIn / Outside LinkedIn (`spGroup`: site !== 'linkedin'; Indeed, Glassdoor), each a
+  fieldset with a group box (indeterminate when partly ticked); "Where to look" `#spWhere` LinkedIn + outside /
+  LinkedIn only / Outside LinkedIn only (derived from the ticks; a click keeps a partial pick inside a group, else the
+  whole group); With apply links / Select none; cost estimate = price × perActor)
   -> `runSearch(actors)` -> `POST /api/profiles/:id/run {actors}` (`cleanActorKeys`) saves `profile.searchActors`;
   runProfile `actors` else profile.searchActors -> `opts.apifyActors` (scheduled runs use the saved pick; none saved =
   all). No actor ticked -> source `skipFor` (collect.js generic hook) "no Apify actor picked for this search".
-  An outside https apply link (`ownApply`: not LinkedIn/Indeed) -> `companyUrl` + `applyFrom: 'linkedin'|'indeed'`;
+  An outside https apply link (`ownApply`: not LinkedIn/Indeed/Glassdoor) -> `companyUrl` + `applyFrom: 'linkedin'|'indeed'`;
   applyType EASY_APPLY / INDEED_APPLY / EXTERNAL. `apifyActor()` still REFUSES every other actor naming
-  LinkedIn/Indeed/Glassdoor/ZipRecruiter/Dice/…. The service itself never opens LinkedIn/Indeed pages; the extension
+  LinkedIn/Indeed/Glassdoor/ZipRecruiter/Dice/…. The service itself never opens LinkedIn/Indeed/Glassdoor pages; the extension
   never submits there. Quota = `GET /v2/users/me/limits` (free; user-keys `apifyLimits`, unit 'USD', in
   refreshQuotas + Check). Formats from Apify's actor pages; NOT tested live
 - `src/sources/boards.js` — per-ATS adapters, per-board cache + background refresh, discovery (`discoverFromJobs`) and name guessing (`guessCompany`)
@@ -335,9 +343,10 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   apply-check's 'skillgap' uses `skillGapAt(resume.addLimit)`) in the tailored resume's skills (`resume.added`, a changes line, check warning "Added to your tailored resume").
     Auto bid = profile `auto.tailor` off|letter|all + `auto.tailorMax`: `queueJobs` marks the best new matches
   `tailorPending` (+ keeps `description`), `tick()` runs `tailorPendingMatches({deadline})`. Never submits anything
-- `src/company-link.js` — company links for LinkedIn and Indeed jobs (2026-12-22 user requests: Apify "Apply URL" +
+- `src/company-link.js` — company links for LinkedIn, Indeed and Glassdoor jobs (2026-12-22 user requests: Apify "Apply URL" +
   an AI (first OpenAI, now the Codex Custom AI); then "make them linked apply links to the direct jobsite links if possible" for the new actors). `linkSite(job)`
-  'linkedin'|'indeed'|'' (`isLinkedInJob`, `isIndeedJob`). Step 0: a job from an actor with an outside apply link
+  'linkedin'|'indeed'|'glassdoor'|'' (`isLinkedInJob`, `isIndeedJob`, `isGlassdoorJob`: a /…?jl=<id> listing; its jobs go
+  straight to board -> AI; pill mark "g", filter `link=glassdoor`, facet `link.glassdoor`). Step 0: a job from an actor with an outside apply link
   (`linkFromListing`: applyFrom = its site) is queued found via 'linkedin'|'indeed' (pill "in LinkedIn → company link" /
   "i Indeed → company link"). `queueJobs` marks the other new LinkedIn/Indeed jobs without `companyUrl`
   `companyLink.state 'pending'` (`from` = site; COMPANY_LINK_PER_RUN 20; reasons schedule/manual/gmail/import/share;
@@ -700,6 +709,6 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
 
 ## Conventions
 - Never scrape HTML job sites (LinkedIn, Indeed, ZipRecruiter) ourselves; only public JSON APIs. (Exception by user decision
-  2026-12-22: the Apify LinkedIn/Indeed actors in key-apis.js; Apify does the scraping, the service never opens those pages.)
+  2026-12-22: the Apify LinkedIn/Indeed/Glassdoor actors in key-apis.js; Apify does the scraping, the service never opens those pages.)
 - A failing source must never break the whole search.
 - Add/adjust tests in `test/` for any filter or adapter change.

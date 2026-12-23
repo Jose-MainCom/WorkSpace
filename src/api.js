@@ -855,7 +855,7 @@ export async function handleApi(req, res, url, ctx) {
       const item = matches.get(seg[2]);
       const p = item && profiles.get(item.profileId);
       if (!item || !canAccess(user, p)) return json(res, 404, { error: 'No such match.' }), true;
-      if (!linkSite(item.job)) return json(res, 400, { error: 'Only LinkedIn and Indeed jobs are looked up this way.' }), true;
+      if (!linkSite(item.job)) return json(res, 400, { error: 'Only LinkedIn, Indeed and Glassdoor jobs are looked up this way.' }), true;
       if (ctx.rateLimited(`clink:${user.id}`, 30)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
       await resolveCompanyLinks({ ids: [item.id], deadline: Date.now() + 55_000, max: 1 });
       const cur = matches.get(item.id);

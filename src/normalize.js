@@ -156,7 +156,7 @@ export function normalizeUrl(u) {
 /**
  * The job board's own id of a job page, the same however the link is written (2026-12-22, several Apify actors give
  * the same LinkedIn job as /jobs/view/<id>, /jobs/view/<slug>-<id>?trk=…, or the id alone):
- * 'li:<id>' for LinkedIn, 'in:<jk>' for Indeed, '' otherwise. Also takes a normalized key without the scheme.
+ * 'li:<id>' for LinkedIn, 'in:<jk>' for Indeed, 'gd:<jl>' for Glassdoor, '' otherwise. Also takes a normalized key without the scheme.
  */
 export function boardJobKey(u) {
   const s = String(u || '');
@@ -171,6 +171,10 @@ export function boardJobKey(u) {
   if (/(^|\.)indeed\.[a-z.]+$/.test(host)) {
     const jk = url.searchParams.get('jk') || url.searchParams.get('vjk');
     return jk && /^[\w-]{8,}$/.test(jk) ? `in:${jk.toLowerCase()}` : '';
+  }
+  if (/(^|\.)glassdoor\.[a-z.]+$/.test(host)) {
+    const jl = url.searchParams.get('jl') || url.searchParams.get('jobListingId');
+    return jl && /^\d{6,}$/.test(jl) ? `gd:${jl}` : '';
   }
   return '';
 }

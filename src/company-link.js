@@ -1,6 +1,6 @@
-// Company links for LinkedIn and Indeed jobs (2026-12-22 user requests: Apify's "Apply URL" first, else ask an AI with
+// Company links for LinkedIn, Indeed and Glassdoor jobs (2026-12-22 user requests: Apify's "Apply URL" first, else ask an AI with
 // the LinkedIn description + URL (first OpenAI, then "use the Codex AI API of this project, not OpenAI"); then "make them linked apply links to the direct jobsite links if it's possible" for
-// the Indeed actor too). Steps:
+// the Indeed actor too; Glassdoor jobs (its actor gives no apply link) go straight to steps 2-3). Steps:
 //   0. linkedin / indeed  the actor's apply link (key-apis.js apify: applyUrl / external link; Easy Apply and Indeed
 //                Apply have none), set when the job is queued (`job.applyFrom === 'linkedin' | 'indeed'`)
 //   1. linkedin  LinkedIn jobs still without one (and not known Easy Apply): their LinkedIn job pages read by Apify
@@ -17,7 +17,7 @@
 //                OpenAI's own API is not used.
 // The service never opens LinkedIn / Indeed pages itself. Found -> `job.companyUrl` (what "Company site ↗", ▶ one by
 // one and the extension use) + `match.companyLink` { state found|none|pending, via linkedin|indeed|board|ai (older:
-// openai), who (the AI's name), url, from 'linkedin'|'indeed', at, checked, tried, why }. queueJobs marks new LinkedIn / Indeed jobs without a link
+// openai), who (the AI's name), url, from 'linkedin'|'indeed'|'glassdoor', at, checked, tried, why }. queueJobs marks new LinkedIn / Indeed / Glassdoor jobs without a link
 // `pending` (COMPANY_LINK_PER_RUN, 20); `resolveCompanyLinks` (tick, and right after queueing when not on Vercel)
 // works through them. COMPANY_LINK=off / COMPANY_LINK_APIFY=off / COMPANY_LINK_AI=off.
 
@@ -50,11 +50,13 @@ export const isLinkedInJob = (job) => (job?.platform || platformOf(job?.url || '
 
 /** An Indeed job (its link is an Indeed job page). */
 export const isIndeedJob = (job) => (job?.platform || platformOf(job?.url || '')) === 'indeed' || /(^|\.)indeed\.[a-z.]+\/(viewjob|rc\/clk|m\/viewjob|jobs\?.*\bjk=)/i.test(String(job?.url || '').replace(/^https?:\/\//, ''));
-/** The job board a job's link is on, for company links: 'linkedin' | 'indeed' | ''. */
-export const linkSite = (job) => (isLinkedInJob(job) ? 'linkedin' : isIndeedJob(job) ? 'indeed' : '');
-const SITE_NAME = { linkedin: 'LinkedIn', indeed: 'Indeed' };
+/** A Glassdoor job (its link is a Glassdoor job listing; 2026-12-22, the Glassdoor actor gives no apply link). */
+export const isGlassdoorJob = (job) => (job?.platform || platformOf(job?.url || '')) === 'glassdoor' && /[?&]jl=\d/.test(String(job?.url || ''));
+/** The job board a job's link is on, for company links: 'linkedin' | 'indeed' | 'glassdoor' | ''. */
+export const linkSite = (job) => (isLinkedInJob(job) ? 'linkedin' : isIndeedJob(job) ? 'indeed' : isGlassdoorJob(job) ? 'glassdoor' : '');
+const SITE_NAME = { linkedin: 'LinkedIn', indeed: 'Indeed', glassdoor: 'Glassdoor' };
 
-/** Should a newly queued job be looked up? (LinkedIn / Indeed, no company link yet, not turned off) */
+/** Should a newly queued job be looked up? (LinkedIn / Indeed / Glassdoor, no company link yet, not turned off) */
 export const wantsLink = (job) => !off('COMPANY_LINK') && Boolean(linkSite(job)) && !job.companyUrl;
 
 const now = () => new Date().toISOString();
@@ -91,7 +93,7 @@ const LINK_SCHEMA = {
     note: { type: 'string', description: 'One short sentence: where it was found, or why not' },
   },
 };
-const LINK_RULES = `You find the employer's OWN application page for one job posting seen on a job board (LinkedIn or Indeed).
+const LINK_RULES = `You find the employer's OWN application page for one job posting seen on a job board (LinkedIn, Indeed or Glassdoor).
 You get the posting's text as the job board shows it; the job board's page itself is not an answer. Search the web for the same job on the
 company's careers site or its hiring system (Greenhouse, Lever, Ashby, Workable, Workday, iCIMS, SmartRecruiters, …).
 Rules: the answer must be a page for THIS job (same title, same company), not a search page, a careers home page or a

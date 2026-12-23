@@ -63,6 +63,6 @@ test('facets count the whole stage', () => {
     withFit: 3,
     withSalary: 2,
     // the LinkedIn job's company link was never looked up (company-link.js)
-    link: { linkedin: 1, indeed: 1, found: 0, listing: 0, ai: 0, pending: 0, none: 0, unchecked: 2 }, // the Indeed job too (company-link.js looks up both)
+    link: { linkedin: 1, indeed: 1, glassdoor: 0, found: 0, listing: 0, ai: 0, pending: 0, none: 0, unchecked: 2 }, // the Indeed job too (company-link.js looks up both)
   });
 });

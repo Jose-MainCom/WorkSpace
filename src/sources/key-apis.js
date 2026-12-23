@@ -161,7 +161,11 @@ export const jooble = {
 // that link as `companyUrl` + `applyFrom: 'linkedin' | 'indeed'` (company-link.js shows "LinkedIn → company link");
 // Easy Apply / Indeed Apply jobs have none. Formats from the actors' pages; NOT tested live.
 // label / price (US dollars per 1,000 jobs, from the actors' pages) / apply (what it says about the employer's apply
-// link: yes = gives it, page = looked up from the LinkedIn job page, no = none) are shown in the "Search now" picker.
+// link: yes = gives it, page = looked up from the LinkedIn job page, search = searched for afterwards (company board,
+// Codex AI), no = none) are shown in the "Search now" picker. glassdoor (valig~glassdoor-jobs-scraper, 2026-12-22 user
+// request, ~$0.40 / 1,000): keywords, location, daysOld, remoteWorkType, sortBy date_desc, limit; out id, url
+// (/job-listing/j?jl=<id>), seoUrl, title, employer {name}, location {name}, pay {currency, period, min, max},
+// description (HTML), ageInDays, easyApply. Its search takes one keyword phrase: one run per term (≤ 3), limit shared.
 export const APIFY_JOB_ACTORS = {
   fantastic: { id: 'fantastic-jobs~advanced-linkedin-job-search-api', site: 'linkedin', label: 'Advanced LinkedIn Job Search API (fantastic-jobs)', price: 1.5, apply: 'yes' },
   scraper: { id: 'cheap_scraper~linkedin-job-scraper', site: 'linkedin', label: 'LinkedIn Jobs Scraper · Remove Duplicate Jobs (cheap_scraper)', price: 0.7, apply: 'yes' },
@@ -171,7 +175,11 @@ export const APIFY_JOB_ACTORS = {
   curious: { id: 'curious_coder~linkedin-jobs-scraper', site: 'linkedin', label: 'LinkedIn Jobs Scraper (curious_coder, most used)', price: 1, apply: 'yes' },
   bebity: { id: 'bebity~linkedin-jobs-scraper', site: 'linkedin', label: 'LinkedIn Jobs Scraper (bebity)', price: 1, apply: 'yes' },
   indeed: { id: 'borderline~indeed-scraper', site: 'indeed', label: 'Indeed Jobs Scraper (borderline)', price: 5, apply: 'yes' },
+  // no apply link in its output: company-link.js looks for the job on the company's board, then asks the Codex AI
+  glassdoor: { id: 'valig~glassdoor-jobs-scraper', site: 'glassdoor', label: 'Glassdoor Jobs Scraper (valig, most used)', price: 0.4, apply: 'search' },
 };
+/** Where an actor's jobs come from, by name ("Search now" groups them: LinkedIn / outside LinkedIn). */
+export const APIFY_SITE_NAME = { linkedin: 'LinkedIn', indeed: 'Indeed', glassdoor: 'Glassdoor' };
 /** The actor that reads LinkedIn job pages one by one (job mode: the employer's apply link), used by company-link.js. */
 export const APIFY_DETAILS_ACTOR = APIFY_JOB_ACTORS.johnvc.id;
 const ALLOWED = new Set(Object.values(APIFY_JOB_ACTORS).map((a) => a.id));
@@ -185,7 +193,7 @@ export function apifyActor(name) {
   return { actor: a };
 }
 /**
- * The job actors a search runs: APIFY_ACTORS (keys fantastic, scraper, rapid, johnvc, indeed, valig, curious, bebity or
+ * The job actors a search runs: APIFY_ACTORS (keys fantastic, scraper, rapid, johnvc, indeed, valig, curious, bebity, glassdoor or
  * the actor names; default all) = what the server offers; `picked` (the keys ticked in "Search now", saved on the
  * profile; null = all offered) narrows it down. { actors } (may be empty: none picked) or { error }.
  */
@@ -219,8 +227,9 @@ const orQuery = (terms) => terms.slice(0, 6).map((t) => (/\s/.test(t) ? `"${t}"`
 const hostIs = (u, re) => re.test((() => { try { return new URL(u).hostname; } catch { return ''; } })());
 const onLinkedIn = (u) => hostIs(u, /(^|\.)linkedin\.com$/i);
 const onIndeed = (u) => hostIs(u, /(^|\.)indeed\.(com|[a-z]{2}|co\.[a-z]{2})$/i);
-/** The employer's own apply link: https, not LinkedIn or Indeed. */
-export const ownApply = (u) => (typeof u === 'string' && /^https:\/\//i.test(u.trim()) && !onLinkedIn(u) && !onIndeed(u) ? u.trim() : '');
+const onGlassdoor = (u) => hostIs(u, /(^|\.)glassdoor\.[a-z.]+$/i);
+/** The employer's own apply link: https, not LinkedIn, Indeed or Glassdoor. */
+export const ownApply = (u) => (typeof u === 'string' && /^https:\/\//i.test(u.trim()) && !onLinkedIn(u) && !onIndeed(u) && !onGlassdoor(u) ? u.trim() : '');
 const SCRAPER_WORK = { remote: 'remote', hybrid: 'hybrid', 'on-site': 'onsite', onsite: 'onsite' };
 const INDEED_COUNTRY = { gb: 'uk' };
 const textOf = (v) => (v && typeof v === 'object' ? v.text || plain(v.html || '') : plain(v || ''));
@@ -265,6 +274,9 @@ function apifyInput(actor, opts, limit) {
       const q = new URLSearchParams({ keywords: orQuery(terms), ...(place && { location: place }), f_TPR: !days ? 'r2592000' : days <= 1 ? 'r86400' : days <= 7 ? 'r604800' : 'r2592000', ...(remote && { f_WT: '2' }) });
       return { urls: [`https://www.linkedin.com/jobs/search/?${q}`], limitPerSource: limit, scrapeCompany: false };
     }
+    case 'glassdoor':
+      // one phrase per run (see glassdoorTerms); this is the first term's input
+      return glassdoorInput(terms[0] || 'software engineer', place, days, remote, limit);
     case 'bebity':
       return {
         titles: terms, ...(place && { locations: [place] }), rows: Math.max(10, Math.ceil(limit / Math.max(terms.length, 1))),
@@ -281,6 +293,20 @@ function apifyInput(actor, opts, limit) {
       return input;
     }
   }
+}
+
+function glassdoorInput(term, place, days, remote, limit) {
+  return {
+    keywords: term, location: place || 'United States', daysOld: Math.min(Math.max(Math.round(days || 30), 1), 30),
+    sortBy: 'date_desc', limit, ...(remote && { remoteWorkType: true }),
+  };
+}
+/** Glassdoor's search box takes one phrase: the first 3 terms, one run each, the job limit shared between them. */
+function glassdoorRuns(opts, limit) {
+  const terms = [...new Set(searchTerms(opts).slice(0, 8).map(apTerm).filter(Boolean))].slice(0, 3);
+  const each = Math.max(10, Math.ceil(limit / Math.max(terms.length, 1)));
+  return (terms.length ? terms : ['software engineer'])
+    .map((t) => ({ input: glassdoorInput(t, COUNTRY_NAME[opts.country || 'us'], opts.days, remoteOnly(opts), each), limit: each }));
 }
 
 /** Run one actor and answer its dataset items. */
@@ -385,7 +411,13 @@ export const apify = {
     const limit = Math.min(Math.max(Number(process.env.APIFY_JOBS_LIMIT) || (opts.deep ? 100 : 50), 10), 1000);
     const run = async (actor) => {
       const key = KEY_OF[actor];
-      let items = await runActor(actor, apifyInput(actor, opts, limit), opts, { limit });
+      let items;
+      if (key === 'glassdoor') {
+        // one run per term (in parallel): a failed term doesn't lose the others
+        const parts = await Promise.allSettled(glassdoorRuns(opts, limit).map((r) => runActor(actor, r.input, opts, { limit: r.limit })));
+        if (parts.every((p) => p.status === 'rejected')) throw parts[0].reason;
+        items = parts.flatMap((p) => (p.status === 'fulfilled' ? p.value : []));
+      } else items = await runActor(actor, apifyInput(actor, opts, limit), opts, { limit });
       if (key === 'johnvc') {
         // its search answers listings only (no description, no apply link): read their job pages in one more run
         // (about $0.01 per 1,000); without it the listings stay as they are
@@ -412,7 +444,7 @@ export const apify = {
     const mapped = [];
     for (const j of items) { try { mapped.push(apifyMap(j)); } catch { /* an item without title or link */ } }
     const { jobs, merged } = mergeCopies(mapped);
-    const sites = [...new Set(actors.map((a) => APIFY_JOB_ACTORS[KEY_OF[a]].site))].map((s) => (s === 'indeed' ? 'Indeed' : 'LinkedIn')).join(' + ');
+    const sites = [...new Set(actors.map((a) => APIFY_JOB_ACTORS[KEY_OF[a]].site))].map((s) => APIFY_SITE_NAME[s] || s).join(' + ');
     const note = [`${sites} via Apify (${parts.join(', ')})`, merged ? `${merged} duplicate${merged === 1 ? '' : 's'} merged → ${jobs.length} jobs` : '',
       isOwnKey(opts, 'APIFY_TOKEN') ? 'your token' : '', errors.length ? `failed: ${errors.join('; ')}` : '']
       .filter(Boolean).join(' · ');
@@ -511,6 +543,31 @@ function apifyMap(j) {
       postedAt: iso(j.datePublished) || relativeDate(j.age),
       description,
     }, apply, 'indeed', j.isEasyApply === true ? 'INDEED_APPLY' : apply ? 'EXTERNAL' : undefined);
+  }
+  if (j._actor === 'glassdoor') {
+    // valig Glassdoor Jobs Scraper: url = the Glassdoor listing (no apply link: company-link.js looks it up);
+    // easyApply = applies on Glassdoor
+    const jl = String(j.id ?? '').match(/^\d{6,}$/)?.[0] || boardJobKey(j.url || j.seoUrl || '').replace(/^gd:/, '');
+    const url = /^\d{6,}$/.test(jl) ? `https://www.glassdoor.com/job-listing/j?jl=${jl}` : onGlassdoor(j.url) ? j.url : '';
+    if (!url || !j.title) throw new Error('no link');
+    const description = plain(j.description || '');
+    const location = typeof j.location === 'string' ? j.location : j.location?.name || '';
+    const p = j.pay && typeof j.pay === 'object' ? j.pay : {};
+    const mult = PER_YEAR[String(p.period || '').toLowerCase()] || null;
+    const usd = !p.currency || /usd/i.test(p.currency);
+    const pay = mult && usd ? { min: yearly(p.min, mult), max: yearly(p.max, mult) } : {};
+    const salaryText = p.min != null || p.max != null ? `${[p.min, p.max].filter((x) => x != null).join('-')} ${p.currency || ''}/${String(p.period || '').toLowerCase()}`.replace(/ \/$/, '').trim() : '';
+    const age = toNum(j.ageInDays);
+    return {
+      source: 'apify', via: 'glassdoor-scraper', id: `apify:gd:${jl || url}`, url,
+      title: decodeEntities(String(j.title)).trim(), company: decodeEntities(String(j.employer?.name || j.company || '')).trim(), location,
+      workType: /remote/i.test(location) ? 'remote' : detectWorkType({ title: j.title, location, description }),
+      tags: [],
+      salaryMin: pay.min ?? null, salaryMax: pay.max ?? null, salaryText,
+      postedAt: age != null && age >= 0 ? new Date(Date.now() - age * 86400000).toISOString() : null,
+      description,
+      ...(j.easyApply === true && { applyType: 'EASY_APPLY' }),
+    };
   }
   if (j._actor === 'valig' || j._actor === 'curious' || j._actor === 'bebity') {
     // valig: id, url, title, companyName, location, description, salary, applyType, postedDate / postedTimeAgo
