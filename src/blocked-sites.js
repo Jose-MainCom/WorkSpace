@@ -1,11 +1,11 @@
 // Job sites the service never collects from. Jobgether reposts other companies' jobs (on LinkedIn too, as the
 // "company") and sends applicants through its own site, so its copies are dropped everywhere: search results,
-// Gmail alerts, Google web results, and jobs already in the queue (hidden from New / Saved).
+// Gmail alerts, Google web results, and jobs already in the queue (hidden from New).
 //
 // BLOCKED_SITES (env, comma-separated domains) adds more; the defaults always apply.
 // Each customer can block more sites for their own searches (Settings → Blocked job sites, `user.blockedSites`):
 // their links are dropped (a job with no other link is dropped), sources and Google web-search groups on those sites
-// aren't searched at all, and queued jobs from them are hidden from New / Saved.
+// aren't searched at all, and queued jobs from them are hidden from New.
 
 const DEFAULT_BLOCKED = ['jobgether.com'];
 
@@ -120,8 +120,8 @@ export function withoutBlocked(job, list = blockedSites()) {
 export const isBlockedJob = (job, list = blockedSites()) => withoutBlocked(job, list) === null
   || isBlockedUrl(job?.companyUrl, list);
 
-/** A queued match hidden from New / Saved: its job is from a blocked site. */
-export const hiddenMatch = (m, list = blockedSites()) => ['new', 'saved'].includes(m.status)
+/** A queued match hidden from New: its job is from a blocked site. */
+export const hiddenMatch = (m, list = blockedSites()) => m.status === 'new'
   && isBlockedJob({ ...m.job, description: m.description || '' }, list);
 
 /** " -jobgether" for Google queries on LinkedIn, where Jobgether posts as the company ("Jobgether hiring …"). */

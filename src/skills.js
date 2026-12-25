@@ -190,6 +190,60 @@ export function optionalSkills(description, candidate) {
   return out;
 }
 
+// How much a posting needs each skill (2026-12-25 user request: "fill in almost all skills the job description needs;
+// not the 1-2 that aren't important for the role"): title 6, tags 3, then each description line naming it: 2 in a
+// requirements part or a "must / required / strong / N years" line, 1 elsewhere, 0.25 in a nice-to-have line
+// (description part ≤ 6). Below MINOR_SKILL (one plain mention, or only nice-to-have) a skill is minor.
+export const MINOR_SKILL = 1.5;
+const REQ_HEAD = /requirement|qualifications?|must[- ]haves?|what you('ll)? (need|bring)|who you are|you (have|bring|will have|should have)|about you|what we('re| are)? looking for|minimum|basic qualifications|skills|tech(nical)? stack|our stack/i;
+const STRONG = /must|required|require[sd]?|strong|proficien|expert|deep|solid|extensive|proven|\d+\+?\s*(years|yrs)/i;
+export function skillImportance(job = {}, description = job.description || '') {
+  const score = new Map();
+  const add = (name, n) => score.set(name, (score.get(name) || 0) + n);
+  const desc = new Map();
+  const plain = new Set(); // named outside nice-to-have lines
+  let part = '';
+  const text = String(description || '').replace(/<\s*(br|li|p|h\d|div|tr)\b[^>]*>|<\/\s*(p|li|h\d|div|ul|ol|tr)\s*>/gi, '\n')
+    .replace(/<[^>]*>/g, ' ').replace(/&nbsp;|&amp;|&#\d+;/g, ' ');
+  for (const raw of text.split(/\n+|(?<=[.;!?])\s+(?=[A-Z])/)) {
+    const bullet = /^\s*[•*\-–·▪◦●]/.test(raw);
+    const line = raw.replace(/^[\s•*\-–·▪◦●]+/, '').replace(/\s+/g, ' ').trim();
+    if (!line) continue;
+    if (!bullet && HEADING(line)) { part = NICE.test(line) ? 'nice' : REQ_HEAD.test(line) ? 'req' : 'other'; if (!scan(line, { strict: false }).size) continue; }
+    const w = part === 'nice' || NICE.test(line) ? 0.25 : part === 'req' || STRONG.test(line) ? 2 : 1;
+    for (const name of scan(line, { strict: false }).keys()) { desc.set(name, (desc.get(name) || 0) + w); if (w > 0.25) plain.add(name); }
+  }
+  for (const [name, n] of desc) add(name, Math.min(n, 6));
+  // tags are often the description's skills read again: one the description names only as nice-to-have stays minor
+  for (const [name, w] of jobSkills({ ...job, description: '' })) add(name, w === 3 ? 6 : w === 2 && (plain.has(name) || !desc.has(name)) ? 3 : 0);
+  return score;
+}
+
+// a skill name, not a sentence ("OAuth, OpenID Connect, or JWT" -> its parts; "10+ years of experience", "Hiring and
+// leading technical teams", "Monitoring tools" aren't skills)
+const NOT_SKILL_WORD = /^(experience|experienced|years?|ability|abilities|knowledge|understanding|familiarity|exposure|background|skills?|leading|leadership|working|owning|ownership|hands-on|strong|excellent|proven|communication|management|workflows?|tools?|practices|domain|economics|plus|etc|and|with|of|in|for|the|a|an|to|such|as|or|similar|other|including|related|based|data|systems?|platforms?|frameworks?|concepts?|principles?|methodolog(y|ies)|environments?)$/i;
+export function skillTerms(raw) {
+  const out = [];
+  // "SaaS post-sales economics (renewals, churn, GRR, NDR)": the brackets explain a phrase that isn't a skill
+  let s = String(raw || '');
+  const lead = s.split('(')[0];
+  if (s.includes('(') && lead.trim() && !skillTerms(lead).length) s = lead;
+  const pieces = s.split(/\s*(?:,|;|\band\/or\b|\bor\b|\band\b|\(|\)|\s\/\s)\s*/i).filter((x) => x.trim());
+  for (const piece of pieces) {
+    const t = piece.replace(/^(e\.g\.|such as|like|including)\s+/i, '').replace(/[.:]+$/, '').trim();
+    if (!t) continue;
+    if (SKILL_INDEX.get(t.toLowerCase())) { out.push(skillInfo(canonicalSkill(t)).display); continue; }
+    const words = t.split(/\s+/);
+    if (t.length > 32 || words.length > 3 || /\d+\+?\s*(years?|yrs)/i.test(t)) continue;
+    if (words.some((w) => NOT_SKILL_WORD.test(w))) continue;
+    // one ordinary word split out of a sentence ("Hiring" from "Hiring and leading teams") isn't a product name
+    if (pieces.length > 1 && words.length === 1 && /^[A-Z][a-z]+$/.test(t)) continue;
+    // a product / technology name: each word capitalised or tech-like (PySpark, Azure Databricks, Unity Catalog, C#)
+    if (words.every((w) => /^[A-Z0-9]/.test(w) || /[A-Z0-9.#+]/.test(w.slice(1)))) out.push(t);
+  }
+  return [...new Set(out)];
+}
+
 export function jobFit(job, candidate) {
   const wanted = jobSkills(job);
   const optional = optionalSkills(job.description, candidate);

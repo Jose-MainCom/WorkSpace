@@ -40,7 +40,7 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   blocked sites first)
 - `src/blocked-sites.js` — never Jobgether (user request 2026-12-18) + env `BLOCKED_SITES`: `withoutBlocked` (company /
   publisher / "posted by" / links / url), used by filterJobs, `queueJobs` (Gmail), `hiddenMatch` (queued ones hidden
-  from New/Saved in the list + counts), LinkedIn web queries ` -jobgether`.
+  from New in the list + counts), LinkedIn web queries ` -jobgether`.
   Per account (2026-12-20 user request "blacklist"): `user.blockedSites` (Settings → Gmail & account → Blocked job
   sites, `GET|PUT /api/me/blocked-sites`; `siteDomain` takes KNOWN_SITES names or domains, ≤ MAX_BLOCKED 50) ->
   `withUserBlocks` -> `opts.blockSites` (+ search param `block` / CLI `--block`): fetchAllDetailed skips SOURCE_SITES
@@ -168,14 +168,19 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   `page`, `pages`); UI toolbar + pager (`pg`, `renderPager`, per page in localStorage `jc.perPage`) in dashboard.js.
   ⚡ Auto apply works on the whole filtered stage (`loadPool`, limit 1000), not the page.
   🗑 Clear jobs (2026-12-21 user request "clear searched job links in Review & apply"): `POST /api/profiles/:id/clear`
-  {status new|saved|skipped ('' = all three), the list's filters, keepOut (default true), dryRun} removes those matches
+  {status new|skipped ('' = both), the list's filters, keepOut (default true), dryRun} removes those matches
   (never `appliedAt`, never applied/interview/offer/rejected, not hidden ones); keepOut -> `profile.clearedKeys`
   (autopilot `withCleared`: urlKey/titleKey, newest last, ≤ MAX_CLEARED_KEYS 4000) that `knownKeys` (queueJobs,
   newJobsCount) treats as known; importJobs does NOT check them (an explicit import is allowed). profileView never
   sends the keys, only `clearedCount`; `DELETE /api/profiles/:id/cleared` forgets them. UI: `#clearJobsBtn` in the
-  filter status row (stages New/Saved/Skipped/Everything), dialog `#clearJobs` (dry-run counts, "only the filtered" /
+  filter status row (stages New/Skipped/Everything), dialog `#clearJobs` (dry-run counts, "only the filtered" /
   "all in the stage", Keep out box, "Let them come back")
 - `src/autopilot.js` — scheduler: runs due profiles, queues new matches (deduped); NEVER submits applications.
+  All jobs (2026-12-25 user request "show me all job posts"; runs had found 128 / queued 100): `auto.maxPerRun` 0 =
+  every new job (default; '' / 'all' / undefined = 0; else 1-500), "Search now" (reason manual) always queues all;
+  free-first scheduled runs still count to 25 for "enough". KEEP_PER_PROFILE 2000; queue per page 10/20/50/100/All
+  (2000, server cap). Editor `#autoMax` select "All it finds" / Best 25…200. `queueJobs` `addLogo`: a known job found
+  again with a logo gives it to the queued copy
   Schedules (2026-12-20 user request "fixed time and date based on weekdays"): `src/schedule.js` (pure) `cleanSchedule`
   -> profile `auto.mode` every|weekly, `days` [0-6, 0 = Sun], `times` ['HH:MM' ≤4], `tz` (IANA, Intl-checked, else UTC);
   `nextRun(auto, from)` (zone wall time -> UTC via Intl offsets, DST-safe), `scheduleText`. runProfile sets nextRunAt by
@@ -204,7 +209,7 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   service", then "make it simple … others can sync it"): LIVE links. Collection `shares` {token (18 random bytes
   base64url), ownerId, ownerName (first name only), profileId ('' = all the owner's profiles), title, views, adds,
   revoked}; no expiry; `createShare` returns the existing working link for the same scope (one per scope, ≤
-  MAX_ACTIVE_SHARES 20). `shareJobs(s)` = the owner's CURRENT jobs in scope with status new/saved/applied/interview/
+  MAX_ACTIVE_SHARES 20). `shareJobs(s)` = the owner's CURRENT jobs in scope with status new/applied/interview/
   offer, listing fields only (no status/notes/letters/descriptions/email), newest first, ≤ MAX_SHARE_LINKS 500 (old
   snapshot shares with `links` still served). Sync: `user.syncs` [{token, profileId, since, lastSyncAt, lastAdded}]
   (≤ MAX_SYNCS 20; not your own link); `followShare` (accepts a whole pasted URL) + `syncFollowed` -> `syncShare` =
@@ -249,6 +254,20 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   Replies panel, card chips; Overview "x% got an answer". A manual status change clears `statusBy`.
   `GOOGLE_SIGNIN=off` (google.js `googleSignin`): no Google login/link, Gmail connect still works. Reply emails NOT
   checked against real ones yet
+  App password / IMAP (2026-12-24 user request "connect Gmail … invite and interview link … reject mail in the job
+  list status"; no Google OAuth client is set up): `POST /api/gmail/imap {email, appPassword}` (rate 5/min) ->
+  gmail.js `connectGmailImap` (16-letter app password from myaccount.google.com/apppasswords, one sign-in to check,
+  sealed as `gmail.pass`, `gmail.mode 'imap'`; never returned; no 7-day expiry). `openMailbox(user)` = one
+  {list(q), get(id), close} for both modes (syncGmail, importAlerts, importReplies). `src/imap.js` (tls, no deps):
+  LOGIN, LIST \All, EXAMINE (read-only), UID SEARCH X-GM-RAW (the same Gmail queries), X-GM-MSGID, UID FETCH
+  BODY.PEEK[]<0.300000> (never marks read); `src/mime.js` turns a raw message into the Gmail API shape (multipart,
+  base64/QP, RFC 2047). gmailPass also runs without OAuth (IMAP members only then). Replies now carry `links` (≤ 3
+  https: meeting/scheduling/assessment hosts, ATS paths; `replyLinks`) and `when` (DTSTART of an attached .ics,
+  `inviteTime`); 'other' + time / meeting link -> interview, assessment link -> assessment; REPLY_QUERY also matches
+  .ics invites; `lastReply` {at, kind, subject, verified, link, when} (no link for a rejection). UI: Settings → Gmail
+  form `#gmailImapForm` (OAuth link only when configured); Review & apply cards `replyLine` (📩 Interview invite · Tue
+  Jan 5, 12:00 · Join / Schedule ↗; ✕ Rejected), Track cards too; `gmailKick()` syncs when the queue opens (≤ once per
+  30 min, reloads on matches). test/gmail-imap.test.js (fake IMAP server). NOT tried against real Gmail
 - `src/user-keys.js` — (2026-12-22 user request: SerpApi, Adzuna, Brave, Active Jobs DB, Jooble `retired`: hidden from
   Settings → Job search unless a key is saved (row says "no longer offered", Remove only); a saved key still works;
   their adapters lost `userKey` (no "add your own key in Settings" hint); server .env keys untouched)
@@ -341,6 +360,19 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   `settings.maxAddedSkills` (Settings → Tailor select, 0 = off, default 3, ≤ MAX_ADDED_SKILLS 10; 2026-12-20 user
   request; old `addMissingSkills` box maps to 3/0, still saved as maxAdded > 0; `resume.addLimit` keeps the limit and
   apply-check's 'skillgap' uses `skillGapAt(resume.addLimit)`) in the tailored resume's skills (`resume.added`, a changes line, check warning "Added to your tailored resume").
+  Almost all (2026-12-24 user request "Tailor still misses skills … leave only 2 and fill almost all"): tailor
+  setting `addMost` (default on; Settings select "Almost all", sends maxAddedSkills 3 + addMost): `skillsToAdd(missing,
+  limit, addMost)` = all when ≤ limit, else the first min(MAX_FILL 15, max(limit, n − KEEP_OUT 2)) of `rankedMissing`
+  (the posting's ATS skills the profile lacks, by weight, + missingSkillsOf; ≤ 20); `resume.addMost`; apply-check's
+  'skillgap' then counts only the skills still left; recheck / PUT /api/me/tailor follow addMost too
+  Importance (2026-12-25 user request "fill almost all skills the job description needs; not the 1-2 that aren't
+  important"): skills.js `skillImportance(job, description)` (a line under a requirements heading or a strong line
+  ("required", "must", "N+ years", "experience with") 2, nice-to-have 0.25, else 1, description part ≤ 6; title +6;
+  tags +3 only when not only in nice-to-have lines) and `skillTerms(raw)` (an AI's missing list -> real skill names:
+  splits "A, B or C", catalog names, else ≤ 3 capitalised/tech-like words; sentences, "N+ years …" dropped).
+  `rankedMissing` = [{label, w}]; `skillsToAdd` (addMost, checked before `≤ limit`): by weight, the last ≤ KEEP_OUT 2
+  only left out when w < MINOR_SKILL 1.5 (so a list of all important skills is added whole), ≤ MAX_FILL 15.
+  apply-check `study` = skillTerms of the list
     Auto bid = profile `auto.tailor` off|letter|all + `auto.tailorMax`: `queueJobs` marks the best new matches
   `tailorPending` (+ keeps `description`), `tick()` runs `tailorPendingMatches({deadline})`. Never submits anything
 - `src/company-link.js` — company links for LinkedIn, Indeed and Glassdoor jobs (2026-12-22 user requests: Apify "Apply URL" +
@@ -374,6 +406,13 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   on cards + ⚡ review rows, "Apply on company site ↗", `linkButton` (🔎 Find company link / Try again), `#qfLink`,
   Job site "↳ LinkedIn → company link", `#qfFindLinks` (unchecked), 20 s re-poll while pending. Mocks: ai.example.test
   /v1/responses + /v1/chat/completions link lookups (model *nosearch* = 400 on tools) + careers.birchwood.test. test/company-link.test.js. Codex endpoint / Apify formats from docs, NOT tested live
+  Faster (2026-12-24 user request "finding job links from LinkedIn takes too long"): `resolveCompanyLinks` runs the
+  steps side by side per member: the Apify LinkedIn-pages run starts first (35 s on Vercel / 90 s; needs 40 s left),
+  boards in parallel (`eachLimit`, COMPANY_LINK_BOARD_PARALLEL 6), then the AI for the jobs still open racing the Apify
+  run (COMPANY_LINK_AI_PARALLEL 4, AI timeout 35 s Vercel / 75 s, COMPANY_LINK_AI_MAX 20 a pass); `save(match, r,
+  since)` never overwrites a link found earlier in the same pass. `POST /api/profiles/:id/company-links {resolve:true}`
+  (rate 10/min) = the page drives it: on Vercel it resolves this profile's pending jobs now (45 s, ≤ 12), else
+  resolveSoon(); dashboard polls with it while jobs are pending (6 s, +4 s each time up to 20 s)
 - `src/ats-score.js` — ATS match (2026-12-22 user request "add the ATS match score"; pure, free): `atsKeywords` = the
   posting's catalog skills (title/tags 2, description 1; nice-to-haves / other choices left out via skills.js
   `optionalSkills`), the title's role words (`roleWords`, level words dropped, 2), the tailoring's "words to use" that
@@ -394,7 +433,7 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   ATS_V 4): `atsFit(ats)` = after ?? before, null when the posting named no skills (`kw` without "s:" = a bare link:
   one title match would read 100 %) -> `withAtsFit(job, ats)` sets `job.fit`: queueJobs scores every queued job at
   once (description = full ?? listing), tailorMatch, prepare, profile PUT, recheck, resume refresh, `POST
-  /api/profiles/:id/ats` (no ids = all new/saved; returns `fit`). `ats.kw` = the posting's packed keywords
+  /api/profiles/:id/ats` (no ids = all new; returns `fit`). `ats.kw` = the posting's packed keywords
   ("2s:react", "2t:frontend engineer|Frontend Engineer") + `dl`, reused unless a longer description shows up;
   `ats.skills` {have, miss} (no title/phrases) -> card skill chips + "lacks". Title check passes when the TAILORED
   headline holds the role. Boost (tailor.js, not in resume mode `prompt`; RULES_RESUME_VERSION 4): `atsBoost` adds
@@ -405,6 +444,15 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   writes them, never add no). Dashboard: `fitRing(f, m)` "ATS" label + tooltip (before/after, missing), 0 with no
   skills -> "–"; `atsChip` only when tailored or warnings; `fillAts` asks for every listed job with `ats.v < ATS_V`
   (dashboard const, keep equal) and repaints `[data-fit-for]`.
+- `src/logos.js` — company icons (2026-12-25 user request "show me the company icons if possible"): a listing's own
+  logo = normalize.js `logoOf(raw)` (https fields named *logo* or a logo object's url, also in company/employer/…
+  objects) set by collect.js on every mapped job (+ Apify items, `mergeCopies`), kept in shared/share links and
+  exports. Else dashboard `companyDomain(j)` (companyUrl / url / links host that is no job board/ATS (BOARD_HOST),
+  registrable domain whose label starts like the company name) -> `GET /api/logo?d=` (members; `companyIcon`: the
+  server asks icons.duckduckgo.com/ip3/<domain>.ico with ONLY the domain, image/* ≤ 100 KB, 6 s; memory cache icons 7
+  days / misses 1 day, ≤ 600; 404 = none; nosniff + sandbox CSP). `avatar(name, job, size)` puts the <img> over the
+  initials (a failed image is removed by a capture 'error' listener): queue cards, Track, ⚡ rows (`xs`). Mock:
+  *.icon.test domains. test/logos-and-runs.test.js
 - `src/applied.js` — applied before (2026-12-22 user request "Don't search job links that you've already applied
   before"): `wasApplied` (status applied/interview/offer/rejected or appliedAt), `jobKeys` (url, companyUrl, apply
   links (normalizeUrl), title|company, `roleKey` = company without Inc/LLC… + sorted title words without "(Remote)"-style
@@ -414,9 +462,19 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   `newJobsCount` too; server `/api/search` marks `appliedBefore` on a copy (+ count), the CSV leaves them out; Find
   jobs hides them behind `#appliedToggle` ("✓ applied before" pill when shown). importJobs already skips any job the
   owner has. test/applied.test.js
+  Same job, other link (2026-12-24 user request "why is the apply repeated … see the job description and company name
+  deeply"): `sameJob(a, b)` 'link' (shared jobKeys) | 'text' | 'title' | '': only for the same company (`companyKey`,
+  or the same ATS board token); description 4-word shingles (first 600 words, ≥ 60 words) ≥ 0.92, or ≥ 0.8 with some
+  title likeness and the same level; titles (Jaccard of titleWords, levels must agree) ≥ 0.75 with places not apart
+  and texts not clearly different, or ≥ 0.5 with text ≥ 0.6. Per CANDIDATE (`personOf` = profile email, else
+  fullName): one account may manage several people. `appliedIndex` / `appliedTwin`: queueJobs skips twins
+  (skippedApplied); `skipAppliedTwins(userId, {profileId, ids})` moves new twins to 'skipped' (+ `skippedFrom`,
+  `dupOf` {id, title, company, status, at, why}): after a job turns applied (PATCH, `POST …/applied` -> `twins`), when
+  the queue loads, and in `/api/me/autofill?match=` (a 🤖 run's job) -> `match.dupOf` -> content.js `skipFor` ->
+  run result 'skipped' ("↷ Applied before", tab closed). Cards: "↷ Same job as one you applied to: …"
 - `src/apply-check.js` — ⚡ Auto apply (Review & apply): `applyCheck(profile, match)` -> `match.check` {level ready|review|
   blocked, blockers, warnings (`SOFT_WARNINGS` skills/shortdesc still = ready; years, worktype, location, salary, clearance, citizenship, sponsorship, degree,
-  certification, travel, language, shift, drug), study, how (where/how to apply per site)}. Saving a profile (PUT) re-fits its new/saved jobs (`refitJob`, resume
+  certification, travel, language, shift, drug), study, how (where/how to apply per site)}. Saving a profile (PUT) re-fits its new jobs (`refitJob`, resume
   skills count) and redoes their checks. `POST /api/matches/:id/prepare`
   = description + tailor (letter, resume) if needed + check; the page loops over the listed jobs with a progress bar
   (waits on 429). UI (dashboard.js `aaGo`): stepper 1 Prepare (count chips, live tiles) · 2 Review (`preparedJobs()` =
@@ -445,8 +503,8 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   Skip (2026-12-18 user request): jobs with an alert (Check first AND Needs you) can be skipped: per-row "Skip", ticked
   ones ("Skip selected", checkboxes in both views), or every job with the same alert ("Skip all N" in the reasons
   panel, which Needs you now shows too, red). JCPlan `skippable`/`alerts`/`alertGroups(jobs, level)`; `POST
-  /api/profiles/:id/skip {ids, undo?}` (this profile's new/saved, never applied -> 'skipped' + `skippedFrom`; undo
-  restores it). dashboard `skipJobs` + flash "Undo" button (`flash(text, err, ms, {label, run})`). Extension: startRun dedupes ids; content.js auto mode refuses a job not new/saved.
+  /api/profiles/:id/skip {ids, undo?}` (this profile's new, never applied -> 'skipped' + `skippedFrom`; undo
+  restores it). dashboard `skipJobs` + flash "Undo" button (`flash(text, err, ms, {label, run})`). Extension: startRun dedupes ids; content.js auto mode refuses a job not new.
   Company forms (2026-12-18): Himalayas' API links only to himalayas.app pages (76 of 79 "you apply" jobs locally), so
   tailor.js `findCompanyForm` (prepare runs it when `autoFormOf(job)` is ''; `POST /api/matches/:id/form`; step 3
   "🔎 find their company forms") looks the job up on the company's Greenhouse/Lever/Ashby/Workable board
@@ -467,7 +525,7 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   (7 days); skipped when Google was already asked for the description (`descFrom` / `descLookup`); a long description
   found is saved too. Dashboard `paidTodo` -> "🔎 ask Google for Jobs too (N credits)" after the free lookup, confirm().
   The server never submits; the extension may (🤖 below). Manual path:
-  "▶ Apply one by one" (dashboard.js `am`, overlay #applyMode): guided screen per job: open (new -> saved), resume
+  "▶ Apply one by one" (dashboard.js `am`, overlay #applyMode): guided screen per job: open (stays New, `openedAt`), resume
   downloads, editable letter (saved on move), packet answers with Copy, paste-a-description -> prepare
   `{description}`; "I applied — next" / Skip / Not now; keys O C A S ← → Esc. Never submits
 - `extension/` — Chrome MV3 autofill (see extension/README.md). Sidebar + smart icon (1.4.0, 2026-12-20 user request
@@ -503,6 +561,40 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   Submit twice. Stops and leaves the tab on unanswered required fields, no resume, errors, 10 min unsolved.
   Daily limit (Options, 25), 4-min watchdog alarm, default only jobs with soft warnings (skills/shortdesc).
   NEVER on LinkedIn/Indeed/ZipRecruiter/Glassdoor/Dice; NEVER solve or bypass a CAPTCHA.
+  To the form like a person (ext 1.5.0, 2026-12-22 user request "find the apply button to dig into the apply form …
+  more apply auto without manual touch"): Options "Career sites" = optional permission https://*/* (background
+  `anySite()`, ping `anySite`); with it startRun opens `JCFill.autoStartUrl` (ATS form, else any https job page not on
+  `AUTO_BLOCKED` linkedin|indeed|ziprecruiter|glassdoor|dice|lensa|jobright) and background injects fill.js + content.js
+  (allFrames) into the run tab on each load; without it only applyFormUrl (as before). Dashboard `autoUrl` (directUrl ||
+  pageUrl when anySite) + hint "🔓 N more jobs could be sent … Allow career sites" (`wouldGo`). content.js auto mode:
+  `waitForForm` ('strict' = `JCFill.formReady`: a visible resume input or ≥ 2 of name/email/phone; 'step' after a
+  Next, sessionStorage STEP_FLAG) else top frame `toTheForm`: an embedded ATS/apply iframe (`frameForm`) -> 'frame';
+  `applyButtons` scored like a person reads (exact "Apply"/"Apply now"/"Apply for this job" 10, starts with one 9,
+  short "apply…" 6, apply href 4, ATS href +3, in nav/header/footer −3, main/article +1, cta class +1; submit buttons
+  of forms with fields skipped) -> 'auto-hop' (background `hop`: ≤ MAX_HOPS 5 a job, refreshes the watchdog; a new
+  tab opened by the run tab within 20 s is adopted, the old one closed) -> href = navigate, else click + wait for the
+  form (modal / "Apply Manually" chooser pages), ≤ 4 tries. A job-board link ("leads to <host>"), a visible password
+  field (`accountWall`: "sign in or create an account": the run NEVER signs in or makes accounts), no button -> stop
+  (needs you). Multi-step forms: `autoSubmit` clicks `nextButton()` (NEXT: Next/Continue/Save and continue…) up to
+  MAX_STEPS 8, refilling each step, stops on invalid fields; `submitButton` skips Next and an "Apply" button outside
+  the form with fields (a formless <button> is type submit). Field kinds (fill.js): open shadow roots (`deepAll`,
+  `rootOf`), contenteditable / rich editors (`richFields`, `setRich` via insertText; required + open questions), number
+  (`numberOf`: "120k", commas), date/month (only the start-date question: `startDate` from notice "immediately / 2
+  weeks / 1 month", default 14 days, MM/DD/YYYY placeholders). Checked headless (stubbed chrome.runtime) on fake pages:
+  job page -> Apply link -> 2-step form with shadow DOM / rich text / date / number; modal; Workday-style chooser;
+  embedded iframe; sign-in wall, closed job, LinkedIn link stop. NOT tried on live career sites
+  Step by step + Open & fill (ext 1.6.0, 2026-12-24 user request "fill step by step … smoothly; when I click Needs you
+  go to the application page and fill there; dropdowns, switches, special fields"): fill.js `fillSteps` (generator,
+  yields after each field) -> `fillPageSlow(doc, data, files, {pace, onStep})` (fillPage = the same, at once);
+  content.js fill: pace 90 ms (run) / 140 ms (by hand, field scrolled into view), `settled(4000, 700)`, a second pass
+  for fields that appeared, fillCombos {pace 150} (input + button dropdowns, shadow DOM via deepAll), ✨ smartFill
+  twice, then (by hand) the first orange field is scrolled to and focused. Button dropdowns (Workday/MUI) go to the AI
+  too (`combo:'button'`, `readButtonOptions`, picked with pickButton); numbers via numberOf; Yes/No pairs read the
+  question in their own box first (`pairQuestion`). Run results keep `tabId` + `url` (where it stopped);
+  bridge cmd `open` {id, url} -> background `openForPerson`: focuses that tab or opens the page again (never a job
+  board), injects the scripts, sends 'jc-fill' {matchId} -> content.js `state.helpFor` -> lookup with `match=` ->
+  filled as that job; the person sends it. Dashboard: "▶ Open & fill" on needs/error run rows, the ✋ Needs you tile
+  opens the first one. Checked headless on a fake form (text, number, Yes/No pair, switch, button dropdown)
   Learned answers: content.js records fields the person touched (trusted input/change events only), `collectAnswers`
   on Submit/Next/Continue/Save clicks or "Remember" -> `POST /api/me/autofill/learn` -> `profile.learnedAnswers`
   [{q, label, kind text|select|radio, value, company, at}] (`learnAnswers`/`cleanLearned`, newest per q, ≤200).
@@ -565,6 +657,18 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   above hidden inputs), `dropZones` (upload boxes without an input -> `dropFile` DragEvent), `checkUploads` drops on the
   box when the input didn't take it, `attached()` = input holds it or the page shows its name; `asksResume` for the
   auto-submit resume check
+  Field analysis (2026-12-25 user request "the auto fill is not working well; analyse every element; else use the
+  Codex API"; ext 1.7.0): checked LIVE headless (never submitted) on Greenhouse/Lever/Ashby forms. fill.js
+  `nearQuestion` (the label-like text above a field whose box holds no other field: Lever custom cards named
+  `cards[…][field0]` / "Type your response", Ashby radios named "communicationConsent"), `NOT_A_QUESTION`
+  (placeholders/names that aren't questions), `groupText` (a group's question, never an option label), `boxSet` /
+  `groupKey` / `groupBoxes` (Ashby checkbox groups name each box after its option: grouped by fieldset /
+  role=group; requiredLeft counts a group once), rule `onsite` (office N days / hybrid; autofillData `onsite` from
+  profile.workTypes; in YES_NO here and in form-preflight), POLICY "I understand/acknowledge…", date/month inputs ->
+  ✨ kind 'date' (form-answers `format` YYYY-MM(-DD), `<today>` in the prompt), typeaheads with no options -> asked as
+  text (the answer typed, then the option picked), applyAnswers radio/checkbox via bestOption. form-answers
+  `answerPlan(user)`: the member's Tailor AI, else the project's Custom AI (Codex) when set (`fallback: true`;
+  FORM_AI_CODEX=off). Left for the person: consent boxes, files the page hides, questions the facts don't answer
 - `src/form-preflight.js` — before applying (2026-12-18 user request: "fill the gaps, remember them"): ⚡ Prepare reads a
   Greenhouse form's questions from the PUBLIC API (`greenhouseApiUrl`: boards-api.greenhouse.io/v1/boards/<token>/jobs/<id>
   ?questions=true; `match.formQuestions` {url, at, list} kept 7 days), `coverage` per question (fill = fill.js `keyFor`
@@ -572,7 +676,7 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   `answerQuestions` (-> `match.formAnswers`, which autofillData now also sends in `learned`, before the person's own).
   Required leftovers = `match.formGaps` [{label, kind, options, why open|consent|personal|file}] -> apply-check warning
   'questions' (not soft). Review row "✍ Answer N" (dialog #aaAnswer) -> `POST /api/matches/:id/answers` (`answerGaps`:
-  only the job's open gaps -> profile `learnedAnswers` + formAnswers) and every other new/saved job of the profile with
+  only the job's open gaps -> profile `learnedAnswers` + formAnswers) and every other new job of the profile with
   gaps is pre-flighted again. Lever/Ashby/Workable: no public question API (the extension finds them on the page).
   extension/fill.js additions (checked on the LIVE Pure Storage form, headless, never submitted: every required field
   filled): rules formerEmployee / usPerson / exportAffected / heardFrom / country, wider currentCompany / currentTitle
@@ -595,7 +699,7 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   `confirmedSince(mark())` (more matches than before Submit, or another URL); `confirmSoon` 30×2 s, then `lateWatch`
   (sessionStorage LATE, 15 min, survives navigation) -> 'auto-result' applied, else {type applied, confirmed}; the
   person's own Submit on a run tab (countdown or "needs you") is watched too. Manual: `POST /api/profiles/:id/applied
-  {ids, undo?}` (new/saved/skipped -> applied, `appliedFrom`, `markedAt`; undo restores, drops appliedAt it set) <-
+  {ids, undo?}` (new/skipped -> applied, `appliedFrom`, `markedAt`; undo restores, drops appliedAt it set) <-
   dashboard `markApplied` (run list needs/error rows: checkboxes + "✓ I applied", `#aaRunSel`; dialog `#aaMarked` from
   the Apply step link "✓ Already applied to some of these?"; step 2 `#aaSelApplied`; flash Undo) + bridge cmd
   'applied' (-> sentIds 'hand', run result applied) / 'unapplied'. `appliedElsewhere` now also PATCHes the server.
@@ -626,6 +730,87 @@ Plain Node (>= 18.17), ESM, **no dependencies** — keep it that way unless aske
   applied + appliedAt); the open views were stale. dashboard.js `refreshView` (Track `showBoard`, Overview, queue when
   Auto apply is closed) after an extension 'applied' event (`soonRefresh`, 1.5 s) and on `visibilitychange` (≥10 s);
   skipped while `busy()` (typing, letter/Tailor box, dialog, drag, run, Prepare). Static files `Cache-Control: no-cache`.
+- No "Saved" stage (2026-12-24 user request "remove saved feature"): statuses = autopilot.js MATCH_STATUSES new, applied,
+  interview, offer, rejected, skipped; opening a job only sets `openedAt` (it stays in New). `statusOf` maps a 'saved'
+  sent by an old page/extension to 'new'; cleanup.js `savedToNew()` moves stored 'saved' jobs (and skippedFrom /
+  appliedFrom 'saved') to New: once per instance on the first request / server start, and in /api/cron
+  (`cleanup.unsaved`). Gone from the UI: stage tab, Overview tile, Track column, funnel colour, export box, Clear note
+- `src/bots.js` — bots (2026-12-25 user request "a bot that helps me manage the job post seeking … more bots with
+  different roles, first the job seeking one … every period I mention … the exact job post link behind the apply
+  button … cute, always on my desktop, a fox"): `user.bots` (≤ MAX_BOTS 6; roles BOT_ROLES: `seeker` ready, `tailor`
+  owl / `inbox` rabbit shown as coming next, refused on create). Seeker = Kit 🦊, one per member: `cleanBot` {name ≤ 24,
+  enabled, profileIds ([] = all own), mode every|weekly, everyMinutes (MIN_MINUTES 5 - MAX_MINUTES 10080; old everyHours ×60 accepted, everyHours derived),
+  days/times/tz
+  (schedule.js), depth ''|standard|wide|deep ('' = each profile's), direct, maxLinks ≤ 200 (60)}. `runBot` = runProfile
+  per profile with reason 'bot' (queues all; save-credits like 'schedule'; `links` = maxLinks LinkedIn jobs marked
+  pending; `resolveNow` false: no background resolve, the bot does it) -> `findDirectLinks(addedIds)`: ATS form already
+  -> nothing; LinkedIn/Indeed/Glassdoor -> resolveCompanyLinks({ids}); others (4 at once) -> tailor.js
+  findCompanyForm (board, free) else `src/apply-page.js` `applyLinkFromPage` (one GET of the job's page on the
+  COMPANY's site, `fetchable`: https, public host name, never JOB_BOARDS/aggregators; `applyLinkIn` = embedded ATS
+  iframe (Greenhouse embed -> job-boards URL), JobPosting directApply + file input, Apply links/buttons scored like
+  content.js applyButtons (APPLY_TEXT 10/9/6, /apply href 4, ATS host +3, header/nav/footer −3, main/article +1, cta
+  class +1; NOT_APPLY), else a form with a file input on the page) -> `match.direct` {state, via board|page, url, how,
+  label, at, why} + job.companyUrl; `directLink(m)` (form | company | ats) for counts. Summary `bot.lastRun` {found,
+  added, direct {checked, found, pending, total, byVia}, profiles}, `bot.log` diary (≤ 40, kind hello|found|none|
+  error), `seenAt`. Scheduler: autopilot `tick` -> `botsTick` (dynamic import, cycle), `dueBots`; a bot that is on
+  takes over its profiles' own schedule (autopilot `botCovers` in dueProfiles). `runningSince` (stale after 20 min).
+  Routes: `GET /api/bots` {bots, roles, everyHours, minMinutes, maxMinutes, fox, profiles}, `POST /api/bots`, `PUT|DELETE /api/bots/:id`,
+  `POST /api/bots/:id/run` (local: background, 202; Vercel: inside the request, 50 s; rate 6/min), `GET
+  /api/bots/status` (fox: bots + `news` = log after seenAt, queue {new, direct, digging}), `POST /api/bots/seen`,
+  `POST|DELETE /api/bots/fox-token`. Fox token (auth.js `createFoxToken`, `jcfox_…`, `foxTokenHash`): server.js
+  `foxAllowed` = GET /api/bots(/status), POST /api/bots/seen, POST /api/bots/:id/run only. UI: sidebar Helpers → Bots
+  (`#bots`, dashboard `showBots`/`renderBots`/`foxSvg` (animated SVG: tail wag, blink, hop; moods idle|running|off)):
+  Adopt Kit, settings form, Sniff now, last run KPIs, diary, "Put Kit on your desktop" (fox key), coming-next roles;
+  re-polls every 4 s while running. Cards: "Apply on company site ↗" also for `direct.state found`.
+  Desktop: `desktop/fox/kit.py` (Python 3 + GTK 3 + cairo, no packages; GDK_BACKEND x11): undecorated RGBA window,
+  keep-above, sticky, skip taskbar, UTILITY, input shape = fox + live line + bubble; bubble for news (click -> queue +
+  seen), notify-send; click = status, double-click = run, click on the line = Bots page, drag = move (saved),
+  right-click menu; setup dialog -> ~/.config/job-collector-fox/config.json 0600; `--install` autostart .desktop;
+  single instance (pid file). 404 = "restart the server", 401 = key. `npm run fox | fox:install | fox:uninstall`.
+  Live + cuter (2026-12-25 user request "see the state realtime … more cute … working when working, playing when not …
+  look-for-job time by minute and customizable"): minute schedules (`botNext` every -> from + everyMinutes,
+  `botScheduleText` "Every 45 min" / "Every 1 h 30 min"; a changed interval -> nextRunAt = max(now, lastRunAt +
+  interval)); live progress = in-memory Map per bot (runBot: phase search {text, i, n, added} then dig {done, total,
+  found} via findDirectLinks `onProgress`) -> botView/botStatus `progress` (+ seconds); `GET /api/bots/stream` (SSE,
+  1 s diff of botStatus, `: ping` 15 s, ends when the fox key is removed; 404 on Vercel; in foxAllowed); `foxSeen`
+  (fox-token requests) -> GET /api/bots `fox.connected` (< 45 s). `desktop/fox/foxart.py` `draw(cr, t, act, at, info)`:
+  acts search / dig (working), sit ball butterfly chase stretch read wash (PLAY, rotated while idle), happy, sad,
+  sleep (nightcap), confused; kit.py `stream_loop` (SSE, else polls status every 4 s), `choose_act`, live line
+  `line()` (search/dig text + timer + bar, else next-sniff countdown). Pairing: kit.py listens on 127.0.0.1:47877
+  (GET /kit; POST /pair {token, server}: JSON, localhost Origin only, server local or the configured one, key checked
+  with the server before saving). Bots page: Every [n] [minutes|hours] + quick picks, live card (`botLiveHtml`,
+  `botsLive` polls 1.5 s), desktop panel `foxCheck` (local /kit + server fox.connected), "Connect Kit" (new fox key ->
+  POST /pair), "Paste a key instead". Checked on the X11 GNOME desktop against the demo: pairing (another origin 403),
+  search pill + magnifier, happy bubble after the run, idle play; all acts rendered offscreen. test/bots.test.js
+  One fox (2026-12-25 user request "more cute and sync with the avatar in the web browser"): cuter design (round chibi
+  head + cheek tufts, big low eyes with two sparkles + lash flick, :3 mouth, soft blush, head curl, blue dotted
+  bandana, soft outline). `public/foxart.js` (JCFox: draw, paint(canvas), actFor, playAt, cairoFor = cairo-named
+  wrapper over canvas 2D) is a line-by-line copy of foxart.py; test/foxart.test.js runs both on 21 frames into a
+  recorder (python3 with a fake cairo module; skipped without python3) and every step must match: change one, change
+  the other. Same moment: `act_for(kit, now)` / `actFor` (off/none -> sleep, running -> search|dig, `lastRun.endMs` +
+  `kind` found|error -> happy|sad for MOOD_SECONDS 8, else `play_at(now)` = PLAYLIST on the server clock) and t =
+  server clock % 3600 (blinks/wags in step); kit.py keeps only its own problems + poke joy; run summary got `endMs`,
+  `kind`; GET /api/bots `now` (skew). Bots page: `foxArt(size, 'kit'|'hero')` canvases, `foxLoop` (rAF while #bots;
+  reduced motion = 1 fps, still), `#botAct` "Kit is reading a little book", `botsStream` (EventSource
+  /api/bots/stream; closed off the page; fails on Vercel -> the 1.5 s poll). Checked: web + desktop captured at the
+  same moments on the demo (same act, same frame)
+  Spare time + cap (2026-12-25 user request "with the remaining time find the exact company link for jobs with no
+  company apply link (LinkedIn apply, not Easy Apply) … research the description … find missing descriptions …
+  make the fox wear a cap"): `botChores` = one pass over the bot's profiles' New jobs, best fit first: up to
+  `sparePer` (8, ≤ SPARE_MAX 30) `needsDescription` (no descFrom, < 400 chars, no failed descLookup / `descTry`
+  this week) -> tailor.js loadDescription (paid = spare 'all'), then up to sparePer `needsLink` (no directLink;
+  LinkedIn/Indeed/Glassdoor: not applyType EASY_APPLY/INDEED_APPLY, companyLink not pending and not tried this
+  week -> pending + resolveCompanyLinks({ids, free}); others: direct not tried this week -> directFor). Setting
+  `spare` all | free (resolveCompanyLinks `free`: board only, no Apify/AI; descriptions without SerpApi) | off.
+  `dueChores`: on, idle, ≥ CHORE_QUIET 3 min before nextRunAt, last pass CHORE_GAP 10 min ago (2 min when work was
+  left); botsTick starts them (background locally, inside the cron on Vercel). Live `chore` {kind desc|links, done,
+  total, found, startedAt} in botView/status (stream), `choreAt`, `choreLast` {descs, links, left}, diary kind
+  'chore' (found something; the fox shows it as a bubble). Route `POST /api/bots/:id/chores` (rate 4/min); GET
+  /api/bots bots carry `left` {descs, links} (`choresLeft`), `spareMax`. Fox: act 'research' (actFor: after the
+  moods when kit.chore; a job post + glass + twinkle), baseball cap (pose `hat` cap|night, `draw_ballcap`: blue,
+  paw badge, fringe; the nightcap when asleep; the head curl is gone), desktop line "🔗 Company links 3/8 · 1 found";
+  Bots page "In spare time" select + Jobs a pass, `spareHtml` (last look, left, "Look through my list now"),
+  `choreLiveHtml`. test/bots.test.js (spare time), test/foxart.test.js frames
 - `src/users-cli.js` — `npm run users -- list|approve|reject|suspend|make-admin|reset-password`
 - `public/` — vanilla JS UI as a workflow: `nav.js` builds the sidebar shell (Overview · 1 Profiles & resume ·
   2 Review & apply · 3 Track · Settings). `app.html`+`dashboard.js` hash views `#overview` (default) `#profiles` `#edit/<id>`

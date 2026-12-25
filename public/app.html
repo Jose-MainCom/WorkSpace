@@ -42,7 +42,7 @@
     <div class="section-title"><h2>Your workflow</h2><span class="meta">Each step feeds the next: set it up once, then work the queue.</span></div>
     <div class="flow" id="flow"></div>
     <div class="section-title"><h2>Pipeline by profile</h2>
-      <div class="legend"><span><i class="f-new"></i>New</span><span><i class="f-saved"></i>Saved</span><span><i class="f-applied"></i>Applied</span><span><i class="f-interview"></i>Interview</span><span><i class="f-offer"></i>Offer</span></div>
+      <div class="legend"><span><i class="f-new"></i>New</span><span><i class="f-applied"></i>Applied</span><span><i class="f-interview"></i>Interview</span><span><i class="f-offer"></i>Offer</span></div>
     </div>
     <div class="panel table-card"><div class="site-table-wrap"><table class="site-table">
       <thead><tr><th>Profile</th><th>Autopilot</th><th>Last search</th><th>Pipeline</th><th class="num">New</th><th class="num">Applied</th><th class="num">Interviews</th><th></th></tr></thead>
@@ -231,7 +231,7 @@
               <select id="autoMode"><option value="every">Every few hours</option><option value="weekly">Days and times</option></select></div>
             <div class="field small" id="autoEveryBox"><label for="autoEvery">Every</label>
               <select id="autoEvery"><option value="1">1 hour</option><option value="3">3 hours</option><option value="6" selected>6 hours</option><option value="12">12 hours</option><option value="24">24 hours</option></select></div>
-            <div class="field small"><label for="autoMax">New jobs per run (max)</label><input id="autoMax" type="number" min="1" max="100" value="25"></div>
+            <div class="field small"><label for="autoMax">New jobs per run</label><select id="autoMax"><option value="0" selected>All it finds</option><option value="25">Best 25</option><option value="50">Best 50</option><option value="100">Best 100</option><option value="200">Best 200</option></select></div>
           </div>
           <div class="sched" id="autoWeekly" hidden>
             <div class="row">
@@ -512,7 +512,6 @@
     </fieldset>
     <label class="check"><input type="checkbox" id="cjKeepOut" checked> Keep them out of later searches</label>
     <p class="meta cj-note">Otherwise the next search can find and add the same jobs again.</p>
-    <p class="meta cj-note" id="cjSaved" hidden>Saved jobs lose their cover letters and tailored resumes.</p>
     <p class="meta cj-note" id="cjEarlier" hidden></p>
     <div class="aa-cta end">
       <button type="button" class="btn" id="cjCancel">Cancel</button>
@@ -553,6 +552,11 @@
     <div class="kpis spaced" id="trackStats"></div>
     <div class="panel spaced replies" id="replies"></div>
     <div class="board spaced" id="board"></div>
+  </section>
+
+  <!-- ============================================================ Bots (Kit the fox) -->
+  <section id="view-bots" class="view" hidden>
+    <div id="botsBody"></div>
   </section>
 
   <!-- ============================================================ Tailor settings -->
@@ -653,8 +657,9 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
         <div class="ts-skills">
           <label for="tsAddSkills">Missing skills to add to the tailored resume</label>
           <select id="tsAddSkills">
+            <option value="most">Almost all: leave out only the 2 least asked-for (default)</option>
             <option value="0">Off: never add skills</option>
-            <option value="1">Up to 1</option><option value="2">Up to 2</option><option value="3">Up to 3 (default)</option>
+            <option value="1">Up to 1</option><option value="2">Up to 2</option><option value="3">Up to 3</option>
             <option value="4">Up to 4</option><option value="5">Up to 5</option><option value="6">Up to 6</option>
             <option value="8">Up to 8</option><option value="10">Up to 10</option>
           </select>
@@ -765,7 +770,6 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
             <div class="x-status" role="group" aria-label="Job states to export">
               <span class="meta">States:</span>
               <label class="check"><input type="checkbox" value="new" checked> New</label>
-              <label class="check"><input type="checkbox" value="saved" checked> Saved</label>
               <label class="check"><input type="checkbox" value="applied" checked> Applied</label>
               <label class="check"><input type="checkbox" value="interview" checked> Interview</label>
               <label class="check"><input type="checkbox" value="offer" checked> Offer</label>
@@ -813,7 +817,7 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
         <h3>Blocked job sites</h3>
         <p class="hint">Job sites you never want to see. They aren't searched (their source, and Google web searches on them,
           are skipped), their links are dropped from every search, auto run and Gmail alert, and jobs from them already in a
-          queue are hidden from New and Saved. A job also listed on a site you didn't block stays, with that link.</p>
+          queue are hidden from New. A job also listed on a site you didn't block stays, with that link.</p>
         <div class="block-sites" id="blockKnown" role="group" aria-label="Common job sites"></div>
         <div class="field spaced"><label for="blockOther">Other sites <span class="meta">(domains, one per line, e.g. example-jobs.com)</span></label>
           <textarea id="blockOther" rows="2" maxlength="3000" placeholder="example-jobs.com"></textarea></div>
@@ -825,19 +829,27 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
         <p class="hint">Bring the job alerts that LinkedIn, Indeed, ZipRecruiter, Glassdoor and Dice email you into a
           profile's apply queue, and <b>track the replies</b> to your applications: "application received", interview
           invitations, assessments, offers and rejections move the job on the Track board by themselves.</p>
-        <div id="gmailOff" hidden>
-          <p class="hint">Not set up on this server yet: the administrator needs to add <code>GOOGLE_CLIENT_ID</code> and
-            <code>GOOGLE_CLIENT_SECRET</code> (see the README, "Google sign-in and Gmail job alerts").</p>
-        </div>
         <div id="gmailNew" hidden>
           <ol class="gmail-steps">
             <li>On LinkedIn, Indeed and ZipRecruiter, signed in with your Gmail account, turn on <b>job alerts</b> for the roles you want (sent by email).</li>
-            <li>Click <b>Connect Gmail</b> and allow <i>read</i> access. Only job-alert emails and emails about applications
-              (from hiring systems, or with "application", "interview", "offer"… in the subject) are read. For a reply only the
-              sender, subject, date and Gmail's one-line preview are kept. Nothing is ever sent or changed.</li>
+            <li>Connect Gmail below. Only job-alert emails and emails about applications (from hiring systems, or with
+              "application", "interview", "offer"… in the subject) are read. For a reply only the sender, subject, date,
+              Gmail's one-line preview and its interview / scheduling / assessment link are kept. Nothing is ever sent or changed.</li>
             <li>Pick the profile that gets the alert jobs. Gmail is checked every few hours, or click <b>Import now</b>.</li>
           </ol>
-          <a class="primary" id="gmailConnect" href="/api/auth/google/start?mode=gmail">Connect Gmail</a>
+          <form id="gmailImapForm" class="gmail-imap" autocomplete="off">
+            <p class="hint"><b>Connect with a Google app password</b> (works on any server, never expires):
+              turn on <b>2-Step Verification</b> in your Google account, open
+              <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer">myaccount.google.com/apppasswords</a>,
+              create one named "Job Collector" and paste its 16 letters here. It is kept encrypted and only used to read
+              (IMAP, read-only: nothing is marked read, moved or sent). Delete it there any time to cut access. Not your Google password.</p>
+            <div class="row tight">
+              <label>Gmail address <input type="email" id="gmailImapEmail" required placeholder="you@gmail.com"></label>
+              <label>App password <input type="password" id="gmailImapPass" required placeholder="abcd efgh ijkl mnop" autocomplete="new-password"></label>
+            </div>
+            <div class="actions"><button class="primary" type="submit" id="gmailImapGo">Connect Gmail</button>
+              <a class="btn" id="gmailConnect" href="/api/auth/google/start?mode=gmail" hidden>Or sign in with Google instead</a></div>
+          </form>
         </div>
         <div id="gmailOn" hidden>
           <div class="meta"><span id="gmailEmail"></span> · <span id="gmailState"></span></div>
@@ -923,6 +935,7 @@ Headline style: &quot;Senior Backend Engineer · C# · .NET · Azure&quot;."></t
 
 <script src="/nav.js"></script>
 <script src="/apply-plan.js"></script>
+<script src="/foxart.js"></script>
 <script src="/dashboard.js"></script>
 </body>
 </html>

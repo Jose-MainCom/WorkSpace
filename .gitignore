@@ -4,3 +4,4 @@ output/
 # runtime data: accounts, profiles, apply queues, site DB, session secret (personal data!)
 data/*
 !data/sites.seed.json
+__pycache__/

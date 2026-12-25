@@ -29,9 +29,9 @@ import { handleApi } from './api.js';
 import { appliedKeys, appliedBefore } from './applied.js';
 import { startGmailSync, gmailPass } from './gmail.js';
 import { googleConfigured } from './google.js';
-import { parseCookies, readSession, userFromToken, ensureAdmin, useSharedSecret, COOKIE } from './auth.js';
+import { parseCookies, readSession, userFromToken, isFoxToken, ensureAdmin, useSharedSecret, COOKIE } from './auth.js';
 import { startAutopilot, tick, dueProfiles } from './autopilot.js';
-import { cleanOrphans } from './cleanup.js';
+import { cleanOrphans, savedToNew } from './cleanup.js';
 import { syncDb, persistDb, storageMode } from './store.js';
 import { redisConfigured } from './redis.js';
 import { setupWarnings } from './platform.js';
@@ -92,6 +92,12 @@ function rateLimited(key, limit = RATE_LIMIT_PER_MIN) {
   hits.set(key, arr);
   if (hits.size > 5000) hits.clear();
   return arr.length > limit;
+}
+
+/** What the desktop fox's token may do: read its bots' status, mark news read, start a run. */
+export function foxAllowed(method, pathname) {
+  return (method === 'GET' && (pathname === '/api/bots' || pathname === '/api/bots/status' || pathname === '/api/bots/stream'))
+    || (method === 'POST' && (pathname === '/api/bots/seen' || /^\/api\/bots\/[\w-]{8,64}\/run$/.test(pathname)));
 }
 
 /** The logged-in user (approved accounts only), from the session cookie or a Bearer API token. */
@@ -256,7 +262,8 @@ async function handle(req, res) {
   if (url.pathname === '/api/regions') return send(res, 200, REGIONS);
 
   if (!sameOriginWrite(req)) return send(res, 403, { error: 'Cross-site request refused.' });
-  const user = currentUser(req);
+  // the desktop fox's token opens the bot routes only (auth.js createFoxToken)
+  const user = isFoxToken(req.headers.authorization) && !foxAllowed(req.method, url.pathname) ? null : currentUser(req);
   const secure = req.headers['x-forwarded-proto'] === 'https' || process.env.COOKIE_SECURE === '1';
   const ctx = { user, ip, secure, cache, rateLimited };
   if (await handleApi(req, res, url, ctx)) return;
@@ -338,7 +345,7 @@ async function cronRoute(req, res) {
   // start a profile only while there's time left to finish it
   const profiles = await tick({ cache, waitMs, deadline: start + budget - waitMs - 5000 });
   const gmail = await gmailPass({ deadline: start + budget - 15_000 });
-  const cleanup = cleanOrphans(); // data left by deleted profiles (src/cleanup.js)
+  const cleanup = { ...cleanOrphans(), unsaved: savedToNew() }; // data left by deleted profiles; old "Saved" jobs -> New
   return send(res, 200, { ok: true, profiles, gmail, cleanup, stillDue: dueProfiles().length, ms: Date.now() - start });
 }
 
@@ -363,6 +370,7 @@ export async function handleRequest(req, res) {
       adminChecked = true;
       const admin = ensureAdmin(); // from ADMIN_EMAIL / ADMIN_PASSWORD, once the data is loaded
       if (admin) console.log(`Admin account: ${admin.email}`);
+      savedToNew(); // jobs left in the removed "Saved" stage
     }
     await handle(req, res);
   } catch (e) {
@@ -374,7 +382,7 @@ export async function handleRequest(req, res) {
 }
 
 export function createServer() {
-  if (!redisConfigured()) { adminChecked = true; const admin = ensureAdmin(); if (admin) console.log(`Admin account: ${admin.email}`); }
+  if (!redisConfigured()) { adminChecked = true; const admin = ensureAdmin(); if (admin) console.log(`Admin account: ${admin.email}`); savedToNew(); }
   return http.createServer((req, res) => { handleRequest(req, res); });
 }
 

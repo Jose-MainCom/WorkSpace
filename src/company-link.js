@@ -35,7 +35,10 @@ import { linkedInDetails } from './sources/key-apis.js';
 export const LINK_VIA = { linkedin: 'the LinkedIn listing (Apify)', indeed: 'the Indeed listing (Apify)', board: 'company board', apify: 'career site (Apify)', ai: 'AI web search', openai: 'OpenAI web search', listing: 'the listing' };
 const off = (name) => /^(off|0|false|no)$/i.test(String(process.env[name] || ''));
 export const perRun = () => Math.min(Math.max(Number(process.env.COMPANY_LINK_PER_RUN) || 20, 0), 100);
-const aiPerPass = () => Math.min(Math.max(Number(process.env.COMPANY_LINK_AI_MAX) || 10, 0), 50);
+const aiPerPass = () => Math.min(Math.max(Number(process.env.COMPANY_LINK_AI_MAX) || 20, 0), 50);
+// lookups at once (2026-12-24 user: "finding job links from LinkedIn takes too long"): boards and AI questions in parallel
+const boardParallel = () => Math.min(Math.max(Number(process.env.COMPANY_LINK_BOARD_PARALLEL) || 6, 1), 12);
+const aiParallel = () => Math.min(Math.max(Number(process.env.COMPANY_LINK_AI_PARALLEL) || 4, 1), 10);
 
 // job boards: never an answer (and never searched by the AI)
 export const JOB_BOARDS = ['linkedin.com', 'indeed.com', 'ziprecruiter.com', 'glassdoor.com', 'dice.com', 'lensa.com', 'jobgether.com',
@@ -68,11 +71,15 @@ export function linkFromListing(job) {
     ? { state: 'found', via: site, url: job.companyUrl, from: site, at: now(), checked: site, tried: [site] } : null;
 }
 
-/** Save a lookup's result on the match (and the link on its job). */
-function save(match, r) {
+/**
+ * Save a lookup's result on the match (and the link on its job). Steps run side by side, so the first link found in a
+ * pass (`since`) stays: a later step never replaces it, and never turns it into "none".
+ */
+function save(match, r, since = '') {
   const { matches } = getDb();
   const cur = matches.get(match.id);
   if (!cur) return null;
+  if (since && cur.companyLink?.state === 'found' && String(cur.companyLink.at || '') >= since) return cur;
   const link = { state: r.url ? 'found' : 'none', via: r.via || '', ...(r.who && { who: r.who }), url: r.url || '', from: linkSite(cur.job) || 'linkedin', at: now(), checked: r.checked || '', tried: r.tried || [], ...(r.why && { why: r.why }) };
   return matches.update(match.id, { companyLink: link, ...(r.url && { job: { ...cur.job, companyUrl: r.url } }) });
 }
@@ -149,7 +156,7 @@ export async function askAi(match, user) {
   ].filter(Boolean).join('\n');
   const prompt = `Find the company's own application page for this ${site} job.\n\n${facts}`;
   const headers = { ...ai.headers, 'Content-Type': 'application/json', ...(ai.key && { Authorization: `Bearer ${ai.key}` }) };
-  const timeoutMs = process.env.VERCEL ? 40000 : 120000;
+  const timeoutMs = process.env.VERCEL ? 35000 : 75000;
   const post = (path, body) => getJson(`${ai.base}${path}`, { method: 'POST', headers, body: JSON.stringify(body), timeoutMs, retries: 0, hide: ai.key || undefined });
   let d;
   let searched = true;
@@ -246,45 +253,56 @@ let resolving = null;
 
 const liId = (u) => String(u || '').match(/(\d{6,})/)?.[1] || '';
 
+/** Run `fn` over `items`, at most `n` at a time. */
+async function eachLimit(items, n, fn) {
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => {
+    while (i < items.length) { const k = i++; await fn(items[k], k); }
+  }));
+}
+
 /** Step 1: one Apify run reading these LinkedIn jobs' pages (johnvc job mode) -> found links saved; returns the ids done. */
-async function fromLinkedInPages(list, user, deadline, tried) {
+async function fromLinkedInPages(list, user, deadline, tried, since) {
   const done = new Set();
   const opts = withUserKeys({}, user);
   const li = list.filter((m) => isLinkedInJob(m.job) && m.job.applyType !== 'EASY_APPLY' && liId(m.job.url));
-  if (!li.length || off('COMPANY_LINK_APIFY') || !apiKey(opts, 'APIFY_TOKEN') || deadline - Date.now() < 60_000) return { done, error: '' };
+  if (!li.length || off('COMPANY_LINK_APIFY') || !apiKey(opts, 'APIFY_TOKEN') || deadline - Date.now() < 40_000) return { done, error: '', ran: false };
   let pages;
   try {
-    pages = await linkedInDetails(li.map((m) => m.job.url), opts, { seconds: process.env.VERCEL ? 40 : 120 });
+    pages = await linkedInDetails(li.map((m) => m.job.url), opts, { seconds: process.env.VERCEL ? 35 : 90 });
   } catch (e) {
     console.warn(`[company link] Apify LinkedIn job pages: ${e.message}`);
-    return { done, error: e.message };
+    return { done, error: e.message, ran: true };
   }
   const { matches } = getDb();
   for (const m of li) {
     const d = pages.get(liId(m.job.url));
     if (!d) continue;
-    tried.set(m.id, [...(tried.get(m.id) || []), 'linkedin']);
+    tried.set(m.id, [...new Set([...(tried.get(m.id) || []), 'linkedin'])]);
     const cur = matches.get(m.id);
     if (cur && d.description && d.description.length >= 200 && d.description.length > String(cur.description || '').length) {
       matches.update(m.id, { description: d.description.slice(0, 8000), descFrom: cur.descFrom || 'LinkedIn (Apify)', job: { ...cur.job, ...(d.applyType && { applyType: d.applyType }) } });
     }
     if (d.apply && !onJobBoard(d.apply)) {
-      save(m, { url: d.apply, via: 'linkedin', checked: 'linkedin', tried: tried.get(m.id) });
+      save(m, { url: d.apply, via: 'linkedin', checked: 'linkedin', tried: tried.get(m.id) }, since);
       done.add(m.id);
     }
   }
-  return { done, error: '' };
+  return { done, error: '', ran: true };
 }
 
 /**
- * Look up the company link of pending LinkedIn / Indeed jobs (or the `ids` given), oldest first, while there is time:
- * per member, one Apify run for the LinkedIn job pages, then each job's company board, then the Codex AI for what is
- * still missing. Returns { done, found }.
+ * Look up the company link of pending LinkedIn / Indeed / Glassdoor jobs (or the `ids` given), oldest first, while
+ * there is time. Per member, side by side (2026-12-24, "takes too long": they used to run one job and one step at a
+ * time, minutes for a search's worth): one Apify run for the LinkedIn job pages starts, meanwhile every job's company
+ * board is checked (BOARD_PARALLEL at once) and the Codex AI is asked about the ones still missing (AI_PARALLEL at
+ * once); the first checked link found wins. Returns { done, found }.
  */
-export async function resolveCompanyLinks({ deadline = Infinity, ids = null, max = 40 } = {}) {
+export async function resolveCompanyLinks({ deadline = Infinity, ids = null, max = 40, free = false } = {}) {
   const { matches, users } = getDb();
+  const since = now();
   const want = ids ? new Set(ids) : null;
-  const list = matches.filter((m) => (want ? want.has(m.id) : m.companyLink?.state === 'pending') && ['new', 'saved'].includes(m.status))
+  const list = matches.filter((m) => (want ? want.has(m.id) : m.companyLink?.state === 'pending') && m.status === 'new')
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(0, max);
   let done = 0;
   let found = 0;
@@ -299,40 +317,57 @@ export async function resolveCompanyLinks({ deadline = Infinity, ids = null, max
   }
   let aiLeft = aiPerPass();
   const tried = new Map();
+  const foundNow = (id) => { const c = matches.get(id)?.companyLink; return c?.state === 'found' && String(c.at || '') >= since; };
   for (const [userId, jobs] of byUser) {
     if (deadline - Date.now() < 15_000) break;
     const user = users.get(userId);
     if (!user || user.status !== 'approved') { jobs.forEach((m) => save(m, { why: 'account not active' })); continue; }
-    // 1. the LinkedIn job pages (Apify), all of this member's at once
-    const pages = await fromLinkedInPages(jobs, user, deadline, tried);
-    done += pages.done.size;
-    found += pages.done.size;
-    for (const m0 of jobs) {
-      if (pages.done.has(m0.id)) continue;
-      if (deadline - Date.now() < 15_000) break;
-      const m = matches.get(m0.id) || m0; // the description step 1 may have added
-      const site = SITE_NAME[linkSite(m.job)] || 'job board';
-      // 2. the company's own board (free)
-      const t = [...(tried.get(m.id) || []), 'board'];
+    // 1. the LinkedIn job pages (Apify), all of this member's at once, running while the other steps go on
+    // free: only the steps that cost nothing (the company's board); Kit's spare time when set to free lookups
+    const pagesP = free ? Promise.resolve({}) : fromLinkedInPages(jobs, user, deadline, tried, since);
+    // 2. the company's own board (free), several at once
+    const left = [];
+    await eachLimit(jobs, boardParallel(), async (m0) => {
+      if (deadline - Date.now() < 10_000 || foundNow(m0.id)) return;
+      const m = matches.get(m0.id) || m0;
+      tried.set(m.id, [...new Set([...(tried.get(m.id) || []), 'board'])]);
       const r = await fromBoard(m);
-      if (r) { save(m, { ...r, tried: t }); done++; found++; continue; }
-      // 3. the Codex AI (web search), checked
-      const ai = linkAi(user);
-      if (!ai.error && aiLeft > 0 && deadline - Date.now() > 45_000) {
+      if (r && !foundNow(m.id)) { save(m, { ...r, tried: tried.get(m.id) }, since); return; }
+      left.push(m.id);
+    });
+    // 3. the Codex AI (web search, checked) for the rest, several at once; an Apify answer arriving meanwhile wins
+    const ai = free ? { error: 'free lookups only (no Apify, no AI)' } : linkAi(user);
+    const aiDone = new Set();
+    if (!ai.error) {
+      await eachLimit(left, aiParallel(), async (id) => {
+        if (foundNow(id) || aiLeft <= 0 || deadline - Date.now() < 30_000) return; // left pending: the next pass
         aiLeft--;
+        const m = matches.get(id);
+        if (!m) return;
         try {
           const a = await fromAi(m, user);
-          save(m, { ...a, tried: [...t, 'ai'] });
-          if (a.url) found++;
+          if (!foundNow(id)) save(m, { ...a, tried: [...(tried.get(id) || []), 'ai'] }, since);
         } catch (e) {
-          save(m, { tried: [...t, 'ai'], who: ai.who, why: `${ai.who}: ${e.message}` });
+          if (!foundNow(id)) save(m, { tried: [...(tried.get(id) || []), 'ai'], who: ai.who, why: `${ai.who}: ${e.message}` }, since);
         }
-        done++;
-      } else if (ai.error) {
+        aiDone.add(id);
+      });
+    }
+    const pages = await pagesP;
+    if (ai.error) {
+      for (const id of left) {
+        if (foundNow(id)) continue;
+        const m = matches.get(id);
+        if (!m) continue;
+        const site = SITE_NAME[linkSite(m.job)] || 'job board';
         const easy = m.job.applyType === 'EASY_APPLY' ? ` (Easy Apply on ${site})` : m.job.applyType === 'INDEED_APPLY' ? ' (Indeed Apply)' : '';
-        save(m, { tried: t, why: `the ${site} listing had no outside apply link${easy} and it isn't on the company's board; ${ai.error}${pages.error ? `; Apify: ${pages.error}` : ''}` });
-        done++;
-      } // else: left pending for the next pass (out of time / AI budget)
+        save(m, { tried: tried.get(id) || ['board'], why: `the ${site} listing had no outside apply link${easy} and it isn't on the company's board; ${ai.error}${pages.error ? `; Apify: ${pages.error}` : ''}` }, since);
+        aiDone.add(id);
+      }
+    }
+    for (const m of jobs) {
+      if (foundNow(m.id)) { done++; found++; } else if (aiDone.has(m.id)) done++;
+      // else: left pending for the next pass (out of time / AI budget)
     }
   }
   return { done, found };

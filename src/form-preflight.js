@@ -22,7 +22,7 @@ const { keyFor, POLICY, NOT_POLICY, eeoKeyFor, eeoWants, bestOption } = globalTh
 
 export const FORM_DAYS = 7; // a form's questions are read again after a week
 const STANDARD = /^(first_name|last_name|preferred_name|email|phone|resume|resume_text|cover_letter|cover_letter_text)$/;
-const YES_NO = new Set(['sponsorship', 'workAuthorization', 'relocate', 'formerEmployee', 'usPerson', 'exportAffected', 'over18']);
+const YES_NO = new Set(['sponsorship', 'workAuthorization', 'relocate', 'onsite', 'formerEmployee', 'usPerson', 'exportAffected', 'over18']);
 const HEARD_FALLBACK = ['job board', 'online job', 'internet', 'website', 'other'];
 const MAX_GAPS = 20;
 

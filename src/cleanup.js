@@ -11,6 +11,21 @@ export const GRACE_MS = 10 * 60_000;
 
 const size = (x) => Buffer.byteLength(JSON.stringify(x));
 
+/** Jobs still in the old "Saved" stage (removed 2026-12-24) go back to New, with their own earlier states too. Returns how many. */
+export function savedToNew() {
+  const { matches } = getDb();
+  let n = 0;
+  for (const x of matches.filter((y) => y.status === 'saved' || y.skippedFrom === 'saved' || y.appliedFrom === 'saved')) {
+    matches.update(x.id, {
+      ...(x.status === 'saved' && { status: 'new' }),
+      ...(x.skippedFrom === 'saved' && { skippedFrom: 'new' }),
+      ...(x.appliedFrom === 'saved' && { appliedFrom: 'new' }),
+    });
+    n++;
+  }
+  return n;
+}
+
 /** What a clean-up would remove (dryRun) or removed: { jobs, shareLinks, syncs, bytes }. */
 export function cleanOrphans({ dryRun = false, now = Date.now() } = {}) {
   const { users, profiles, matches, shares } = getDb();

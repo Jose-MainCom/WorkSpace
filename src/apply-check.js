@@ -13,7 +13,7 @@
 //            { kind: when }): it stays listed, marked confirmed, and no longer holds the job in "check first".
 //            Blockers can't be confirmed.
 
-import { requiredYears, skillInfo, canonicalSkill } from './skills.js';
+import { requiredYears, skillInfo, canonicalSkill, skillTerms } from './skills.js';
 import { platformOf } from './normalize.js';
 import { missingSkillsOf, skillGapAt } from './tailor.js';
 
@@ -94,12 +94,17 @@ export function applyCheck(profile, match) {
   // more missing than the tailored resume could take (and 4+): a skill gap (needs you: decide whether to apply); fewer:
   // added to the tailored resume (Settings → Tailor: how many, `resume.addLimit`)
   const gapAt = skillGapAt(match.resume?.addLimit);
-  const study = missingSkillsOf(match, profile); // against the profile as it is now
+  // against the profile as it is now; "almost all" works with skill names (an AI's sentences reduced: skillTerms)
+  const raw = missingSkillsOf(match, profile);
+  const study = match.resume?.addMost ? [...new Set([...raw.flatMap(skillTerms), ...(match.resume?.added || [])])].filter((s) => raw.some((r) => r.includes(s)) || (match.resume?.added || []).includes(s)) : raw;
   const added = (match.resume?.added || []).filter((s) => study.includes(s));
   // a gap = 4+ missing technologies; an AI's longer list of domain words ("scheduling", "accounting") only when the
   // job also fits badly
   const tech = study.filter((s) => skillInfo(canonicalSkill(s)).category !== 'other');
-  if (tech.length >= gapAt || (study.length >= gapAt && (job.fit ?? 100) < 50)) {
+  // "almost all" (Settings → Tailor): the resume took all but the 2 least asked-for, so only what is still left counts
+  const leftTech = match.resume?.addMost ? tech.filter((s) => !added.includes(s)) : tech;
+  const left = match.resume?.addMost ? study.filter((s) => !added.includes(s)) : study;
+  if (leftTech.length >= gapAt || (left.length >= gapAt && (job.fit ?? 100) < 50)) {
     add(blockers, 'skillgap', `Skill gap: the job asks for ${study.length} skills your resume doesn't show (${study.join(', ')}). Apply only if you can cover them; nothing was added to the resume.`);
   } else if (added.length) {
     add(warnings, 'skills', `Added to your tailored resume: ${added.join(', ')} (the job asks for ${added.length === 1 ? 'it' : 'them'}). Study ${added.length === 1 ? 'it' : 'them'} before you apply and be ready to talk about ${added.length === 1 ? 'it' : 'them'}.${study.length > added.length ? ` Also asks for: ${study.filter((s) => !added.includes(s)).join(', ')}.` : ''}`);

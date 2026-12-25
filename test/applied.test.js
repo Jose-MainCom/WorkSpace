@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { installMockFetch } from '../dev/mock-fetch.js';
 import { client } from './helpers.js';
-import { roleKey, jobKeys, appliedBefore } from '../src/applied.js';
+import { roleKey, jobKeys, appliedBefore, sameJob, companyKey } from '../src/applied.js';
 
 test('a job is known by its links, its title + company and its role at the company', () => {
   assert.equal(roleKey({ title: 'Senior React Developer (Remote)', company: 'Acme, Inc.' }), roleKey({ title: 'Sr. React Engineer', company: 'ACME' }));
@@ -23,6 +23,18 @@ test('a job is known by its links, its title + company and its role at the compa
   assert.ok(appliedBefore({ title: 'React Engineer (Hybrid)', company: 'Acme LLC', url: 'https://example.com/x' }, applied), 'the same role there');
   assert.ok(!appliedBefore({ title: 'Data Engineer', company: 'Acme', url: 'https://example.com/y' }, applied));
   assert.ok(!appliedBefore({ title: 'React Developer', company: 'Acme' }, new Set()));
+});
+
+test('the same job read closely: company + alike title, or the same description; level and place kept apart', () => {
+  const d = 'We are looking for an engineer to build React apps with TypeScript and Node. You will own features end to end, work with design and product, mentor engineers, review code and improve our testing and deployment. Experience with GraphQL, AWS and Postgres is required. We offer remote work across the US, equity, health benefits and a learning budget. Join a small team shipping every day to thousands of customers.';
+  const job = (id, title, company, extra = {}) => ({ id, job: { title, company, url: `https://example.com/${id}`, ...extra }, ...(extra.d && { description: extra.d }) });
+  assert.equal(companyKey('Acme, Inc.'), companyKey('ACME'));
+  assert.ok(sameJob(job('a', 'Sr. Software Engineer, React', 'Acme, Inc.'), job('b', 'Senior Software Engineer - React (Remote)', 'Acme')), 'reworded title');
+  assert.ok(sameJob(job('a', 'Frontend Engineer', 'Acme', { d }), job('b', 'Software Engineer, Web', 'Acme', { d: `Apply today. ${d}` })), 'the same description');
+  assert.equal(sameJob(job('a', 'Senior Frontend Engineer', 'Acme'), job('b', 'Junior Frontend Engineer', 'Acme')), '', 'another level');
+  assert.equal(sameJob(job('a', 'Frontend Engineer', 'Acme', { d }), job('b', 'Frontend Engineer', 'Birch', { d })), '', 'another company');
+  assert.equal(sameJob(job('a', 'Frontend Engineer Payments', 'Acme', { location: 'Austin, TX' }), job('b', 'Frontend Engineer Growth', 'Acme', { location: 'London, UK' })), '', 'other team, other city');
+  assert.ok(sameJob(job('a', 'Backend Engineer', 'Wren', { companyUrl: 'https://jobs.lever.co/wren/1' }), job('b', 'Backend Engineer', '', { url: 'https://jobs.lever.co/wren/2' })), 'the same company board');
 });
 
 const realFetch = globalThis.fetch;
@@ -94,4 +106,28 @@ test('applied in one profile: never queued in another, hidden in Find jobs, stil
   assert.ok(r.json.run.skippedApplied >= 1);
   assert.ok(!(await queued(alice, c.id)).some((x) => x.job.company === CO));
   assert.equal((await alice.get('/api/me')).json.user.appliedKeys, undefined, 'the keys are never sent');
+});
+
+test('applied once: the same job queued again under another link leaves New, and a 🤖 run is told it was applied', async () => {
+  const p = (await alice.post('/api/profiles', { ...PROFILE, label: 'Twins' })).json.profile;
+  const desc = 'Build delightful React interfaces for our payments platform with TypeScript, testing and accessibility in mind. '.repeat(5);
+  const add = async (title, url, description = desc) => (await alice.post(`/api/profiles/${p.id}/jobs`, { title, company: 'Quill Pay', url, workType: 'remote', description })).json.match;
+  const one = await add('Senior Frontend Engineer (React)', 'https://www.linkedin.com/jobs/view/4100000001');
+  const two = await add('Sr. Front-End Engineer - React, Remote', 'https://jobs.ashbyhq.com/quillpay/abc-123');
+  const other = await add('Senior Backend Engineer', 'https://jobs.ashbyhq.com/quillpay/def-456', 'Design and run the Go services behind our payments platform: ledgers, queues, Postgres and Kubernetes on call. '.repeat(5));
+  assert.ok(one && two && other);
+  const r = await alice.patch(`/api/matches/${one.id}`, { status: 'applied' });
+  assert.deepEqual(r.json.twins, [two.id]);
+  const list = await queued(alice, p.id);
+  const t = list.find((m) => m.id === two.id);
+  assert.equal(t.status, 'skipped');
+  assert.equal(t.dupOf.id, one.id);
+  assert.equal(list.find((m) => m.id === other.id).status, 'new', 'another role at the company stays');
+  // a run asking for it gets told
+  await alice.patch(`/api/matches/${two.id}`, { status: 'new' });
+  const tokenRes = await alice.post('/api/me/token', {});
+  const bearer = { headers: { Authorization: `Bearer ${tokenRes.json.token}` }, cookies: false };
+  const d = (await alice.get(`/api/me/autofill?url=${encodeURIComponent('https://jobs.ashbyhq.com/quillpay/abc-123')}&match=${two.id}`, bearer)).json;
+  assert.equal(d.match.status, 'skipped');
+  assert.equal(d.match.dupOf.title, 'Senior Frontend Engineer (React)');
 });

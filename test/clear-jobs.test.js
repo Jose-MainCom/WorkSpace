@@ -63,7 +63,7 @@ const titles = async (pid, status = '') => (await alice.get(`/api/profiles/${pid
 test('clear the filtered jobs of a stage: counted first, applied jobs never, kept out of later searches', async () => {
   const { p, by } = await setup('Clear');
   assert.equal((await alice.patch(`/api/matches/${by('Elm').id}`, { status: 'applied' })).status, 200);
-  assert.equal((await alice.patch(`/api/matches/${by('Dune').id}`, { status: 'saved' })).status, 200);
+  assert.equal((await alice.patch(`/api/matches/${by('Dune').id}`, { status: 'skipped' })).status, 200);
   const url = `/api/profiles/${p.id}/clear`;
 
   // dry run: the filtered list of New, and the whole stage
@@ -71,7 +71,7 @@ test('clear the filtered jobs of a stage: counted first, applied jobs never, kep
   assert.deepEqual([r.json.count, r.json.total, r.json.byStatus], [2, 3, { new: 2 }]);
   assert.deepEqual(await titles(p.id), ['Acme', 'Birch', 'Cedar', 'Dune', 'Elm'], 'a dry run changes nothing');
 
-  // only New / Saved / Skipped; other people's profiles: no
+  // only New / Skipped; other people's profiles: no
   assert.equal((await alice.post(url, { status: 'applied' })).status, 400);
   assert.equal((await bob.post(url, { status: 'new' })).status, 404);
 
@@ -92,9 +92,9 @@ test('clear the filtered jobs of a stage: counted first, applied jobs never, kep
   ], { reason: 'manual' });
   assert.deepEqual(again.added.map((x) => x.job.company), ['Fir']);
 
-  // "Everything" clears New + Saved + Skipped, never Applied
+  // "Everything" clears New + Skipped, never Applied
   r = await alice.post(url, { status: '', keepOut: false });
-  assert.deepEqual([r.json.cleared, r.json.byStatus, r.json.keptOut], [3, { new: 2, saved: 1 }, false]);
+  assert.deepEqual([r.json.cleared, r.json.byStatus, r.json.keptOut], [3, { new: 2, skipped: 1 }, false]);
   assert.deepEqual(await titles(p.id), ['Elm']);
   assert.equal(r.json.profile.clearedCount, 2, 'not remembered this time');
   const back = queueJobs(getDb().profiles.get(p.id), [{ title: 'Vue Developer', company: 'Fir', url: 'https://boards.greenhouse.io/fir/jobs/1006' }], { reason: 'manual' });

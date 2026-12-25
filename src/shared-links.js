@@ -13,7 +13,7 @@ export const SHARED_MAX = () => env('SHARED_LINK_MAX', 2000);
 // the sources that cost API credits (test/shared-links.test.js keeps this equal to the adapters' `needsKey`)
 export const PAID_SOURCES = new Set(['adzuna', 'serpapi', 'websearch', 'fantastic', 'jooble', 'apify']);
 const FIELDS = ['title', 'company', 'url', 'companyUrl', 'location', 'workType', 'salaryMin', 'salaryMax', 'currency', 'salaryText',
-  'postedAt', 'platform', 'countries'];
+  'postedAt', 'platform', 'countries', 'logo'];
 const titleKey = (j) => `${j.title}|${j.company}`.toLowerCase().replace(/\s+/g, ' ');
 
 /** A member's choices (all on unless they turned them off). */

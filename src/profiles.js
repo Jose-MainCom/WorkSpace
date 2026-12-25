@@ -112,7 +112,11 @@ export function validateProfile(input = {}, old = {}) {
   });
 
   const everyHours = Math.min(Math.max(Number(v.auto?.everyHours ?? 6) || 6, 1), 24);
-  const maxPerRun = Math.min(Math.max(Number(v.auto?.maxPerRun ?? 25) || 25, 1), 100);
+  // new jobs a scheduled run queues: 0 = all it finds (the default since 2026-12-25, user request "show me all job
+  // posts"), else 1-500; "Search now" always queues all
+  const perRun = v.auto?.maxPerRun;
+  const maxPerRun = perRun === undefined || perRun === null || perRun === '' || perRun === 'all' || Number(perRun) === 0 ? 0
+    : Math.min(Math.max(Math.round(Number(perRun)) || 0, 1), 500);
   const years = v.yearsExperience === '' || v.yearsExperience == null ? null : Number(v.yearsExperience);
   if (years != null && !(years >= 0 && years <= 60)) throw new UserError('Years of experience must be 0–60.');
 

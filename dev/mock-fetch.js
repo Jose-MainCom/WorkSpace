@@ -461,6 +461,12 @@ export function installMockFetch() {
     const u = new URL(url);
     mockCalls.push({ host: u.host, method: init.method || 'GET', url: String(url), body: init.body, headers: init.headers || {} });
     if (mockCalls.length > 5000) mockCalls.splice(0, 1000);
+    // company icons (logos.js): a tiny PNG for *.icon.test domains, else no icon
+    if (u.host === 'icons.duckduckgo.com') {
+      return /^\/ip3\/[a-z0-9.-]+\.icon\.test\.ico$/.test(u.pathname)
+        ? new Response(Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'), { status: 200, headers: { 'content-type': 'image/png' } })
+        : new Response('Not Found', { status: 404, headers: { 'content-type': 'text/html' } });
+    }
     const board = boardFixture(url);
     if (board === null) return json({ error: 'not found' }, 404);
     if (board !== undefined) return json(board);

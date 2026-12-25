@@ -114,16 +114,38 @@ pages follow at once.
 In Job Collector → Review & apply → **⚡ Auto apply**, prepare the jobs, then click **🤖 Start applying**. The
 extension then, for each job, one at a time:
 
-1. opens the job's company application form in a background tab (the "Company site" link when the job has one);
-2. fills it and attaches the tailored resume, then fills again after 2 seconds for fields that appear late;
+1. opens the job's company application form in a background tab (the "Company site" link when the job has one).
+   With **Career sites** allowed (Options), a job without a known form opens its job page instead, and the
+   extension looks for the Apply button the way a person would ("Apply for this job", "Apply now"… in the page body
+   before any menu link), clicks it, follows it to the form (a new page, a pop-up form, an "Apply manually" choice,
+   a form embedded in the page) and goes through "Next" / "Continue" steps;
+2. fills it field by field (a short pause after each, so the page can show follow-up questions), attaches the
+   tailored resume, then goes over the form again for fields that appeared, the dropdowns (also button-style
+   menus) and switches / Yes-No buttons; questions your profile doesn't answer are answered from your profile,
+   tailored resume and letter (✨, never the voluntary self-identification ones);
 3. shows a countdown in the page (10 seconds by default) with **Stop** and **Submit now**;
 4. clicks the form's Submit button and waits for the "application received" page;
 5. marks the job applied in Job Collector, closes the tab and goes on with the next job after a short pause.
 
+A job it doesn't send itself (a question it couldn't answer, a sign-in wall…) is listed as **✋ Needs you**. Click
+**▶ Open & fill** on it (or the Needs you tile for the first one): its form comes to the front (opened again where it
+stopped if the tab was closed), the extension fills it for that job, step by step, and puts the cursor in the first
+question still open (orange). You check it and send it. A job that is the same as one you already applied to (same
+company and the same description or title, even under another link) is skipped: **↷ Applied before**. (1.6.0)
+
+1.7.0 reads more questions right: custom question cards with no label of their own (the text above the box is the
+question), checkbox groups that name each box after its option, "How many days can you work in the office?" (from
+the work types in your profile), date fields (start date from your notice period) and search-as-you-type boxes. When
+your Tailor settings have no AI service, ✨ answers come from the service's own AI (Codex) if the server has one.
+
 Rules it keeps:
 
-- Only **Greenhouse, Lever, Ashby and Workable** forms. Jobs elsewhere are skipped (apply to those yourself).
-  Never LinkedIn, Indeed, ZipRecruiter, Glassdoor or Dice.
+- Only **Greenhouse, Lever, Ashby and Workable** forms, unless you click **Allow career sites** in Options (Chrome
+  asks once for access to https sites; the extension still only acts in the tabs a 🤖 run opens). Never LinkedIn,
+  Indeed, ZipRecruiter, Glassdoor, Dice, Lensa or Jobright: an Apply button leading there stops that job.
+- It never signs in or creates an account: a page asking for a password stops that job and leaves it for you.
+- Fills text, rich-text editors, number and date questions (start date from your notice period), fields inside
+  page widgets (shadow DOM), dropdowns, radios, switches and files.
 - **CAPTCHA = pause, not stop.** When a form (or the page after Submit) shows a CAPTCHA or a "verify you are human"
   check, the run waits on that job: its tab comes to the front, the panel says "⏸ Paused for you", the extension
   icon shows **!** and Job Collector shows "⏸ Waiting for you" with a **Show the tab** button. Solve the CAPTCHA

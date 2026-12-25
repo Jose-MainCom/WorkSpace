@@ -44,6 +44,9 @@
     { key: 'sponsorship', re: /sponsor/ },
     { key: 'workAuthorization', re: /authori[sz]ed to work|legally (authorized|eligible|able|permitted) to work|work authori[sz]ation|eligible to work|right to work|work permit/ },
     { key: 'relocate', re: /relocat/ },
+    // "Are you able and willing to join us in the office 3 days/week?", "Working from the office at least 3 days per week
+    // is a requirement": Yes when the profile takes hybrid or onsite jobs (never for a named other city: the AI decides)
+    { key: 'onsite', re: /\boffice\b[^|]{0,60}\b(\d|one|two|three|four|five)\s*(days?|x)\b|\b(\d|one|two|three|four|five)\s*days?\b[^|]{0,40}\b(in|at|from) (the|our|an?) office|\b(work|come|be) (in|into|from) (the|our) office\b|\bhybrid (work|schedule|role|model|arrangement)\b[^|]{0,40}\b(able|willing|comfortable|okay|ok)\b|\b(able|willing|comfortable)\b[^|]{0,40}\bhybrid\b/, not: /relocat|\blive in\b|hubs?\b/ },
     { key: 'coverLetter', re: /cover[\s_-]*letter|motivation(al)? letter|letter of motivation/ },
     { key: 'whyThisJob', re: /why (do you want|are you interested|are you applying|this (role|job|position|company)|us\b|join|work (at|for|with))|what (interests|excites|attracts) you|why .{0,40}\b(join|work at|work for)\b/ },
     { key: 'salary', re: /salary|compensation|pay (expectation|range)|desired pay|expected pay|rate expectation/ },
@@ -61,7 +64,7 @@
     { key: 'country', re: /^country\b|country of residence|(which|what) country (do|are) you (currently )?(live|reside|based|located|in)|country (do you|you) (live|reside)|(current|home|residence) country|country\s*\/\s*region|country or region|\|\s*country\s*\*?\s*($|\|)|\[country\]/, not: /united states|authori|citizen of/ },
     { key: 'location', re: /location|current city|where are you (based|located)|city|address|where do you live/, not: /relocat|office location|willing/ },
   ];
-  const YES_NO = new Set(['sponsorship', 'workAuthorization', 'relocate', 'formerEmployee', 'usPerson', 'exportAffected', 'over18']);
+  const YES_NO = new Set(['sponsorship', 'workAuthorization', 'relocate', 'onsite', 'formerEmployee', 'usPerson', 'exportAffected', 'over18']);
 
   // ------------------------------------------------------------ voluntary self-identification (US EEO)
   // Left alone ('skip') unless the profile holds the person's own answer (Profiles → Standard answers →
@@ -125,7 +128,7 @@
   const HEARD_FALLBACK = ['job board', 'online job', 'internet', 'website', 'other'];
   // required "I have read the privacy notice" boxes, ticked only when the profile says so (Standard answers);
   // never marketing, text messages, talent pools, or statements about the application itself
-  const POLICY = /privacy|personal (information|data)|applicant data|candidate data|data (protection|processing|privacy)|gdpr|ccpa|\bpolicy\b|\bnotice\b/;
+  const POLICY = /privacy|personal (information|data)|applicant data|candidate data|data (protection|processing|privacy)|gdpr|ccpa|\bpolicy\b|\bnotice\b|^\s*i (understand|acknowledge|have read)\b/;
   const NOT_POLICY = /market|newsletter|\bsms\b|text messag|subscribe|future (job|opportunit|role|opening|position)|talent (community|network|pool)|keep me|contact me|e-?mail me|whatsapp|promot|arbitration|background check|certify|attest|true and (complete|correct|accurate)/;
   // never remembered, even when the person types them (identity documents, money, passwords, one-time codes)
   const NEVER_LEARN = /password|passcode|captcha|verification code|one[- ]time|\botp\b|passport (number|no\b|#|id)|licen[cs]e (number|no\b|#)|\bbank\b|routing|account number|card number|credit card|\biban\b|tax (id|number)|\bssn\b|social security|national (id|insurance)|date of birth|birth ?date|signature/;
@@ -162,10 +165,25 @@
     return st.visibility !== 'hidden' && st.display !== 'none' && (r.width > 0 || r.height > 0);
   };
   const byIds = (doc, ids) => clean(String(ids || '').split(/\s+/).map((id) => doc.getElementById(id)?.textContent || '').join(' '));
+  // fields inside web components (open shadow roots): their labels are in the same shadow root
+  const rootOf = (el) => (typeof ShadowRoot !== 'undefined' && el.getRootNode?.() instanceof ShadowRoot ? el.getRootNode() : el.ownerDocument);
+  /** querySelectorAll that also looks inside open shadow roots (forms built from web components); never our own panel. */
+  function deepAll(root, sel) {
+    const out = [...root.querySelectorAll(sel)];
+    const walk = (r) => {
+      for (const el of r.querySelectorAll('*')) {
+        if (!el.shadowRoot || el.hasAttribute('data-jc-panel')) continue;
+        out.push(...el.shadowRoot.querySelectorAll(sel));
+        walk(el.shadowRoot);
+      }
+    };
+    walk(root);
+    return out;
+  }
 
   /** The question an input belongs to: its label, aria-label(ledby), the question container's label, placeholder, name, id. */
   function describe(el) {
-    const doc = el.ownerDocument;
+    const doc = rootOf(el);
     const parts = [];
     if (el.id) {
       const l = doc.querySelector(`label[for="${CSS.escape(el.id)}"]`);
@@ -202,15 +220,71 @@
   function groupQuestion(el) {
     const box = el.closest('fieldset, [role="radiogroup"], [role="group"], .field, .application-question, [class*="question" i], li');
     const q = box?.querySelector('legend, [class*="label" i], [class*="question" i], label');
-    return clean([q?.textContent, el.getAttribute('name')].filter(Boolean).join(' | '));
+    // an option's own label ("Yes") isn't the question: then the text around the group
+    return clean([groupText(el, box, q), el.getAttribute('name')].filter(Boolean).join(' | '));
+  }
+  /** A radio / checkbox group's question alone (no field name). */
+  function groupText(el, box = el.closest('fieldset, [role="radiogroup"], [role="group"], .field, .application-question, [class*="question" i], li'),
+    q = box?.querySelector('legend, [class*="label" i], [class*="question" i], label')) {
+    const t = q && !q.contains(el) && !q.querySelector('input') ? clean(q.textContent) : '';
+    return t || nearQuestion(el);
+  }
+  // checkboxes of one question: their fieldset / group when it holds several (Ashby names each box after its option)
+  const boxSet = (el) => {
+    if (el.type !== 'checkbox') return null;
+    const fs = el.closest('fieldset, [role="group"]');
+    const boxes = fs ? [...fs.querySelectorAll('input[type="checkbox"]')] : [];
+    return boxes.length > 1 ? { fs, boxes } : null;
+  };
+  const groupIds = new WeakMap();
+  /** One key per radio / checkbox question. */
+  function groupKey(el) {
+    const set = boxSet(el);
+    if (set) { if (!groupIds.has(set.fs)) groupIds.set(set.fs, `g${Math.random().toString(36).slice(2)}`); return groupIds.get(set.fs); }
+    return el.name || el.closest('fieldset, [role="group"], [role="radiogroup"]')?.id || groupText(el) || questionText(el);
+  }
+  /** The boxes of the group `el` is in: its fieldset's, same name, else (nameless boxes) the same question in the same root. */
+  function groupBoxes(el) {
+    const root = rootOf(el);
+    const set = boxSet(el);
+    if (set) return set.boxes;
+    if (el.name) return [...root.querySelectorAll(`input[name="${CSS.escape(el.name)}"]`)];
+    const q = groupText(el);
+    return q ? [...root.querySelectorAll(`input[type="${el.type}"]:not([name])`)].filter((x) => groupText(x) === q) : [el];
   }
   /** The question as a person reads it (label, aria-label, the question box's label, placeholder), for learning. */
+  // the question written around a field whose own box has none (Lever's custom cards: the radio sits in an option
+  // <li>, the text box in .application-field, the question in .application-label two levels up): climbs while the box
+  // holds no OTHER field (so it never takes the next question's label), reading label-like elements, then the text
+  // just before the box
+  const QUESTION_SEL = 'legend, label, [class*="label" i], [class*="question" i], [class*="title" i], [class*="prompt" i], h2, h3, h4, h5, p';
+  function nearQuestion(el) {
+    const doc = rootOf(el);
+    const other = (node) => [...node.querySelectorAll('input:not([type="hidden"]), select, textarea, [contenteditable="true"]')]
+      .some((x) => x !== el && !(el.name && x.name === el.name));
+    let node = el.parentElement;
+    for (let i = 0; i < 7 && node && node !== doc.body && node.tagName !== 'FORM' && !other(node); i++, node = node.parentElement) {
+      for (const q of node.querySelectorAll(QUESTION_SEL)) {
+        if (q.contains(el) || q.querySelector('input, select, textarea') || (q.htmlFor && q.htmlFor !== el.id)) continue;
+        const t = clean(q.textContent);
+        if (t.length > 2 && !YES_TEXT.test(t) && !NO_TEXT.test(t)) return t.slice(0, 500);
+      }
+      const prev = node.previousElementSibling;
+      if (prev && !prev.querySelector('input, select, textarea, button')) {
+        const t = clean(prev.textContent);
+        if (t.length > 2 && t.length < 500) return t;
+      }
+    }
+    return '';
+  }
+  // a name/id or placeholder isn't a question ("cards[90742990…][field0]", "communicationConsent", "Type your response")
+  const NOT_A_QUESTION = { test: (t) => /^(type|enter|write|add|start typing|select|choose)\b.{0,30}$|^[\w-]*\[[\w-]+\](\[[\w-]+\])*$/i.test(t) || /^[a-z]+[A-Z]\w*$/.test(t) };
   function questionText(el) {
-    const doc = el.ownerDocument;
+    const doc = rootOf(el);
     if (el.type === 'radio' || el.type === 'checkbox') {
       const box = el.closest('fieldset, [role="radiogroup"], [role="group"], .field, .application-question, [class*="question" i], li');
       const q = box?.querySelector('legend, [class*="label" i], [class*="question" i], label');
-      return clean(q && !q.contains(el) ? q.textContent : '') || clean(el.getAttribute('name'));
+      return clean(q && !q.contains(el) ? q.textContent : '') || nearQuestion(el) || clean(el.getAttribute('name'));
     }
     const l = el.id && doc.querySelector(`label[for="${CSS.escape(el.id)}"]`);
     if (l) return clean(l.textContent);
@@ -221,14 +295,16 @@
     const box = el.closest('fieldset, [role="group"], .field, .application-question, .application-field, [class*="question" i], [class*="field" i], [data-automation-id*="formField" i], li');
     const q = box?.querySelector('legend, label, [class*="label" i], [class*="question-text" i], h3, h4');
     if (q && !q.contains(el)) return clean(q.textContent);
-    return clean(el.getAttribute('placeholder') || el.getAttribute('name'));
+    const own = clean(el.getAttribute('placeholder') || el.getAttribute('name'));
+    if (own && !NOT_A_QUESTION.test(own)) return own;
+    return nearQuestion(el) || own;
   }
   /**
    * The help text under a question ("Please provide context… In case you have few LLM projects, present…"):
    * aria-describedby, else the description / hint lines in its box, else the box's other text. '' when none.
    */
   function helpText(el) {
-    const doc = el.ownerDocument;
+    const doc = rootOf(el);
     const by = clean(byIds(doc, el.getAttribute('aria-describedby')));
     if (by) return by.slice(0, 600);
     const box = el.closest('fieldset, [role="group"], .field, .application-question, .application-field, [class*="question" i], [class*="field" i], [data-automation-id*="formField" i], li');
@@ -253,7 +329,7 @@
   };
   // stand-ins custom widgets keep for the browser's "required" check (react-select's hidden input): never filled
   const standIn = (el) => el.getAttribute('aria-hidden') === 'true' || el.closest('[aria-hidden="true"]');
-  const optionText = (el) => clean(el.closest('label')?.textContent || el.ownerDocument.querySelector(`label[for="${CSS.escape(el.id || '')}"]`)?.textContent || el.value);
+  const optionText = (el) => clean(el.closest('label')?.textContent || rootOf(el).querySelector(`label[for="${CSS.escape(el.id || '')}"]`)?.textContent || el.value);
 
   // ------------------------------------------------------------ writing values the way a person would (React-safe)
   function setValue(el, v) {
@@ -488,6 +564,74 @@
     if (key === 'degree') return f.degreeName || f.degree || ''; // a text box: the degree as the resume writes it
     return f[key] || '';
   };
+  // number fields want a number ("$120,000 - $140,000" -> 120000, "5+ years" -> 5, "120k" -> 120000)
+  const numText = (s) => { const n = numberOf(s); return n == null ? '' : String(n); };
+  const numberOf = (s) => {
+    const m = String(s ?? '').replace(/,/g, '').match(/(\d+(?:\.\d+)?)\s*(k\b)?/i);
+    return m ? Math.round(Number(m[1]) * (m[2] ? 1000 : 1)) : null;
+  };
+  // "Earliest start date": today + the notice period ("2 weeks", "1 month", "immediately"; none said = 2 weeks)
+  const DATE_HINT = /\b(mm|dd)\s*[/.-]\s*(dd|mm)\s*[/.-]\s*(yyyy|yy)\b|\byyyy\s*-\s*mm\s*-\s*dd\b/i;
+  function startDate(notice, type = 'date', placeholder = '', now = new Date()) {
+    const t = String(notice || '').toLowerCase();
+    const n = Number(t.match(/(\d+)/)?.[1] || (/\b(a|one)\b/.test(t) ? 1 : 0));
+    const days = /immediate|asap|right away|\bnow\b|available$/.test(t) ? 0 : /week/.test(t) ? (n || 2) * 7 : /month/.test(t) ? (n || 1) * 30 : /day/.test(t) ? n : 14;
+    const d = new Date(now.getTime() + days * 86400000);
+    const [y, m, dd] = [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')];
+    if (type === 'month') return `${y}-${m}`;
+    if (type === 'date' || /yyyy\s*-\s*mm/i.test(placeholder)) return `${y}-${m}-${dd}`;
+    if (/dd\s*[/.-]\s*mm/i.test(placeholder)) return `${dd}/${m}/${y}`;
+    return `${m}/${dd}/${y}`;
+  }
+  /** The value a field of this type takes for `key` ('' = leave it: a date field for anything but the start date…). */
+  function fieldValue(el, key, f) {
+    const type = (el.getAttribute('type') || '').toLowerCase();
+    if (['week', 'time', 'datetime-local', 'color', 'range'].includes(type)) return '';
+    if (type === 'date' || type === 'month' || DATE_HINT.test(el.getAttribute('placeholder') || '')) {
+      return key === 'notice' ? startDate(f.notice, type, el.getAttribute('placeholder') || '') : '';
+    }
+    const v = textValue(key, f);
+    if (type === 'number') { const n = numberOf(v); return n == null ? '' : String(n); }
+    return v;
+  }
+  // rich text boxes (Quill, Draft.js, ProseMirror, TipTap…): a contenteditable area instead of a textarea
+  const RICH = '[contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"]';
+  const richFields = (doc) => deepAll(doc, RICH).filter((el) => visible(el) && !el.parentElement?.closest('[contenteditable]:not([contenteditable="false"])'));
+  const richEmpty = (el) => !clean(el.textContent);
+  /** Types `v` into a rich text box the way a person would (the editor hears it); plain text as a fallback. */
+  function setRich(el, v) {
+    el.focus();
+    const doc = el.ownerDocument;
+    let ok = false;
+    try { doc.getSelection()?.selectAllChildren(el); ok = doc.execCommand('insertText', false, v); } catch { /* not supported */ }
+    if (!ok || richEmpty(el)) {
+      el.textContent = v;
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: v }));
+    }
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.blur();
+  }
+  /**
+   * An application form is on this page (not a job description with a newsletter box): an upload for a resume, or two
+   * of name / email / phone. `step` (a later step of a form the run is in): any field or a Next / Submit is enough.
+   */
+  function formReady(doc) {
+    // on screen (a styled upload hides its input: its box counts); a form still hidden behind an Apply button doesn't
+    const showing = (el) => Boolean(el.getClientRects().length || el.parentElement?.getClientRects().length);
+    const files = deepAll(doc, 'input[type="file"]').some((i) => showing(i) && /resume|r[ée]sum[ée]|\bcv\b|curriculum/i.test(contextText(i)));
+    if (files) return true;
+    const keys = new Set();
+    for (const el of deepAll(doc, 'input, textarea, select')) {
+      const type = (el.getAttribute('type') || '').toLowerCase();
+      if (['hidden', 'submit', 'button', 'image', 'reset', 'search', 'checkbox', 'radio', 'password'].includes(type) || !visible(el)) continue;
+      const k = keyFor(describe(el));
+      if (['firstName', 'lastName', 'fullName', 'email', 'phone'].includes(k)) keys.add(k === 'lastName' || k === 'firstName' ? 'name' : k === 'fullName' ? 'name' : k);
+    }
+    return keys.size >= 2;
+  }
+  /** A sign-in or create-an-account form (a password box): the run never signs in or creates accounts. */
+  const accountWall = (doc) => deepAll(doc, 'input[type="password"]').some(visible);
+
   /** What to look for in a list for `key`, best first. */
   function wantsFor(key, f) {
     if (EEO_NAMES[key] || key === 'pronouns') return eeoWants(key, f);
@@ -600,6 +744,11 @@
     const doc = box.ownerDocument;
     const aria = clean(box.getAttribute('aria-label') || byIds(doc, box.getAttribute('aria-labelledby')));
     if (aria) return aria;
+    // the question written in the same box as the buttons ("Are you willing to relocate? [Yes] [No]")
+    const copy = box.cloneNode(true);
+    for (const b of copy.querySelectorAll(PRESSABLE)) b.remove();
+    const own = clean(copy.textContent);
+    if (own.length > 3 && !YES_TEXT.test(own) && !NO_TEXT.test(own)) return own.slice(0, 400);
     let node = box;
     for (let i = 0; i < 5 && node && node !== doc.body; i++, node = node.parentElement) {
       const lab = node.querySelector(':scope > label, :scope > legend, :scope > [class*="label" i], :scope > [class*="question" i], :scope > [class*="title" i], :scope > h3, :scope > h4, :scope > p');
@@ -658,13 +807,17 @@
     }
   }
 
-  function fillPage(doc, data, files = {}) {
+  // Step by step (2026-12-24 user request: "fill step by step, your action is too rapid, make it work smoothly"): the
+  // fields are filled one after another (fillSteps yields after each), fillPageSlow waits a moment between them so
+  // the site's scripts (React re-renders, a State list that loads after Country…) keep up; fillPage does it all at once.
+  /** Fills what the profile and the saved answers know, one field at a time: yields each field filled; returns the report. */
+  function* fillSteps(doc, data, files = {}) {
     const f = data.fields;
     const out = { filled: [], learned: [], files: [], todo: [], skipped: 0, stale: 0 };
     const saved = savedFor(data, out);
 
-    // text fields and selects
-    for (const el of doc.querySelectorAll('input, textarea, select')) {
+    // text fields and selects (web components' too)
+    for (const el of deepAll(doc, 'input, textarea, select')) {
       const type = (el.getAttribute('type') || '').toLowerCase();
       if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'file', 'password', 'search', 'image', 'reset'].includes(type) || el.disabled || el.readOnly) continue;
       if ((!visible(el) || standIn(el)) && !enhanced(el)) continue;
@@ -675,29 +828,46 @@
       if (!isSelect && isCombo(el)) continue; // custom dropdowns: fillCombos() picks in them
       // the person's own answer to this question beats the rules
       const a = saved(el);
-      if (a && (isSelect ? chooseOption(el, a.value, false) : (setValue(el, a.value), true))) {
+      if (a && (isSelect ? chooseOption(el, a.value, false) : (setValue(el, el.type === 'number' ? numText(a.value) : a.value), true))) {
         putByUs.set(el, isSelect ? el.value : a.value);
         out.learned.push(a.label || a.q);
         mark(isSelect ? shownBox(el) : el, true);
+        yield el;
         continue;
       }
       if (!key) continue;
       if (isSelect) {
         const wants = wantsFor(key, f);
-        if (wants.length && chooseOption(el, wants, YES_NO.has(key))) { putByUs.set(el, el.value); out.filled.push(key); mark(shownBox(el), true); }
+        if (wants.length && chooseOption(el, wants, YES_NO.has(key))) { putByUs.set(el, el.value); out.filled.push(key); mark(shownBox(el), true); yield el; }
         continue;
       }
-      const v = textValue(key, f);
+      const v = fieldValue(el, key, f);
       if (!v) continue;
       setValue(el, v);
       putByUs.set(el, v);
       out.filled.push(key);
       mark(el, true);
+      yield el;
+    }
+
+    // rich text boxes: the saved answer, else the profile's text for that question (cover letter, why this job…)
+    for (const el of richFields(doc)) {
+      if (!richEmpty(el)) continue;
+      const key = keyOf(el, f);
+      if (key === 'skip') { out.skipped++; continue; }
+      const a = saved(el);
+      const v = a ? a.value : key && !YES_NO.has(key) ? textValue(key, f) : '';
+      if (!v) continue;
+      setRich(el, v);
+      putByUs.set(el, v);
+      if (a) out.learned.push(a.label || a.q); else out.filled.push(key);
+      mark(el, true);
+      yield el;
     }
 
     // yes/no radio questions
     const groups = new Map();
-    for (const r of doc.querySelectorAll('input[type="radio"]')) if (r.name && visible(r)) groups.set(r.name, [...(groups.get(r.name) || []), r]);
+    for (const r of deepAll(doc, 'input[type="radio"]')) if (r.name && visible(r)) groups.set(r.name, [...(groups.get(r.name) || []), r]);
     for (const radios of groups.values()) {
       if (radios.some((r) => r.checked)) continue;
       let key = keyFor(groupQuestion(radios[0]));
@@ -705,7 +875,7 @@
       if (key === 'skip') { out.skipped++; continue; }
       const a = saved(radios[0]);
       const mine = a && radios.find((r) => optionText(r).toLowerCase() === a.value.toLowerCase());
-      if (mine) { mine.click(); putByUs.set(mine, a.value); out.learned.push(a.label || a.q); continue; }
+      if (mine) { mine.click(); putByUs.set(mine, a.value); out.learned.push(a.label || a.q); yield mine; continue; }
       if (!key) continue;
       let pick = null;
       if (YES_NO.has(key)) pick = f[key] ? radios.find((r) => new RegExp(`^\\s*${f[key]}\\b`, 'i').test(optionText(r))) : null;
@@ -714,27 +884,33 @@
         const opts = radios.map((r) => ({ r, textContent: optionText(r), value: r.value }));
         pick = bestOption(opts, wantsFor(key, f), false)?.r || null;
       }
-      if (pick) { pick.click(); putByUs.set(pick, optionText(pick)); out.filled.push(key); }
+      if (pick) { pick.click(); putByUs.set(pick, optionText(pick)); out.filled.push(key); yield pick; }
     }
 
     // self-identification asked with boxes ("Race / ethnicity: select all that apply"): the person's answer
     const boxGroups = new Map();
-    for (const c of doc.querySelectorAll('input[type="checkbox"]')) {
+    for (const c of deepAll(doc, 'input[type="checkbox"]')) {
       if (!visible(c) || c.disabled) continue;
-      const q = groupQuestion(c);
-      const key = keyFor(q) === 'skip' ? eeoKeyFor(q, f) : null;
-      if (key && EEO_NAMES[key]) boxGroups.set(q, { key, boxes: [...(boxGroups.get(q)?.boxes || []), c] });
+      const q = boxSet(c) ? groupText(c) : groupQuestion(c);
+      const rule = keyFor(q);
+      const key = rule === 'skip' ? eeoKeyFor(q, f) : YES_NO.has(rule) && f[rule] ? rule : null;
+      if (key && (EEO_NAMES[key] || YES_NO.has(key))) boxGroups.set(q, { key, boxes: [...(boxGroups.get(q)?.boxes || []), c] });
     }
     for (const { key, boxes } of boxGroups.values()) {
       if (boxes.length < 2 || boxes.some((c) => c.checked)) continue;
+      if (YES_NO.has(key)) { // "Are you authorized to work in the US? (Y/N)  ☐ Yes ☐ No": a box per answer
+        const hit = boxes.find((c) => new RegExp(`^\\s*${f[key]}\\b`, 'i').test(optionText(c)));
+        if (hit && boxes.length <= 3) { hit.click(); putByUs.set(hit, 'on'); out.filled.push(key); yield hit; }
+        continue;
+      }
       const hit = bestOption(boxes.map((c) => ({ c, textContent: optionText(c), value: c.value })), eeoWants(key, f), false);
-      if (hit) { hit.c.click(); putByUs.set(hit.c, 'on'); out.filled.push(key); }
+      if (hit) { hit.c.click(); putByUs.set(hit.c, 'on'); out.filled.push(key); yield hit.c; }
     }
 
     // required "I have read the privacy notice" boxes: only when the profile says to tick them (Standard answers)
     if (f.acknowledgePolicies === 'yes') {
       const boxes = new Map();
-      for (const c of doc.querySelectorAll('input[type="checkbox"]')) if (visible(c) && !c.disabled) boxes.set(c.name || c.id || questionText(c), [...(boxes.get(c.name || c.id || questionText(c)) || []), c]);
+      for (const c of deepAll(doc, 'input[type="checkbox"]')) if (visible(c) && !c.disabled) boxes.set(c.name || c.id || questionText(c), [...(boxes.get(c.name || c.id || questionText(c)) || []), c]);
       for (const [, group] of boxes) {
         const [c] = group;
         if (group.length !== 1 || c.checked) continue;
@@ -748,7 +924,7 @@
     }
 
     // toggle switches and Yes / No buttons
-    fillYesNo(doc, f, saved, out);
+    if (fillYesNo(doc, f, saved, out)) yield null;
 
     // files: the resume, and a cover letter where there's a file field for it but no text box. File inputs are often
     // hidden inside a "Choose a file or drop it here" box: the text around them says what they are for.
@@ -760,7 +936,7 @@
       return /resume|r[ée]sum[ée]|\bcv\b|curriculum/.test(what) || !files.attached ? r : null;
     };
     out.uploads = [];
-    for (const input of doc.querySelectorAll('input[type="file"]')) {
+    for (const input of deepAll(doc, 'input[type="file"]')) {
       if (input.files?.length || input.disabled) continue;
       const what = contextText(input).toLowerCase();
       const file = pick(what);
@@ -782,15 +958,34 @@
     out.todo = requiredLeft(doc);
     return out;
   }
+  /** Fills the page at once (fillSteps to the end): the report { filled, learned, files, todo, skipped, stale, uploads }. */
+  function fillPage(doc, data, files = {}) {
+    const g = fillSteps(doc, data, files);
+    let r = g.next();
+    while (!r.done) r = g.next();
+    return r.value;
+  }
+  /** fillPage one field at a time, `pace` ms apart (`onStep(el)` after each: content.js scrolls to it for the person). */
+  async function fillPageSlow(doc, data, files = {}, { pace = 120, onStep = null } = {}) {
+    const g = fillSteps(doc, data, files);
+    let r = g.next();
+    while (!r.done) {
+      try { onStep?.(r.value); } catch { /* only a view */ }
+      await sleep(pace);
+      r = g.next();
+    }
+    return r.value;
+  }
 
   /**
    * The custom dropdowns fillPage leaves (Greenhouse's yes/no questions, Country, Location (City)…): picks the saved
    * answer or the profile's, waiting for each menu. Adds to `out` (fillPage's report) and returns it.
    */
-  async function fillCombos(doc, data, out = { filled: [], learned: [], files: [], todo: [], skipped: 0, stale: 0 }) {
+  async function fillCombos(doc, data, out = { filled: [], learned: [], files: [], todo: [], skipped: 0, stale: 0 }, { pace = 0 } = {}) {
     const f = data.fields;
     const saved = savedFor(data, out);
-    for (const el of doc.querySelectorAll('input[role="combobox"]')) {
+    for (const el of deepAll(doc, 'input[role="combobox"]')) {
+      if (pace) await sleep(pace);
       if (!isCombo(el) || el.disabled || !visible(el) || comboValue(el)) continue;
       const key = keyOf(el, f);
       if (key === 'skip') { out.skipped++; continue; }
@@ -822,8 +1017,9 @@
       if (got) { putByUs.set(el, got); out.filled.push(key); mark(comboBox(el), true); }
     }
     // button dropdowns ("Country: Select One"): the saved answer or the profile's, the list read once opened
-    for (const el of doc.querySelectorAll('button[aria-haspopup], [role="combobox"]:not(input):not(select):not(textarea)')) {
+    for (const el of deepAll(doc, 'button[aria-haspopup], [role="combobox"]:not(input):not(select):not(textarea)')) {
       if (!isButtonCombo(el) || el.disabled || el.getAttribute('aria-disabled') === 'true' || !visible(el) || buttonValue(el)) continue;
+      if (pace) await sleep(pace);
       const key = keyOf(el, f);
       if (key === 'skip') { out.skipped++; continue; }
       const a = saved(el);
@@ -849,14 +1045,20 @@
   /** Required fields still empty (orange outline): their names. */
   function requiredLeft(doc) {
     const todo = [];
-    for (const el of doc.querySelectorAll('input, textarea, select')) {
+    for (const el of deepAll(doc, 'input, textarea, select')) {
       const type = (el.getAttribute('type') || '').toLowerCase();
       if (['hidden', 'submit', 'button', 'image', 'reset'].includes(type) || ((!visible(el) || standIn(el)) && !enhanced(el)) || !isRequired(el)) continue;
-      const empty = type === 'radio' || type === 'checkbox'
-        ? !doc.querySelector(`input[name="${CSS.escape(el.name)}"]:checked`) : type === 'file' ? !el.files?.length
-          : isCombo(el) ? !comboValue(el) : !String(el.value || '').trim();
-      const id = el.name || el.id || describe(el).slice(0, 40);
+      const group = type === 'radio' || type === 'checkbox' ? groupBoxes(el) : null;
+      const empty = group ? !group.some((x) => x.checked) : type === 'file' ? !el.files?.length
+        : isCombo(el) ? !comboValue(el) : !String(el.value || '').trim();
+      // a nameless group of boxes ("Select all that apply") counts once
+      const id = (group && group.length > 1 ? `group:${groupKey(el)}` : '') || el.name || el.id || describe(el).slice(0, 40);
       if (empty && !todo.includes(id)) { todo.push(id); mark(isCombo(el) ? comboBox(el) : shownBox(el), false); }
+    }
+    for (const el of richFields(doc)) {
+      if (!richEmpty(el) || !isRequired(el)) continue;
+      const id = el.id || questionText(el).slice(0, 40) || 'text box';
+      if (!todo.includes(id)) { todo.push(id); mark(el, false); }
     }
     for (const el of doc.querySelectorAll('button[aria-haspopup], [role="combobox"]:not(input):not(select):not(textarea)')) {
       if (!isButtonCombo(el) || !visible(el) || buttonValue(el) || !(el.getAttribute('aria-required') === 'true' || /\*|required/i.test(questionText(el)))) continue;
@@ -885,8 +1087,8 @@
   function openQuestions(doc, skipLabels = new Set()) {
     asked = new Map();
     const out = [];
-    const add = (els, kind, options, combo = false, yn = null) => {
-      const raw = yn ? yn.q : questionText(els[0]);
+    const add = (els, kind, options, combo = false, yn = null) => { // combo: true (an input dropdown) | 'button'
+      const raw = yn ? yn.q : kind === 'radio' || kind === 'checkbox' ? groupText(els[0]) || questionText(els[0]) : questionText(els[0]);
       const label = raw.replace(/\s*(\*|\((required|optional)\))\s*$/i, '').slice(0, 500);
       const all = `${raw} | ${describe(els[0])}`.toLowerCase();
       if (!label || label.length < 3 || skipLabels.has(label) || keyFor(all) === 'skip' || NEVER_LEARN.test(all)) return;
@@ -897,14 +1099,16 @@
       out.push({ id, label, ...(hint && { hint }), kind, options, required: els.some(isRequired), max: Number(els[0].maxLength) > 0 ? Number(els[0].maxLength) : 0, ...(combo && { combo: true }) });
     };
     const groups = new Map();
-    for (const el of doc.querySelectorAll('input, textarea, select')) {
+    for (const el of richFields(doc)) if (richEmpty(el) && !putByUs.has(el)) add([el], 'textarea', []);
+    for (const el of deepAll(doc, 'input, textarea, select')) {
       const type = (el.getAttribute('type') || '').toLowerCase();
-      if (['hidden', 'submit', 'button', 'file', 'password', 'search', 'image', 'reset', 'email', 'tel', 'date', 'month', 'week', 'time', 'datetime-local', 'color', 'range'].includes(type)
+      if (['hidden', 'submit', 'button', 'file', 'password', 'search', 'image', 'reset', 'email', 'tel', 'week', 'time', 'datetime-local', 'color', 'range'].includes(type)
         || el.disabled || el.readOnly || !visible(el) || isCaptcha(el) || standIn(el)) continue;
+      if (type === 'date' || type === 'month') { if (!el.value) add([el], 'date', [type]); continue; } // [type]: the format wanted
       if (isCombo(el)) { if (!comboValue(el)) add([el], 'select', [], true); continue; } // options: loadComboOptions()
       if (el.getAttribute('role') === 'combobox' || el.closest('[role="combobox"]')) continue;
       if (type === 'radio' || type === 'checkbox') {
-        const k = `${type}:${el.name || el.closest('fieldset, [role="group"], [role="radiogroup"]')?.id || questionText(el)}`;
+        const k = `${type}:${groupKey(el)}`;
         groups.set(k, [...(groups.get(k) || []), el]);
         continue;
       }
@@ -934,7 +1138,24 @@
       const q = pairQuestion(p.box);
       if (q && !CONSENT.test(q)) add([p.box], 'radio', ['Yes', 'No'], false, { q, type: 'pair', yes: p.yes, no: p.no });
     }
+    // button dropdowns ("Select One": Workday, MUI…) the rules couldn't answer: their options are read when asked
+    for (const el of deepAll(doc, 'button[aria-haspopup], [role="combobox"]:not(input):not(select):not(textarea)')) {
+      if (!isButtonCombo(el) || el.disabled || el.getAttribute('aria-disabled') === 'true' || !visible(el) || buttonValue(el) || putByUs.has(el)) continue;
+      add([el], 'select', [], 'button');
+    }
     return out;
+  }
+  /** A button dropdown's options (opened and closed again). */
+  async function readButtonOptions(el) {
+    if (buttonValue(el)) return [];
+    noteLists(el);
+    el.focus();
+    pressOption(el);
+    const opts = (await waitOptions(el, 1500)).map((o) => optText(o)).filter(Boolean);
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+    el.blur();
+    await sleep(150);
+    return opts.length > 80 ? [] : opts;
   }
 
   /**
@@ -946,8 +1167,10 @@
     for (const q of questions) {
       if (!q.combo) { out.push(q); continue; }
       const f = asked.get(q.id);
-      const options = f ? await readComboOptions(f.els[0]) : [];
+      const options = !f ? [] : f.combo === 'button' ? await readButtonOptions(f.els[0]) : await readComboOptions(f.els[0]);
+      // a typeahead (its options show only after typing: a place search…): asked as text, the answer is typed in
       if (options.length) out.push({ ...q, options });
+      else if (f && f.combo !== 'button') out.push({ ...q, kind: 'text', options: [] });
     }
     return out;
   }
@@ -961,9 +1184,16 @@
       if (!f || !q) continue;
       const [el] = f.els;
       let ok = false;
+      if (f.combo === 'button') {
+        const got = a.value ? await pickButton(el, [a.value]) : '';
+        if (got) { putByUs.set(el, got); el.style.outline = '2px solid #8b5cf6'; done.push({ label: q.label, source: a.source }); }
+        await sleep(200);
+        continue;
+      }
       if (f.combo) {
         const got = await pickCombo(el, [a.value]);
         if (got) { putByUs.set(el, got); comboBox(el).style.outline = '2px solid #8b5cf6'; done.push({ label: q.label, source: a.source }); }
+        await sleep(200);
         continue;
       }
       if (f.yn) {
@@ -980,13 +1210,22 @@
       }
       if (f.kind === 'select') ok = !(el.value && el.selectedIndex > 0) && chooseOption(el, a.value, false);
       else if (f.kind === 'radio') {
-        const r = f.els.find((x) => optionText(x).toLowerCase() === String(a.value).toLowerCase());
+        // the option as written, else the closest one ("Yes, I live in one of these hubs" for "Yes")
+        const r = f.els.find((x) => optionText(x).toLowerCase() === String(a.value).toLowerCase())
+          || (a.value ? bestOption(f.els.map((x) => ({ x, textContent: optionText(x), value: x.value })), [String(a.value)], false)?.x : null);
         if (r && !f.els.some((x) => x.checked)) { r.click(); ok = true; }
       } else if (f.kind === 'checkbox') {
-        const want = new Set((a.values || []).map((v) => String(v).toLowerCase()));
-        for (const c of f.els) if (want.has(optionText(c).toLowerCase()) && !c.checked) { c.click(); ok = true; }
-      } else if (!String(el.value || '').trim() && a.value) { setValue(el, a.value); ok = true; }
+        const opts = f.els.map((x) => ({ x, textContent: optionText(x), value: x.value }));
+        for (const v of a.values || []) {
+          const c = f.els.find((x) => optionText(x).toLowerCase() === String(v).toLowerCase()) || bestOption(opts, [String(v)], false)?.x;
+          if (c && !c.checked) { c.click(); ok = true; await sleep(80); }
+        }
+      } else if (el.isContentEditable) { if (richEmpty(el) && a.value) { setRich(el, a.value); ok = true; } } else if (!String(el.value || '').trim() && a.value) {
+        const v = el.type === 'number' ? numText(a.value) : a.value; // "5 years" -> 5 for a number box
+        if (v !== '') { setValue(el, v); ok = true; }
+      }
       if (!ok) continue;
+      await sleep(120); // one answer at a time: the page's own checks run between them
       for (const x of f.els) { x.style.outline = '2px solid #8b5cf6'; x.style.outlineOffset = '1px'; }
       putByUs.set(f.kind === 'radio' ? f.els.find((x) => x.checked) || el : el, f.kind === 'select' ? el.value : a.value); // not "learned" unless changed
       done.push({ label: q.label, source: a.source });
@@ -1095,9 +1334,25 @@
     return url.href;
   }
 
+  // job boards whose terms forbid automated tools: a 🤖 run never opens or clicks through them
+  const AUTO_BLOCKED = /(^|\.)(linkedin|indeed|ziprecruiter|glassdoor|dice|lensa|jobright)\.[a-z.]+$/i;
+  /**
+   * Where a 🤖 run can start for a job that has no known form link (needs the "all sites" permission): any https page
+   * that isn't on a job board, e.g. the company's careers page or a listing with an Apply button. '' = none.
+   */
+  function autoStartUrl(u) {
+    const form = applyFormUrl(u);
+    if (form) return form;
+    let url;
+    try { url = new URL(u); } catch { return ''; }
+    if (url.protocol !== 'https:' || AUTO_BLOCKED.test(url.hostname)) return '';
+    url.hash = '';
+    return url.href;
+  }
+
   globalThis.JCFill = {
-    RULES, keyFor, describe, contextText, normQuestion, questionText, fillPage, fillCombos, collectAnswers, bestOption, wantsFor, eeoKeyFor, eeoWants, setValue, setFile, dropFile, attached, asksResume,
+    RULES, keyFor, describe, contextText, normQuestion, questionText, fillPage, fillPageSlow, fillSteps, fillCombos, collectAnswers, bestOption, wantsFor, eeoKeyFor, eeoWants, setValue, setFile, dropFile, attached, asksResume,
     requiredLeft, openQuestions, loadComboOptions, applyAnswers, NEVER_LEARN, applyFormUrl, POLICY, NOT_POLICY, isCombo, comboValue,
-    yesNoTarget, findSwitches, yesNoPairs, yesNoOf,
+    yesNoTarget, findSwitches, yesNoPairs, yesNoOf, deepAll, formReady, accountWall, numberOf, startDate, autoStartUrl, AUTO_BLOCKED,
   };
 })();

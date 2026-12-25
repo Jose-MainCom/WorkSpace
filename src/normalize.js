@@ -88,6 +88,26 @@ export function matchDetails(job, expanded) {
   return { hits, score };
 }
 
+/**
+ * The company logo a listing carries (Himalayas companyLogo, RemoteOK logo, Jobicy companyLogo, Remotive
+ * company_logo, Apify actors' companyLogo / company_logo_url / employer.squareLogoUrl…): an https image link, else ''.
+ * Looks at the item and its company / employer / organization objects (2026-12-25 user request "show company icons").
+ */
+export function logoOf(raw, depth = 0, inLogo = false) {
+  if (!raw || typeof raw !== 'object' || depth > 2) return '';
+  for (const [k, v] of Object.entries(raw)) {
+    // a logo field, or inside a logo object ({ logo: { url } }) its url / src
+    if (typeof v === 'string' && (/logo/i.test(k) || (inLogo && /^(url|src|href|link)$/i.test(k))) && /^https:\/\/[^\s"'<>]{6,800}$/.test(v.trim())) return v.trim();
+  }
+  for (const [k, v] of Object.entries(raw)) {
+    if (v && typeof v === 'object' && !Array.isArray(v) && /company|employer|organi[sz]ation|hiring|logo|_job/i.test(k)) {
+      const l = logoOf(v, depth + 1, /logo/i.test(k));
+      if (l) return l;
+    }
+  }
+  return '';
+}
+
 export function stripHtml(s) {
   return String(s).replace(/<[^>]*>/g, ' ').replace(/&nbsp;|&amp;|&#\d+;/g, ' ').replace(/\s+/g, ' ');
 }

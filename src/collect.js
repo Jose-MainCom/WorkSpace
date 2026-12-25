@@ -1,6 +1,6 @@
 import { ALL_SOURCES, REMOTE_ONLY } from './sources/index.js';
 import { discoverFromJobs, guessFromJobs } from './sources/boards.js';
-import { expandStack, matchDetails, salaryMatches, normalizeUrl, boardJobKey, pickLink, platformRank, countriesIn } from './normalize.js';
+import { expandStack, matchDetails, salaryMatches, normalizeUrl, boardJobKey, pickLink, platformRank, countriesIn, logoOf } from './normalize.js';
 import { jobFit, candidateFrom } from './skills.js';
 import { titleMatcher, searchTerms } from './titles.js';
 import { blockedSites, withoutBlocked, SOURCE_SITES } from './blocked-sites.js';
@@ -175,7 +175,11 @@ export async function fetchAllDetailed(opts, cache = null, { waitMs = null } = {
       const raw = Array.isArray(out) ? out : out.items;
       const mapped = [];
       for (const r of raw) {
-        try { mapped.push(s.map(r)); } catch { /* skip malformed item */ }
+        try {
+          const j = s.map(r);
+          if (j && typeof j === 'object' && !j.logo) { const logo = logoOf(r); if (logo) j.logo = logo; } // company icon
+          mapped.push(j);
+        } catch { /* skip malformed item */ }
       }
       if (out.note) Object.defineProperty(mapped, 'note', { value: out.note }); // shown again on a cache hit
       if (!s.noCache) cache?.set(key, mapped);

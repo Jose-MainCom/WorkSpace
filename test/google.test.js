@@ -327,7 +327,7 @@ test('replies to applications: matched to jobs, statuses moved (verified senders
   const acme = await add('Acme', 'Backend Engineer', 1);
   const globex = await add('Globex', 'Platform Engineer', 2);
   const initech = await add('Initech', 'Data Engineer', 3);
-  await ann.patch(`/api/matches/${acme.id}`, { status: 'saved' });
+  await ann.patch(`/api/matches/${acme.id}`, { status: 'skipped' });
 
   google.messages = [
     replyMsg('r5', { from: 'Medium <noreply@medium.com>', subject: 'Your application tips for 2027', body: 'Read more', at: '2026-12-14T09:00:00Z' }),

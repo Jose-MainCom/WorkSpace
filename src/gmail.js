@@ -4,6 +4,9 @@
 //
 // - Access: the user connects Gmail once (Google's consent screen, read-only scope). Only the refresh
 //   token is kept, encrypted (auth.js seal). Disconnecting revokes it at Google.
+//   Or (2026-12-24, no Google OAuth client needed) with a Google app password over IMAP (imap.js, mode 'imap'): read
+//   only (EXAMINE, BODY.PEEK), the same Gmail searches (X-GM-RAW), the app password kept sealed like the token;
+//   the person can revoke it at myaccount.google.com/apppasswords.
 // - Only alert emails are read: a Gmail search for those senders, and then each message must carry
 //   Gmail's own DMARC "pass" for that site's domain (fake "job alerts" are a common phishing trick).
 //   Email bodies are not stored; only the jobs found in them (replies: sender, subject, date, Gmail's preview).
@@ -19,6 +22,7 @@ import { searchOptions, canAccess } from './profiles.js';
 import { jobFit, jobSkills, candidateFrom } from './skills.js';
 import { queueJobs } from './autopilot.js';
 import { REPLY_QUERY, readReply, findJobForReply, replyPatch } from './gmail-replies.js';
+import { openGmail, searchUids, gmailIds, fetchMessages, ImapError } from './imap.js';
 
 export class GmailError extends Error {}
 
@@ -41,14 +45,31 @@ const inDomain = (host, d) => host === d || host.endsWith(`.${d}`);
 // ---------------------------------------------------------------- connection
 
 export function connectGmail(user, tokens, claims) {
+  saveConnection(user, normEmail(claims.email), { mode: 'oauth', refresh: seal(tokens.refresh_token) });
+  accessTokens.set(user.id, { token: tokens.access_token, exp: Date.now() + (Number(tokens.expires_in || 3600) - 60) * 1000 });
+}
+
+/** Connect with a Google app password (IMAP): signs in once to check it, then keeps it sealed. */
+export async function connectGmailImap(user, { email, appPassword } = {}) {
+  const addr = normEmail(email);
+  const pass = String(appPassword || '').replace(/\s+/g, '');
+  if (!/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(addr)) throw new GmailError('Enter your Gmail address.');
+  if (!/^[a-z]{16}$/i.test(pass)) throw new GmailError('An app password is 16 letters (Google shows it in 4 groups of 4). Make one at myaccount.google.com/apppasswords: your normal Google password doesn\'t work here.');
+  let c;
+  try { c = await (connectGmailImap.open || openGmail)(addr, pass); } catch (e) { throw new GmailError(e.message); }
+  c.close();
+  saveConnection(user, addr, { mode: 'imap', pass: seal(pass) });
+  return getDb().users.get(user.id);
+}
+
+function saveConnection(user, email, access) {
   const { users, profiles } = getDb();
-  const email = normEmail(claims.email);
   const prev = user.gmail?.email === email ? user.gmail : {};
   const firstProfile = profiles.find((p) => p.userId === user.id);
   users.update(user.id, {
     gmail: {
       email,
-      refresh: seal(tokens.refresh_token),
+      ...access,
       connectedAt: new Date().toISOString(),
       status: 'ok',
       error: '',
@@ -62,7 +83,6 @@ export function connectGmail(user, tokens, claims) {
       lastReplySyncAt: prev.lastReplySyncAt || null,
     },
   });
-  accessTokens.set(user.id, { token: tokens.access_token, exp: Date.now() + (Number(tokens.expires_in || 3600) - 60) * 1000 });
 }
 
 /** What the page shows. */
@@ -71,7 +91,7 @@ export function gmailView(user) {
   if (!g) return { connected: false };
   const { email, status, error, profileId, lastSyncAt, lastSync, connectedAt } = g;
   return {
-    connected: true, email, status, error, profileId, lastSyncAt, lastSync, connectedAt, everyHours: SYNC_HOURS(),
+    connected: true, mode: g.mode === 'imap' ? 'imap' : 'oauth', email, status, error, profileId, lastSyncAt, lastSync, connectedAt, everyHours: SYNC_HOURS(),
     trackReplies: g.trackReplies !== false, unmatched: (g.unmatched || []).length,
   };
 }
@@ -128,7 +148,7 @@ function markGmail(userId, patch) {
 }
 
 export async function disconnectGmail(user) {
-  const refresh = unseal(user.gmail?.refresh);
+  const refresh = user.gmail?.mode === 'imap' ? '' : unseal(user.gmail?.refresh);
   accessTokens.delete(user.id);
   getDb().users.update(user.id, { gmail: null });
   if (refresh) {
@@ -288,6 +308,59 @@ export function jobsFromAlert(html, site) {
 
 const running = new Set();
 
+/**
+ * The mailbox to read: { list(q, seen, max) -> ids newest first, get(id) -> Gmail API message, close() }. Gmail's API
+ * (OAuth), or IMAP with an app password (one connection for the whole import; messages fetched 20 at a time).
+ */
+async function openMailbox(user) {
+  if (user.gmail?.mode !== 'imap') {
+    return { list: (q, seen, max) => listIds(user, q, seen, max), get: (id) => gmailGet(user, `/messages/${id}?format=full`), close() {} };
+  }
+  const pass = unseal(user.gmail.pass);
+  if (!pass) {
+    markGmail(user.id, { status: 'expired', error: 'Connect Gmail again (the stored app password could not be read).' });
+    throw new GmailError('Connect Gmail again.');
+  }
+  let c;
+  try { c = await (connectGmailImap.open || openGmail)(user.gmail.email, pass); } catch (e) {
+    if (e instanceof ImapError && e.auth) markGmail(user.id, { status: 'expired', error: e.message });
+    throw new GmailError(e.message);
+  }
+  const uidOf = new Map(); // id -> uid
+  const idOf = new Map(); // uid -> id
+  const cache = new Map();
+  let queue = [];
+  return {
+    async list(q, seen, max) {
+      const uids = (await searchUids(c, q)).slice(-Math.max(max * 3, 300));
+      const ids = await gmailIds(c, uids);
+      const out = [];
+      for (const uid of uids.reverse()) {
+        const id = ids.get(uid);
+        if (!id || seen.has(id) || out.includes(id)) continue;
+        uidOf.set(id, uid);
+        idOf.set(uid, id);
+        out.push(id);
+        if (out.length >= max) break;
+      }
+      queue.push(...out.filter((id) => !cache.has(id) && !queue.includes(id)));
+      return out;
+    },
+    async get(id) {
+      if (!cache.has(id)) {
+        const batch = [id, ...queue.filter((x) => x !== id && !cache.has(x))].slice(0, 20);
+        queue = queue.filter((x) => !batch.includes(x));
+        const got = await fetchMessages(c, batch.map((x) => uidOf.get(x)).filter(Boolean));
+        for (const [uid, msg] of got) cache.set(idOf.get(uid) || msg.id, msg);
+      }
+      const msg = cache.get(id) || { id, payload: { headers: [] } };
+      cache.delete(id); // read once
+      return msg;
+    },
+    close() { c.close(); },
+  };
+}
+
 /** Message ids for a Gmail search, newest first, skipping `seen` ones (at most `max`). */
 async function listIds(user, q, seen, max) {
   const ids = [];
@@ -320,19 +393,22 @@ export async function syncGmail(userId, { reason = 'manual' } = {}) {
   if (running.has(userId)) return { busy: true };
   running.add(userId);
   const startedAt = new Date().toISOString();
+  let mb = null;
   try {
+    mb = await openMailbox(user);
     const fetched = new Map(); // one download per message, even when both searches find it
     const getMessage = async (id) => {
-      if (!fetched.has(id)) fetched.set(id, await gmailGet(user, `/messages/${id}?format=full`));
+      if (!fetched.has(id)) fetched.set(id, await mb.get(id));
       return fetched.get(id);
     };
+    const list = (q, seen, max) => mb.list(q, seen, max);
     const summary = { at: startedAt, reason };
     const seen = new Set(user.gmail.seen || []);
-    if (profile) Object.assign(summary, await importAlerts(user, profile, seen, getMessage, startedAt));
+    if (profile) Object.assign(summary, await importAlerts(user, profile, seen, getMessage, startedAt, list));
     const replySeen = new Set(user.gmail.replySeen || []);
     let unmatched = user.gmail.unmatched || [];
     if (repliesOn) {
-      const r = await importReplies(user, replySeen, getMessage);
+      const r = await importReplies(user, replySeen, getMessage, list);
       summary.replies = r.summary;
       unmatched = [...r.unmatched, ...unmatched.filter((x) => !r.unmatched.some((y) => y.id === x.id))]
         .sort((a, b) => b.at.localeCompare(a.at)).slice(0, KEEP_UNMATCHED);
@@ -350,13 +426,14 @@ export async function syncGmail(userId, { reason = 'manual' } = {}) {
     if (u?.gmail) users.update(userId, { gmail: { ...u.gmail, lastSync: { at: startedAt, reason, error: e.message } } });
     throw e;
   } finally {
+    mb?.close();
     running.delete(userId);
   }
 }
 
-async function importAlerts(user, profile, seen, getMessage, startedAt) {
+async function importAlerts(user, profile, seen, getMessage, startedAt, list) {
   const q = `from:(${Object.keys(ALERT_SITES).join(' OR ')}) ${sinceFor(user.gmail.lastSyncAt, FIRST_DAYS())}`;
-  const ids = await listIds(user, q, seen, MAX_MESSAGES);
+  const ids = await list(q, seen, MAX_MESSAGES);
   const opts = searchOptions(profile);
   const candidate = candidateFrom(opts);
   const exclude = opts.exclude.map((w) => new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i'));
@@ -407,9 +484,9 @@ export function userMatches(user) {
 }
 
 /** What replies to applications say: each recognized reply goes on its job (and may move its status). */
-async function importReplies(user, seen, getMessage) {
+async function importReplies(user, seen, getMessage, list) {
   const { matches } = getDb();
-  const ids = await listIds(user, `${REPLY_QUERY} ${sinceFor(user.gmail.lastReplySyncAt, REPLY_FIRST_DAYS())}`, seen, MAX_REPLY_MESSAGES);
+  const ids = await list(`${REPLY_QUERY} ${sinceFor(user.gmail.lastReplySyncAt, REPLY_FIRST_DAYS())}`, seen, MAX_REPLY_MESSAGES);
   const pool = userMatches(user);
   const own = String(user.gmail.email || '').toLowerCase();
   const summary = { messages: ids.length, recognized: 0, matched: 0, updated: 0, unmatched: 0 };
@@ -451,11 +528,13 @@ export function dueGmailUsers(now = Date.now()) {
 let gmailBusy = false;
 /** One pass: import every due user's alerts (stops starting new ones after `deadline`). Returns how many ran. */
 export async function gmailPass({ deadline = Infinity } = {}) {
-  if (gmailBusy || !process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) return 0;
+  if (gmailBusy) return 0;
+  const oauth = Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
   gmailBusy = true;
   let n = 0;
   try {
     for (const u of dueGmailUsers()) {
+      if (u.gmail.mode !== 'imap' && !oauth) continue; // connected with Google: needs the OAuth client
       if (Date.now() >= deadline) break;
       try {
         const r = await syncGmail(u.id, { reason: 'schedule' });

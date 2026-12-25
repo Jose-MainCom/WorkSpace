@@ -189,3 +189,23 @@ test('switches and Yes / No buttons read an answer as on / off (2026-12-21: "swi
   for (const v of ['No', 'no thanks', 'N', 'false', 'off', '0']) assert.equal(yesNoOf(v), false, v);
   for (const v of ['', null, undefined, 'Maybe', 'Not sure', 'Nope?']) assert.equal(yesNoOf(v), null, String(v));
 });
+
+test('🤖 where a run can start, and values for number / date fields', () => {
+  const { autoStartUrl, AUTO_BLOCKED, numberOf, startDate } = globalThis.JCFill;
+  // a known form link still opens its form; any other https job page (careers site, aggregator) opens as it is
+  assert.equal(autoStartUrl('https://jobs.lever.co/acme/12345678-1234-1234-1234-123456789012'), 'https://jobs.lever.co/acme/12345678-1234-1234-1234-123456789012/apply');
+  assert.equal(autoStartUrl('https://careers.acme.com/jobs/42#top'), 'https://careers.acme.com/jobs/42');
+  assert.equal(autoStartUrl('https://himalayas.app/companies/acme/jobs/react-engineer'), 'https://himalayas.app/companies/acme/jobs/react-engineer');
+  for (const u of ['https://www.linkedin.com/jobs/view/1', 'https://www.indeed.com/viewjob?jk=abc', 'https://www.glassdoor.com/job-listing/j?jl=1',
+    'https://www.ziprecruiter.com/c/x', 'https://www.dice.com/job-detail/x', 'https://lensa.com/job-v1/x', 'https://jobright.ai/jobs/info/x',
+    'http://careers.acme.com/jobs/1', 'not a link']) assert.equal(autoStartUrl(u), '', u);
+  assert.ok(AUTO_BLOCKED.test('uk.indeed.co.uk') && !AUTO_BLOCKED.test('careers.indeedish.com'));
+  assert.deepEqual(['$120,000 - $140,000', '5+ years', '120k', 'about 3', 'none'].map(numberOf), [120000, 5, 120000, 3, null]);
+  const now = new Date('2026-12-22T12:00:00');
+  assert.equal(startDate('2 weeks', 'date', '', now), '2027-01-05');
+  assert.equal(startDate('', 'date', '', now), '2027-01-05', 'no notice period given: two weeks');
+  assert.equal(startDate('Immediately', 'date', '', now), '2026-12-22');
+  assert.equal(startDate('1 month', 'month', '', now), '2027-01');
+  assert.equal(startDate('30 days', 'text', 'MM/DD/YYYY', now), '01/21/2027');
+  assert.equal(startDate('one week', 'text', 'DD/MM/YYYY', now), '29/12/2026');
+});

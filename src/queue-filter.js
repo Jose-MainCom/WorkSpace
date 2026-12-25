@@ -116,7 +116,7 @@ export function facets(items) {
     if (site) out.platform[site] = (out.platform[site] || 0) + 1;
     if (site && LINK_TEST.found(m)) out.platform[`${site}+link`] = (out.platform[`${site}+link`] || 0) + 1;
     for (const k of Object.keys(LINK_TEST)) if (LINK_TEST[k](m)) out.link[k]++;
-    if ((isLinkedIn(m) || isIndeed(m) || isGlassdoor(m)) && !m.companyLink && !m.job?.companyUrl && ['new', 'saved'].includes(m.status)) out.link.unchecked++;
+    if ((isLinkedIn(m) || isIndeed(m) || isGlassdoor(m)) && !m.companyLink && !m.job?.companyUrl && m.status === 'new') out.link.unchecked++;
     const w = m.job?.workType;
     if (w) out.workType[w] = (out.workType[w] || 0) + 1;
     if (m.job?.fit != null) out.withFit++;

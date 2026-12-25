@@ -6,7 +6,9 @@
 //             never backwards (an "application received" doesn't undo an interview) and never past an offer.
 //   trust     a status changes only when Gmail's own check says the sender's domain is real (DMARC pass, as for job
 //             alerts); other emails are listed on the job, marked unverified, and change nothing.
-//   privacy   only the sender, subject, date, kind and Gmail's short preview are kept; never the email's body.
+//   privacy   only the sender, subject, date, kind and Gmail's short preview are kept; never the email's body. And
+//             (2026-12-24 user request: "see the invite and interview link") the email's links to meeting,
+//             scheduling and assessment services only (`replyLinks`: a fixed list of hosts) + a calendar invite's time.
 // Pure functions: tested in test/gmail-replies.test.js without Gmail.
 
 const ATS_SENDERS = [
@@ -17,7 +19,7 @@ const ATS_SENDERS = [
   'adp.com', 'dover.com', 'gem.com', 'wellfound.com', 'otta.com', 'welcometothejungle.com',
 ];
 // The Gmail search for replies (dates are added by gmail.js). Job alerts are read separately.
-export const REPLY_QUERY = `(subject:(application OR applying OR applied OR interview OR candidacy OR candidate OR "next steps" OR offer OR assessment OR "your interest" OR "thank you for applying") OR from:(${ATS_SENDERS.join(' OR ')})) -in:sent -in:drafts -in:chats`;
+export const REPLY_QUERY = `(subject:(application OR applying OR applied OR interview OR candidacy OR candidate OR "next steps" OR offer OR assessment OR "your interest" OR "thank you for applying") OR from:(${ATS_SENDERS.join(' OR ')}) OR (filename:ics (interview OR screening OR "intro call"))) -in:sent -in:drafts -in:chats`;
 
 // ---------------------------------------------------------------- what kind of reply
 const KIND_RULES = [
@@ -73,15 +75,80 @@ export function replySender(msg) {
   return { name: name.slice(0, 120), address: address.slice(0, 200), domain, verified };
 }
 
-/** A Gmail API message as a reply: { id, at, kind, from, subject, snippet, verified, text } (text not to be stored). */
+// ---------------------------------------------------------------- the links worth keeping
+// Where an interview happens, where to pick a time, where an assessment is taken: nothing else is kept from the body.
+const LINK_HOSTS = [
+  ['meeting', /(^|\.)(zoom\.us|zoomgov\.com|meet\.google\.com|teams\.microsoft\.com|teams\.live\.com|webex\.com|whereby\.com|meet\.jit\.si|chime\.aws|bluejeans\.com)$/],
+  ['schedule', /(^|\.)(calendly\.com|cal\.com|goodtime\.io|calendar\.app\.google|calendar\.google\.com|outlook\.office(365)?\.com|youcanbook\.me|savvycal\.com|chilipiper\.com|doodle\.com|prelude\.co|modernloop\.io|gem\.com|ashbyhq\.com|lever\.co|greenhouse\.io|myworkdayjobs\.com|myworkday\.com|icims\.com|smartrecruiters\.com|workable\.com)$/],
+  ['assessment', /(^|\.)(hackerrank\.com|codility\.com|codesignal\.com|karat\.(com|io)|hirevue\.com|testgorilla\.com|coderbyte\.com|coderpad\.io|codinggame\.com|codingame\.com|qualified\.io|devskiller\.com|canditech\.io|vervoe\.com|criteriacorp\.com|harver\.com|pymetrics\.(ai|com)|mettl\.com|imocha\.io)$/],
+];
+// the hiring systems' own links only count when they point at scheduling / an interview / an assessment
+const ATS_PATH = /schedul|interview|availability|calendar|book|assessment|test|invite|self[-_]?sched/i;
+const ATS_HOST = /(^|\.)(ashbyhq\.com|lever\.co|greenhouse\.io|myworkdayjobs\.com|myworkday\.com|icims\.com|smartrecruiters\.com|workable\.com|gem\.com)$/;
+const NOT_LINK = /unsubscribe|privacy|preferences|terms|support|help|\/download|app\.(apple|google)|play\.google|apps\.apple/i;
+
+/** An email's meeting / scheduling / assessment links: [{ kind, url, host }] (≤ 3, https only, from LINK_HOSTS). */
+export function replyLinks(html = '', calendar = '') {
+  const out = [];
+  const seen = new Set();
+  const urls = [...String(html).matchAll(/href\s*=\s*["']([^"']+)["']/gi)].map((m) => m[1])
+    .concat([...`${html} ${calendar}`.matchAll(/https:\/\/[^\s<>"')\]]+/g)].map((m) => m[0]));
+  for (const raw of urls) {
+    let u;
+    try { u = new URL(raw.replace(/&amp;/g, '&')); } catch { continue; }
+    if (u.protocol !== 'https:' || NOT_LINK.test(u.href)) continue;
+    const host = u.hostname.toLowerCase();
+    const hit = LINK_HOSTS.find(([, re]) => re.test(host));
+    if (!hit || (ATS_HOST.test(host) && !ATS_PATH.test(u.pathname + u.search))) continue;
+    const key = `${host}${u.pathname}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ kind: hit[0], url: u.href.slice(0, 500), host });
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
+/** A calendar invite's start (text/calendar part's DTSTART) as an ISO time, or ''. */
+export function inviteTime(ics = '') {
+  const m = String(ics).replace(/\r?\n[ \t]/g, '').match(/^DTSTART(?:;[^:\n]*)?:(\d{8}T\d{6}Z?)/m);
+  if (!m) return '';
+  const d = m[1];
+  const iso = `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}T${d.slice(9, 11)}:${d.slice(11, 13)}:${d.slice(13, 15)}${d.endsWith('Z') ? 'Z' : ''}`;
+  return Number.isNaN(Date.parse(iso)) ? '' : new Date(iso).toISOString();
+}
+const calendarOf = (payload) => {
+  let ics = '';
+  const walk = (p) => {
+    if (!p || ics) return;
+    if (/^(text\/calendar|application\/ics)/i.test(p.mimeType || '') && p.body?.data) ics = Buffer.from(p.body.data, 'base64url').toString('utf8');
+    (p.parts || []).forEach(walk);
+  };
+  walk(payload);
+  return ics;
+};
+
+/**
+ * A Gmail API message as a reply: { id, at, kind, from, subject, snippet, verified, links, when, text } (text not to be
+ * stored).
+ */
 export function readReply(msg, body = '') {
   const sender = replySender(msg);
   const subject = String(header(msg, 'Subject')[0] || '').slice(0, 300);
   const text = htmlToText(body);
+  const ics = calendarOf(msg.payload);
+  const links = replyLinks(body, ics);
+  const when = inviteTime(ics);
+  let kind = classifyReply({ subject, text });
+  // a calendar invitation, or a link to book / join a call, with no other words for it: an interview
+  if (kind === 'other' && (when || links.some((l) => l.kind !== 'assessment'))) kind = 'interview';
+  else if (kind === 'other' && links.some((l) => l.kind === 'assessment')) kind = 'assessment';
   return {
+    ...(links.length && { links }),
+    ...(when && { when }),
     id: msg.id,
     at: msg.internalDate ? new Date(Number(msg.internalDate)).toISOString() : new Date().toISOString(),
-    kind: classifyReply({ subject, text }),
+    kind,
     from: sender.name, address: sender.address, domain: sender.domain, verified: sender.verified,
     subject,
     snippet: String(msg.snippet || '').replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&').slice(0, 300),
@@ -128,7 +195,7 @@ function score(reply, match, head, body) {
   return s;
 }
 
-const ACTIVE = { applied: 3, interview: 3, offer: 2, rejected: 1, saved: 1, new: 0, skipped: 0 };
+const ACTIVE = { applied: 3, interview: 3, offer: 2, rejected: 1, new: 0, skipped: 0 };
 /** The queued job a reply is about: { match, score } or null (unsure: two different jobs score the same). */
 export function findJobForReply(reply, matches) {
   const head = normCo(`${reply.from} ${reply.subject}`);
@@ -147,17 +214,25 @@ export function findJobForReply(reply, matches) {
 }
 
 // ---------------------------------------------------------------- what changes on the job
-const ORDER = { new: 0, saved: 1, skipped: 1, applied: 2, interview: 3, offer: 4 };
+const ORDER = { new: 0, skipped: 1, applied: 2, interview: 3, offer: 4 };
 /** The status after this reply ('' = unchanged). */
 export function nextStatus(current, kind) {
   const target = STATUS_FOR[kind];
   if (!target || target === current || current === 'offer') return '';
-  if (target === 'rejected') return ['new', 'saved', 'applied', 'interview'].includes(current) ? 'rejected' : '';
+  if (target === 'rejected') return ['new', 'applied', 'interview'].includes(current) ? 'rejected' : '';
   if (current === 'rejected') return ['interview', 'offer'].includes(target) ? target : ''; // a later stage of another round
   return (ORDER[target] ?? 0) > (ORDER[current] ?? 0) ? target : '';
 }
 
 export const MAX_REPLIES = 20;
+/** The job's latest reply, for the lists: { at, kind, subject, verified, link?, when? } (link: the newest one any reply gave). */
+function lastOf(replies) {
+  const r = replies[0];
+  const withLink = replies.find((x) => x.links?.length && x.kind !== 'rejected');
+  const link = r.kind === 'rejected' ? null : (r.links?.[0] || withLink?.links?.[0] || null);
+  const when = (r.when || withLink?.when) && r.kind !== 'rejected' ? r.when || withLink.when : '';
+  return { at: r.at, kind: r.kind, subject: r.subject || '', verified: r.verified !== false, ...(link && { link }), ...(when && { when }) };
+}
 /**
  * The patch for a job after a reply: { replies, lastReply, status?, appliedAt?, statusBy? }, or null when this reply
  * is already on it. Only verified replies (or `trusted`: the person linked it themselves) change the status; older
@@ -166,9 +241,12 @@ export const MAX_REPLIES = 20;
 export function replyPatch(match, reply, { trusted = reply.verified } = {}) {
   const list = match.replies || [];
   if (list.some((r) => r.id === reply.id)) return null;
-  const keep = { id: reply.id, at: reply.at, kind: reply.kind, from: reply.from, subject: reply.subject, snippet: reply.snippet, verified: reply.verified };
+  const keep = {
+    id: reply.id, at: reply.at, kind: reply.kind, from: reply.from, subject: reply.subject, snippet: reply.snippet, verified: reply.verified,
+    ...(reply.links?.length && { links: reply.links }), ...(reply.when && { when: reply.when }),
+  };
   const replies = [keep, ...list].sort((a, b) => b.at.localeCompare(a.at)).slice(0, MAX_REPLIES);
-  const patch = { replies, lastReply: { at: replies[0].at, kind: replies[0].kind } };
+  const patch = { replies, lastReply: lastOf(replies) };
   const newest = replies[0].id === reply.id;
   const status = trusted && newest ? nextStatus(match.status, reply.kind) : '';
   if (status) {
@@ -187,7 +265,7 @@ export function unlinkPatch(match, replyId) {
   const reply = (match.replies || []).find((r) => r.id === replyId);
   if (!reply) return null;
   const replies = match.replies.filter((r) => r.id !== replyId);
-  const patch = { replies, lastReply: replies[0] ? { at: replies[0].at, kind: replies[0].kind } : null };
+  const patch = { replies, lastReply: replies[0] ? lastOf(replies) : null };
   if (match.statusBy?.replyId === replyId && STATUS_FOR[reply.kind] === match.status) {
     patch.status = match.statusBy.from || 'applied';
     patch.statusBy = null;

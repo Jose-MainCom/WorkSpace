@@ -262,7 +262,7 @@ test('API token works without a cookie and can be revoked', async () => {
   assert.equal(r.status, 200);
   // bots may write without the browser-only JSON/origin rules
   const mid = r.json.matches[0].id;
-  assert.equal((await bot.request('PATCH', `/api/matches/${mid}`, JSON.stringify({ status: 'saved' }), { headers: { ...auth.headers, 'Content-Type': 'text/plain' } })).status, 200);
+  assert.equal((await bot.request('PATCH', `/api/matches/${mid}`, JSON.stringify({ status: 'skipped' }), { headers: { ...auth.headers, 'Content-Type': 'text/plain' } })).status, 200);
   assert.equal((await bot.get('/api/search?stack=react', auth)).status, 200);
   assert.equal((await bot.get('/api/profiles', { headers: { Authorization: 'Bearer jc_wrongwrongwrongwrongwrong' } })).status, 401);
   await alice.del('/api/me/token');

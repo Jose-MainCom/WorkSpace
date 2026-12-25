@@ -5,8 +5,11 @@
 // company application form opens in a background tab; content.js fills it, attaches the resume and clicks Submit after
 // a countdown, then reports back. A CAPTCHA pauses the run: its tab comes to the front, the person solves it (never
 // the extension) and content.js goes on by itself. Forms with a question it can't answer are left open for the person.
-// Never on LinkedIn, Indeed, ZipRecruiter, Glassdoor or Dice; only Greenhouse, Lever, Ashby and Workable forms
-// (fill.js applyFormUrl); at most `dailyLimit` applications a day.
+// Never on LinkedIn, Indeed, ZipRecruiter, Glassdoor, Dice, Lensa or Jobright (fill.js AUTO_BLOCKED). Greenhouse, Lever,
+// Ashby and Workable forms open directly (fill.js applyFormUrl); with the "all sites" permission (Options → Allow
+// career sites) any other job page too (autoStartUrl): content.js clicks its way to the form like a person ("Apply",
+// "Apply manually"…, at most MAX_HOPS pages, `auto-hop`), this worker loads the fill scripts on those pages and follows
+// a new tab the page opens for the form. At most `dailyLimit` applications a day.
 
 importScripts('fill.js'); // JCFill.applyFormUrl
 
@@ -14,7 +17,10 @@ const DEFAULTS = { server: '', token: '', autoFill: true, markApplied: true, lea
 const cfg = () => chrome.storage.sync.get(DEFAULTS);
 const PAUSE_MS = 6000; // between two applications
 const WATCHDOG = 'jc-run-watchdog';
-const JOB_MINUTES = 4; // a form that hasn't finished by then is left for the person
+const JOB_MINUTES = 4; // a form that hasn't finished by then is left for the person (each page on the way: 4 more)
+const MAX_HOPS = 5; // pages a run clicks through to reach a job's form
+const ALL_SITES = { origins: ['https://*/*'] }; // Options → "Allow career sites": runs on any company's page
+const anySite = () => chrome.permissions.contains(ALL_SITES).catch(() => false);
 const WAIT_MINUTES = 10; // how long a paused job (a CAPTCHA) waits for the person; content.js has the same number
 const RETRY = 'jc-retry-applied';
 const RETRY_DAYS = 7; // an "applied" Job Collector couldn't be told about is tried again every minute, this long
@@ -90,12 +96,13 @@ chrome.runtime.onConnect.addListener((port) => {
       if (m.cmd === 'ping') {
         const c = await cfg();
         const waiting = await pending();
-        return answer(true, { version: chrome.runtime.getManifest().version, ready: Boolean(c.server && c.token), run: await view(), limit: c.dailyLimit, today: await appliedToday(),
+        return answer(true, { version: chrome.runtime.getManifest().version, ready: Boolean(c.server && c.token), run: await view(), limit: c.dailyLimit, today: await appliedToday(), anySite: await anySite(),
           pending: Object.keys(waiting).length, pendingError: Object.values(waiting)[0]?.error || '' });
       }
       if (m.cmd === 'start') return answer(true, await startRun(m.data?.jobs));
       if (m.cmd === 'stop') return answer(true, await stopRun());
       if (m.cmd === 'focus') return answer(true, await focusCurrent());
+      if (m.cmd === 'open') return answer(true, await openForPerson(String(m.data?.id || ''), m.data?.url));
       // the person marked jobs applied on the Auto apply page (saved there): the run's results follow, never sent again
       const ids = (Array.isArray(m.data?.ids) ? m.data.ids : []).filter((x) => typeof x === 'string').slice(0, 1000);
       if (m.cmd === 'applied') {
@@ -150,10 +157,12 @@ async function startRun(jobs) {
   // didn't hear of it (it was unreachable: the "applied" is still being retried)
   const sent = await sentIds();
   const fresh = all.filter((j) => !sent[j.id]);
-  const list = fresh.map((j) => ({ id: j.id, title: String(j.title || '').slice(0, 150), company: String(j.company || '').slice(0, 120), url: JCFill.applyFormUrl(j.url) }))
+  const wide = await anySite(); // career sites allowed: any job page that isn't a job board
+  const list = fresh.map((j) => ({ id: j.id, title: String(j.title || '').slice(0, 150), company: String(j.company || '').slice(0, 120), url: wide ? JCFill.autoStartUrl(j.url) : JCFill.applyFormUrl(j.url) }))
     .filter((j) => j.url).slice(0, left);
   if (!list.length) {
-    throw new Error(fresh.length ? 'None of these jobs has a company application form the extension can submit (Greenhouse, Lever, Ashby, Workable).'
+    throw new Error(fresh.length ? (wide ? 'None of these jobs has a page the extension can apply on (job boards like LinkedIn and Indeed are left to you).'
+      : 'None of these jobs has a company application form the extension can submit (Greenhouse, Lever, Ashby, Workable). Allow career sites in the extension\'s Options to apply on other company pages too.')
       : 'This browser already sent all of these applications: they are being marked applied in Job Collector.');
   }
   if (fresh.length < all.length) for (const j of all) if (sent[j.id]) saveApplied(j.id); // tell Job Collector again
@@ -194,6 +203,44 @@ async function focusCurrent() {
   const tab = await chrome.tabs.update(run.tabId, { active: true });
   await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
   return view(run);
+}
+/**
+ * "▶ Open & fill" on a job the run left for the person: its tab comes to the front (opened again at the page where it
+ * stopped, else the job's page, when it was closed) and that page is filled for this job, step by step; the person
+ * finishes and sends it. Never submits by itself.
+ */
+async function openForPerson(id, fallbackUrl = '') {
+  if (!id) throw new Error('Which job?');
+  const run = await getRun();
+  const result = run?.results.find((r) => r.id === id);
+  const job = run?.jobs.find((j) => j.id === id);
+  let tab = result?.tabId != null ? await chrome.tabs.get(result.tabId).catch(() => null) : null;
+  if (tab) {
+    tab = await chrome.tabs.update(tab.id, { active: true });
+  } else {
+    const url = [result?.url, job?.url, String(fallbackUrl || '')].find((u) => /^https:\/\//.test(u || ''));
+    if (!url) throw new Error('This job has no page to open.');
+    let host = '';
+    try { host = new URL(url).hostname; } catch { throw new Error('This job has no page to open.'); }
+    if (JCFill.AUTO_BLOCKED?.test?.(host)) throw new Error('This job is on a job board the extension never fills: open it and apply there yourself.');
+    tab = await chrome.tabs.create({ url, active: true });
+    await new Promise((resolve) => {
+      const done = () => { chrome.tabs.onUpdated.removeListener(on); clearTimeout(cap); resolve(); };
+      const on = (tabId, info) => { if (tabId === tab.id && info.status === 'complete') done(); };
+      const cap = setTimeout(done, 30000);
+      chrome.tabs.onUpdated.addListener(on);
+    });
+    if (result) { result.tabId = tab.id; await setRun(run); }
+  }
+  await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+  // the fill scripts (a page that has them already ignores the second load), then "fill this page for that job"
+  await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ['fill.js', 'content.js'] }).catch(() => {});
+  for (let i = 0; i < 3; i++) {
+    const r = await chrome.tabs.sendMessage(tab.id, { type: 'jc-fill', matchId: id }).catch(() => null);
+    if (r?.ok) return view(run);
+    await new Promise((res) => setTimeout(res, 1000));
+  }
+  throw new Error('The page is open, but the extension can\'t fill it (allow career sites in its Options, or click the light bulb there).');
 }
 /** content.js found a CAPTCHA: the run waits (longer watchdog), the tab comes to the front, the badge says "!". */
 async function waitFor(id, reason, tabId) {
@@ -237,13 +284,15 @@ async function next() {
   const tab = await chrome.tabs.create({ url: job.url, active: false });
   run.current = job.id;
   run.tabId = tab.id;
+  run.hops = 0;
+  run.hopAt = 0;
   await setRun(run);
   await chrome.alarms.create(WATCHDOG, { delayInMinutes: JOB_MINUTES });
   await broadcast(run);
 }
 
 // ---------------------------------------------------------------- "applied", told to Job Collector for sure
-// A sent application must end up "applied" in Job Collector, or the job comes back to New / Saved (and Auto apply).
+// A sent application must end up "applied" in Job Collector, or the job comes back to New (and Auto apply).
 // The request is tried at once; if Job Collector can't be reached (or answers with an error) it is kept in
 // `pendingApplied` and tried again every minute for RETRY_DAYS. `from` makes a late or repeated one harmless: it never
 // takes a job back from Interview, Offer… Jobs sent from this browser are remembered (`sentIds`), so a run never
@@ -270,7 +319,7 @@ const setPending = (p) => chrome.storage.local.set({ pendingApplied: p });
 async function saveApplied(id) {
   await rememberSent(id);
   try {
-    await call(`/api/matches/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status: 'applied', from: ['new', 'saved', 'skipped'] } });
+    await call(`/api/matches/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status: 'applied', from: ['new', 'skipped'] } });
     const p = await pending();
     if (p[id]) { delete p[id]; await setPending(p); }
     return true;
@@ -289,7 +338,7 @@ async function retryApplied() {
   for (const [id, it] of Object.entries(p)) {
     if (Date.now() - it.since > RETRY_DAYS * 86400_000) { delete p[id]; continue; }
     try {
-      await call(`/api/matches/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status: 'applied', from: ['new', 'saved', 'skipped'] } });
+      await call(`/api/matches/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status: 'applied', from: ['new', 'skipped'] } });
       delete p[id];
       await chrome.storage.local.set({ appliedEvent: { id, at: Date.now() } }); // open Job Collector pages update
     } catch (e) {
@@ -329,7 +378,7 @@ async function markedApplied(id, reason = 'You marked it applied.', how = 'sent'
  * that a later "applied" (the site confirmed after the time was up, or the person finished it in its tab) replaces
  * "needs you" / "error".
  */
-async function finishJob(id, status, reason = '', tabId = null, { saved = false } = {}) {
+async function finishJob(id, status, reason = '', tabId = null, { saved = false, url = '' } = {}) {
   const run = await getRun();
   const job = run?.jobs.find((j) => j.id === id);
   if (!job) return false; // not this run's job (true = handled)
@@ -346,13 +395,16 @@ async function finishJob(id, status, reason = '', tabId = null, { saved = false 
     await broadcast(run);
     return true;
   }
-  run.results.push({ id, title: job.title, company: job.company, status, reason: String(reason).slice(0, 300) });
+  // where it stopped (its tab and page): "▶ Open & fill" on the dashboard goes back there
+  const at = tabId ?? (run.current === id ? run.tabId : null);
+  run.results.push({ id, title: job.title, company: job.company, status, reason: String(reason).slice(0, 300),
+    tabId: at, url: /^https:\/\//.test(String(url || '')) ? String(url).slice(0, 2000) : '' });
   if (status === 'applied') {
     await countApplied();
     if (!saved) await saveApplied(id);
     await chrome.storage.local.set({ appliedEvent: { id, at: Date.now() } });
     if (tabId != null) chrome.tabs.remove(tabId).catch(() => {});
-  }
+  } else if (status === 'skipped' && tabId != null) chrome.tabs.remove(tabId).catch(() => {}); // nothing to do there
   const wasCurrent = run.current === id;
   if (wasCurrent) { run.current = null; run.tabId = null; }
   if (run.waiting?.id === id) { run.waiting = null; setBadge(''); }
@@ -377,6 +429,43 @@ chrome.alarms.onAlarm.addListener(async (a) => {
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   const run = await getRun();
   if (run?.active && run.current && run.tabId === tabId) await finishJob(run.current, 'needs', 'Its tab was closed before it finished.');
+});
+
+// ---------------------------------------------------------------- 🤖 on the way to the form
+/** content.js is about to click / follow an Apply button: counted (MAX_HOPS a job), fresh time for the next page. */
+async function hop(id, tabId) {
+  const run = await getRun();
+  if (!run?.active || run.current !== id || tabId !== run.tabId) return { go: false, why: 'This job isn\'t the run\'s current one any more.' };
+  run.hops = (run.hops || 0) + 1;
+  if (run.hops > MAX_HOPS) return { go: false, why: `Still no application form after ${MAX_HOPS} pages: finish this one here.` };
+  run.hopAt = Date.now();
+  await setRun(run);
+  await chrome.alarms.create(WATCHDOG, { delayInMinutes: JOB_MINUTES });
+  return { go: true };
+}
+// an Apply button that opens the form in a new tab: the run goes on there (the job's first tab is closed)
+chrome.tabs.onCreated.addListener(async (tab) => {
+  const run = await getRun();
+  if (!run?.active || run.tabId == null || tab.openerTabId !== run.tabId || Date.now() - (run.hopAt || 0) > 20000) return;
+  const old = run.tabId;
+  run.tabId = tab.id;
+  await setRun(run);
+  chrome.tabs.remove(old).catch(() => {});
+});
+// each page of the run's tab: a job board -> left for the person; a company page without the manifest's scripts ->
+// the fill scripts are loaded (with the "all sites" permission; a page that has them already ignores the second load)
+chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
+  if (info.status !== 'complete') return;
+  const run = await getRun();
+  if (!run?.active || !run.current || tabId !== run.tabId || !tab.url) return;
+  let host = '';
+  try { host = new URL(tab.url).hostname; } catch { return; }
+  if (JCFill.AUTO_BLOCKED.test(host)) {
+    await finishJob(run.current, 'needs', `The way to the form went to ${host}: apply there yourself (Job Collector doesn't apply on job boards).`, tabId);
+    return;
+  }
+  if (!/^https:/.test(tab.url) || !(await anySite())) return;
+  await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['fill.js', 'content.js'] }).catch(() => {});
 });
 
 // ---------------------------------------------------------------- the sidebar (side panel) and the smart icon
@@ -507,6 +596,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         return { queued: !ok };
       }
       case 'auto-wait': await waitFor(msg.id, msg.reason, sender.tab?.id); return { ok: true };
+      case 'auto-hop': return hop(String(msg.id || ''), sender.tab?.id);
       case 'auto-resume': await resumed(msg.id); return { ok: true };
       case 'panel': return tabPanel(msg, sender);
       case 'tab-state': return tabState(Number(msg.tabId));
@@ -515,7 +605,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         const st = await tabState(Number(msg.tabId));
         return chrome.tabs.sendMessage(Number(msg.tabId), { type: 'jc-act', act: String(msg.act || '') }, { frameId: st?.frameId || 0 });
       }
-      case 'auto-result': return { handled: await finishJob(msg.id, ['applied', 'needs', 'error'].includes(msg.status) ? msg.status : 'error', msg.reason, sender.tab?.id) };
+      case 'auto-result': return { handled: await finishJob(msg.id, ['applied', 'needs', 'error', 'skipped'].includes(msg.status) ? msg.status : 'error', msg.reason, sender.tab?.id, { url: msg.url }) };
       default: throw new Error('Unknown request.');
     }
   })().then((data) => reply({ ok: true, data }), (e) => reply({ ok: false, error: e.message, status: e.status }));

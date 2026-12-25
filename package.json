@@ -12,7 +12,10 @@
     "cli": "node --import ./src/load-env.js src/cli.js",
     "test": "node --test test/*.test.js",
     "sites": "node --import ./src/load-env.js src/sites-cli.js",
-    "users": "node --import ./src/load-env.js src/users-cli.js"
+    "users": "node --import ./src/load-env.js src/users-cli.js",
+    "fox": "python3 desktop/fox/kit.py",
+    "fox:install": "python3 desktop/fox/kit.py --install",
+    "fox:uninstall": "python3 desktop/fox/kit.py --uninstall"
   },
   "engines": {
     "node": ">=18.19"

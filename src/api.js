@@ -72,6 +72,7 @@
 //   GET    /api/gmail                               -> Gmail job-alert import + reply tracking: status
 //   PUT    /api/gmail {profileId?, trackReplies?}   -> which profile gets the alert jobs ('' = none); track replies
 //   POST   /api/gmail/sync                          -> import now
+//   POST   /api/gmail/imap {email, appPassword}     -> connect with a Google app password (IMAP, read only)
 //   GET    /api/gmail/replies?profileId=            -> replies to applications (newest first), unmatched ones, numbers
 //   POST   /api/gmail/replies/:id/link {matchId}    -> an unmatched reply is about this job (may move its status)
 //   DELETE /api/gmail/replies/:id                   -> forget an unmatched reply
@@ -80,7 +81,7 @@
 
 import {
   AuthError, register, login, createSession, sessionCookie, publicUser, changePassword,
-  createApiToken, logoutEverywhere, setStatus,
+  createApiToken, createFoxToken, isFoxToken, logoutEverywhere, setStatus,
 } from './auth.js';
 import { getDb, storageMode } from './store.js';
 import { UserError } from './options.js';
@@ -94,12 +95,12 @@ import { applyCheck, withConfirmed } from './apply-check.js';
 import { findMatchForUrl, autofillData, learnAnswers, cleanLearned, pageJob } from './apply-lookup.js';
 import { answerQuestions, skillNotes } from './form-answers.js';
 import { preflightForm, answerGaps } from './form-preflight.js';
-import { runProfile, queueJobs, MATCH_STATUSES, CLEARABLE_STATUSES, withCleared } from './autopilot.js';
+import { runProfile, queueJobs, MATCH_STATUSES, CLEARABLE_STATUSES, statusOf, withCleared } from './autopilot.js';
 import { nextRun, scheduleText } from './schedule.js';
 import { resumeText, ResumeError, MAX_UPLOAD } from './resume-text.js';
 import { readResume, jobFit, candidateFrom } from './skills.js';
 import { handleGoogle, googleConfigured, googleSignin } from './google.js';
-import { gmailView, setGmailSettings, syncGmail, disconnectGmail, userMatches, GmailError } from './gmail.js';
+import { gmailView, setGmailSettings, syncGmail, disconnectGmail, userMatches, GmailError, connectGmailImap } from './gmail.js';
 import { replyPatch, unlinkPatch, replyStats } from './gmail-replies.js';
 import { matchesToCsv } from './output.js';
 import { setupWarnings } from './platform.js';
@@ -109,13 +110,15 @@ import { apiKey } from './sources/keys.js';
 import { filterMatches, sortMatches, facets, hasFilters } from './queue-filter.js';
 import { linkSite, resolveCompanyLinks, resolveSoon } from './company-link.js';
 import { atsUpdate, resumeReadability, withAtsFit } from './ats-score.js';
-import { rememberApplied } from './applied.js';
+import { rememberApplied, skipAppliedTwins, APPLIED_STATUSES } from './applied.js';
 import { parseJob, tailorMatch, saveTailored, tailorView, saveTailorSettings, testTailor, listModels, loadDescription, cleanDescription, jobFromFields, MAX_DESCRIPTION, refreshedRulesResume, refitJob, findCompanyForm, autoFormOf, tailorSettings, addedSkillLimit, withSkillLimit, resumeRules } from './tailor.js';
 import { resumePdf, resumeDocx, resumePlainText, letterPdf, letterDocx, letterPlainText } from './resume-doc.js';
 import { platformOf, normalizeUrl, boardJobKey } from './normalize.js';
 import { hiddenMatch, blockedSites, cleanBlockedSites, KNOWN_SITES, MAX_BLOCKED } from './blocked-sites.js';
 import { activity } from './activity.js';
 import { cleanOrphans } from './cleanup.js';
+import { companyIcon } from './logos.js';
+import { BOT_ROLES, EVERY_HOURS, MIN_MINUTES, MAX_MINUTES, MAX_BOTS, foxSeen, botsOf, botView, createBot, updateBot, deleteBot, runBot, runBotSoon, botStatus, markSeen, botChores, choresSoon, choresLeft, SPARE_MAX } from './bots.js';
 
 /** The sites hidden in a profile's queue: everyone's, plus its owner's own blocked sites. */
 const ownerBlocks = (p) => blockedSites(process.env, getDb().users.get(p.userId)?.blockedSites);
@@ -185,7 +188,8 @@ export async function handleApi(req, res, url, ctx) {
     const isAccountRoute = pathname === '/api/me' || pathname.startsWith('/api/me/')
       || pathname.startsWith('/api/profiles') || pathname.startsWith('/api/matches/') || pathname.startsWith('/api/admin/')
       || pathname === '/api/resume/parse' || pathname === '/api/gmail' || pathname.startsWith('/api/gmail/')
-      || pathname === '/api/shared' || pathname.startsWith('/api/shared/') || pathname === '/api/shares' || pathname.startsWith('/api/shares/');
+      || pathname === '/api/shared' || pathname.startsWith('/api/shared/') || pathname === '/api/shares' || pathname.startsWith('/api/shares/')
+      || pathname === '/api/logo' || pathname === '/api/bots' || pathname.startsWith('/api/bots/');
     if (!isAccountRoute) return false;
     if (!user) return json(res, 401, { error: 'Please log in.' }), true;
 
@@ -258,6 +262,99 @@ export async function handleApi(req, res, url, ctx) {
     }
     // Overview charts: found / applied per day, week, month or year (?unit=, count=, offset= minutes east of UTC for
     // the person's midnight) and where the jobs came from (the profiles the member sees)
+    // a company's icon for the job cards (src/logos.js): ?d=<its own domain>; 404 = none (the card shows initials)
+    if (pathname === '/api/logo' && m === 'GET') {
+      const icon = await companyIcon(url.searchParams.get('d'));
+      if (!icon) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'private, max-age=86400' });
+        res.end('No icon');
+        return true;
+      }
+      res.writeHead(200, { 'Content-Type': icon.type, 'Content-Length': icon.body.length, 'Cache-Control': 'private, max-age=604800', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox" });
+      res.end(icon.body);
+      return true;
+    }
+    // ------------------------------------------------------------ bots (bots.js): the job seeker (Kit 🦊) and its desktop fox
+    if (pathname.startsWith('/api/bots') && isFoxToken(req.headers.authorization)) foxSeen.set(user.id, Date.now());
+    if (pathname === '/api/bots' && m === 'GET') {
+      const fresh = getDb().users.get(user.id) || user;
+      const seen = foxSeen.get(user.id) || 0;
+      return json(res, 200, {
+        now: new Date().toISOString(), bots: botsOf(fresh).map((b) => ({ ...botView(b), left: choresLeft(fresh, b) })), spareMax: SPARE_MAX, roles: BOT_ROLES, everyHours: EVERY_HOURS, minMinutes: MIN_MINUTES, maxMinutes: MAX_MINUTES, maxBots: MAX_BOTS,
+        fox: { hasToken: Boolean(fresh.foxTokenHash), createdAt: fresh.foxTokenCreatedAt || null, connected: Date.now() - seen < 45_000, seenAt: seen ? new Date(seen).toISOString() : null },
+        profiles: getDb().profiles.filter((p) => p.userId === user.id).map((p) => ({ id: p.id, label: p.label, auto: Boolean(p.auto?.enabled) })),
+      }), true;
+    }
+    if (pathname === '/api/bots/status' && m === 'GET') return json(res, 200, botStatus(getDb().users.get(user.id) || user)), true;
+    // live: the same status as server-sent events, whenever it changes (checked every second; a comment every 15 s keeps
+    // the line open). Not on Vercel (a function can't stay open): the fox asks /api/bots/status there.
+    if (pathname === '/api/bots/stream' && m === 'GET') {
+      if (process.env.VERCEL) return json(res, 404, { error: 'No live stream here: ask /api/bots/status.' }), true;
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+      res.write('retry: 3000\n\n');
+      let last = '';
+      const fox = isFoxToken(req.headers.authorization);
+      const send = () => {
+        const u = getDb().users.get(user.id);
+        if (!u || u.status !== 'approved' || (fox && !u.foxTokenHash)) { res.end(); return; }
+        if (fox) foxSeen.set(user.id, Date.now());
+        const { now, ...st } = botStatus(u);
+        const body = JSON.stringify(st);
+        if (body !== last) { last = body; res.write(`event: status\ndata: ${JSON.stringify({ now, ...st })}\n\n`); }
+      };
+      send();
+      const every = setInterval(send, 1000);
+      const ping = setInterval(() => res.write(': ping\n\n'), 15_000);
+      const stop = () => { clearInterval(every); clearInterval(ping); };
+      req.on('close', stop);
+      res.on('close', stop);
+      return true;
+    }
+    if (pathname === '/api/bots/seen' && m === 'POST') {
+      const body = await readJson(req);
+      markSeen(getDb().users.get(user.id) || user, String(body.id || ''));
+      return json(res, 200, { ok: true }), true;
+    }
+    if (pathname === '/api/bots/fox-token' && m === 'POST') {
+      return json(res, 201, { token: createFoxToken(user), note: 'Paste it into the desktop fox now; it will not be shown again.' }), true;
+    }
+    if (pathname === '/api/bots/fox-token' && m === 'DELETE') {
+      getDb().users.update(user.id, { foxTokenHash: null, foxTokenCreatedAt: null });
+      return json(res, 200, { ok: true }), true;
+    }
+    if (pathname === '/api/bots' && m === 'POST') {
+      const bot = createBot(getDb().users.get(user.id) || user, await readJson(req));
+      return json(res, 201, { bot: botView(bot) }), true;
+    }
+    {
+      const bm = pathname.match(/^\/api\/bots\/([\w-]{8,64})(\/run|\/chores)?$/);
+      if (bm) {
+        const fresh = getDb().users.get(user.id) || user;
+        if (!botsOf(fresh).some((b) => b.id === bm[1])) return json(res, 404, { error: 'No such bot.' }), true;
+        // spare time now: older jobs' missing descriptions and apply links
+        if (bm[2] === '/chores' && m === 'POST') {
+          if (ctx.rateLimited(`botchores:${user.id}`, 4)) return json(res, 429, { error: 'Too many — wait a minute.' }), true;
+          if (process.env.VERCEL) {
+            const r = await botChores(user.id, bm[1], { deadline: Date.now() + 50_000 });
+            return json(res, 200, { started: Boolean(r && !r.busy), busy: Boolean(r?.busy), chores: r?.busy ? null : r }), true;
+          }
+          const started = choresSoon(user.id, bm[1]);
+          return json(res, 202, { started, busy: !started }), true;
+        }
+        if (bm[2] === '/run' && m === 'POST') {
+          if (ctx.rateLimited(`botrun:${user.id}`, 6)) return json(res, 429, { error: 'Too many runs — wait a minute.' }), true;
+          // Vercel: the run happens inside this request (≤ 50 s); a local server runs it in the background
+          if (process.env.VERCEL) {
+            const r = await runBot(user.id, bm[1], { reason: 'manual', deadline: Date.now() + 50_000, cache: ctx.cache, waitMs: 25_000 });
+            return json(res, 200, { started: !r.busy, busy: Boolean(r.busy), run: r.busy ? null : r }), true;
+          }
+          const started = runBotSoon(user.id, bm[1], { reason: 'manual', cache: ctx.cache });
+          return json(res, 202, { started, busy: !started }), true;
+        }
+        if (!bm[2] && m === 'PUT') return json(res, 200, { bot: botView(updateBot(fresh, bm[1], await readJson(req))) }), true;
+        if (!bm[2] && m === 'DELETE') return json(res, 200, { ok: deleteBot(fresh, bm[1]) }), true;
+      }
+    }
     if (pathname === '/api/me/activity' && m === 'GET') {
       const ids = new Set(profilesFor(user).map((p) => p.id));
       const q = url.searchParams;
@@ -406,6 +503,18 @@ export async function handleApi(req, res, url, ctx) {
       db.users.update(user.id, { gmail: { ...g, unmatched: g.unmatched.filter((r) => r.id !== reply.id) } });
       return json(res, 200, { ok: true, match: item }), true;
     }
+    // connect with a Google app password (IMAP, read only): no Google OAuth client needed on the server
+    if (pathname === '/api/gmail/imap' && m === 'POST') {
+      if (ctx.rateLimited(`gmail-imap:${user.id}`, 5)) return json(res, 429, { error: 'Too many tries: wait a minute.' }), true;
+      const body = await readJson(req, 2000);
+      try {
+        const saved = await connectGmailImap(user, body);
+        return json(res, 200, { configured: googleConfigured(), signin: googleSignin(), ...gmailView(saved) }), true;
+      } catch (e) {
+        if (e instanceof GmailError) return json(res, 400, { error: e.message }), true;
+        throw e;
+      }
+    }
     if (pathname === '/api/gmail/sync' && m === 'POST') {
       if (ctx.rateLimited(`gmail:${user.id}`, 6)) return json(res, 429, { error: 'Too many imports — wait a minute.' }), true;
       const r = await syncGmail(user.id, { reason: 'manual' });
@@ -420,11 +529,12 @@ export async function handleApi(req, res, url, ctx) {
     // ------------------------------------------------------------ tailor
     if (pathname === '/api/me/tailor' && m === 'GET') return json(res, 200, tailorView(user)), true;
     if (pathname === '/api/me/tailor' && m === 'PUT') {
-      const before = addedSkillLimit(tailorSettings(user));
+      const skillRule = (u) => { const t = tailorSettings(u); return `${addedSkillLimit(t)}|${t.addMost}`; };
+      const before = skillRule(user);
       const saved = saveTailorSettings(user, await readJson(req, 40000));
-      // a new number of added skills: the prepared jobs' resumes and checks follow it right away (free, no AI)
+      // a new number of added skills (or "almost all"): the prepared jobs' resumes and checks follow it right away (free, no AI)
       let rechecked = null;
-      if (addedSkillLimit(tailorSettings(saved)) !== before) {
+      if (skillRule(saved) !== before) {
         rechecked = { jobs: 0, changed: 0 };
         for (const p of getDb().profiles.filter((x) => x.userId === user.id)) {
           const r = recheckProfile(saved, p);
@@ -439,6 +549,11 @@ export async function handleApi(req, res, url, ctx) {
       if (ctx.rateLimited(`autofill:${user.id}`, 60)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
       const pageUrl = url.searchParams.get('url') || '';
       const found = findMatchForUrl(user, pageUrl, url.searchParams.get('match') || '');
+      // a 🤖 run's job that repeats one applied to (another link, a reworded title, the same description): skipped
+      if (found && url.searchParams.get('match') && found.match.status === 'new') {
+        const [twin] = skipAppliedTwins(user.id, { ids: [found.match.id] });
+        if (twin) found.match = twin;
+      }
       if (found) return json(res, 200, autofillData(getDb().profiles.get(found.match.profileId), found.match, found.guess)), true;
       // not a job in the queue: still filled, from the profile used last (its resume, standard and saved answers)
       const p = !url.searchParams.get('match') && fillProfile(user, url.searchParams.get('profile') || '');
@@ -561,7 +676,7 @@ export async function handleApi(req, res, url, ctx) {
         // the queued jobs' fit and "Before you apply" checks follow the profile as saved (skills, resume, years…);
         // only the jobs whose result changed are written
         const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-        for (const x of matches.filter((y) => y.profileId === p.id && ['new', 'saved'].includes(y.status))) {
+        for (const x of matches.filter((y) => y.profileId === p.id && y.status === 'new')) {
           const job = refitJob(saved, x);
           const check = x.check && applyCheck(saved, { ...x, job });
           const fitSame = same([job.missingSkills, job.matchedSkills], [x.job.missingSkills, x.job.matchedSkills]);
@@ -591,14 +706,26 @@ export async function handleApi(req, res, url, ctx) {
       }
       // look up the company links of this profile's LinkedIn jobs (new / saved) not looked up yet (or `ids`, again)
       if (seg[3] === 'company-links' && m === 'POST') {
-        if (ctx.rateLimited(`clinks:${user.id}`, 6)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
         const body = await readJson(req).catch(() => ({}));
+        // { resolve: true }: the page asks while lookups are pending (Vercel has no background work between requests:
+        // without this they waited for the daily cron); a local server is already on them, in the background
+        if (body?.resolve) {
+          if (ctx.rateLimited(`clinks-go:${user.id}`, 10)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
+          const pending = matches.filter((x) => x.profileId === p.id && x.companyLink?.state === 'pending' && x.status === 'new').map((x) => x.id);
+          if (pending.length) {
+            if (process.env.VERCEL) await resolveCompanyLinks({ ids: pending, deadline: Date.now() + 45_000, max: 12 });
+            else resolveSoon();
+          }
+          const still = matches.filter((x) => x.profileId === p.id && x.companyLink?.state === 'pending' && x.status === 'new').length;
+          return json(res, 200, { pending: still }), true;
+        }
+        if (ctx.rateLimited(`clinks:${user.id}`, 6)) return json(res, 429, { error: 'Too many requests: wait a minute.' }), true;
         const ids = Array.isArray(body.ids) ? new Set(body.ids.map(String)) : null;
-        const list = matches.filter((x) => x.profileId === p.id && ['new', 'saved'].includes(x.status) && linkSite(x.job)
+        const list = matches.filter((x) => x.profileId === p.id && x.status === 'new' && linkSite(x.job)
           && (ids ? ids.has(x.id) && x.companyLink?.state !== 'found' : !x.companyLink && !x.job.companyUrl)).slice(0, 100);
         for (const x of list) matches.update(x.id, { companyLink: { state: 'pending', from: linkSite(x.job), at: new Date().toISOString() } });
         if (list.length) {
-          if (process.env.VERCEL) await resolveCompanyLinks({ deadline: Date.now() + 45_000, max: 10 });
+          if (process.env.VERCEL) await resolveCompanyLinks({ ids: list.map((x) => x.id), deadline: Date.now() + 45_000, max: 12 });
           else resolveSoon();
         }
         return json(res, 200, { queued: list.length }), true;
@@ -609,11 +736,13 @@ export async function handleApi(req, res, url, ctx) {
         const limit = Math.min(Number(url.searchParams.get('limit')) || (csv ? 5000 : 200), csv ? 5000 : 1000);
         const params = Object.fromEntries(url.searchParams);
         const blocked = ownerBlocks(p);
+        // New never list a job that repeats one applied to (moved to Skipped, `dupOf` says which)
+        if (!csv && (!status || /new|saved/.test(status))) skipAppliedTwins(p.userId, { profileId: p.id });
         const stage = matches.filter((x) => x.profileId === p.id && (!status || status.split(',').includes(x.status)) && !hiddenMatch(x, blocked));
         // Filters and sort (default: newest run first; within a run, the search's best-first order).
         const filtered = sortMatches(filterMatches(stage, params), params.sort);
         // pages (Review & apply): ?page=2&perPage=20; without page, the first `limit` jobs
-        const perPage = Math.min(Math.max(Number(url.searchParams.get('perPage')) || 20, 5), 100);
+        const perPage = Math.min(Math.max(Number(url.searchParams.get('perPage')) || 20, 5), 2000); // "All" = 2000
         const pages = Math.max(1, Math.ceil(filtered.length / perPage));
         const page = !csv && url.searchParams.has('page') ? Math.min(Math.max(Math.floor(Number(url.searchParams.get('page'))) || 1, 1), pages) : 0;
         const list = page ? filtered.slice((page - 1) * perPage, page * perPage) : filtered.slice(0, limit);
@@ -670,9 +799,9 @@ export async function handleApi(req, res, url, ctx) {
           if (!item || item.profileId !== p.id) continue;
           if (undo === true) {
             if (item.status !== 'skipped') continue;
-            matches.update(id, { status: ['new', 'saved'].includes(item.skippedFrom) ? item.skippedFrom : 'new', skippedFrom: null });
+            matches.update(id, { status: 'new', skippedFrom: null });
           } else {
-            if (!['new', 'saved'].includes(item.status) || item.appliedAt) continue;
+            if (item.status !== 'new' || item.appliedAt) continue;
             matches.update(id, { status: 'skipped', skippedFrom: item.status, statusBy: null });
           }
           done.push(id);
@@ -690,15 +819,17 @@ export async function handleApi(req, res, url, ctx) {
           if (!item || item.profileId !== p.id) continue;
           if (undo === true) {
             if (item.status !== 'applied' || !item.appliedFrom) continue;
-            matches.update(id, { status: item.appliedFrom, appliedFrom: null, ...(item.appliedAt === item.markedAt && { appliedAt: null }), markedAt: null });
+            matches.update(id, { status: statusOf(item.appliedFrom), appliedFrom: null, ...(item.appliedAt === item.markedAt && { appliedAt: null }), markedAt: null });
           } else {
-            if (!['new', 'saved', 'skipped'].includes(item.status)) continue;
+            if (!['new', 'skipped'].includes(item.status)) continue;
             const at = new Date().toISOString();
             matches.update(id, { status: 'applied', appliedFrom: item.status, statusBy: null, markedAt: at, ...(!item.appliedAt && { appliedAt: at }) });
           }
           done.push(id);
         }
-        return json(res, 200, { ids: done, status: undo === true ? 'restored' : 'applied' }), true;
+        // the same job queued again (another link / profile): out of New, never sent twice
+        const twins = undo === true ? [] : skipAppliedTwins(p.userId);
+        return json(res, 200, { ids: done, status: undo === true ? 'restored' : 'applied', twins: twins.map((x) => x.id) }), true;
       }
       // ATS match scores (= the jobs' fit) for jobs that have none yet or an outdated one (queued before it existed, a
       // resume changed): free, no AI. { ids? } = only those jobs, else every new/saved one. -> { matches: [{ id, ats, fit }] }
@@ -707,7 +838,7 @@ export async function handleApi(req, res, url, ctx) {
         const body = await readJson(req);
         const only = Array.isArray(body.ids) ? new Set(body.ids.slice(0, 1000).map(String)) : null;
         const out = [];
-        for (const x of matches.filter((y) => y.profileId === p.id && (only ? only.has(y.id) : ['new', 'saved'].includes(y.status)))) {
+        for (const x of matches.filter((y) => y.profileId === p.id && (only ? only.has(y.id) : y.status === 'new'))) {
           const ats = atsUpdate(p, x);
           if (ats === undefined) continue;
           const job = withAtsFit(x.job, ats);
@@ -728,7 +859,7 @@ export async function handleApi(req, res, url, ctx) {
         const out = [];
         for (const it of items.slice(0, 1000)) {
           const x = matches.get(String(it?.id || ''));
-          if (!x || x.profileId !== p.id || !['new', 'saved'].includes(x.status)) continue;
+          if (!x || x.profileId !== p.id || x.status !== 'new') continue;
           const saved = matches.update(x.id, confirmPatch(x, it.kinds, []));
           out.push({ id: saved.id, check: saved.check, confirmed: saved.confirmed });
         }
@@ -825,7 +956,7 @@ export async function handleApi(req, res, url, ctx) {
       matches.update(item.id, { formAnswers: r.formAnswers });
       const fresh = profiles.get(p.id);
       const out = [];
-      for (const job of matches.filter((x) => x.profileId === p.id && x.formGaps?.length && ['new', 'saved'].includes(x.status)).slice(0, 300)) {
+      for (const job of matches.filter((x) => x.profileId === p.id && x.formGaps?.length && x.status === 'new').slice(0, 300)) {
         try {
           const pre = await preflightForm(user, fresh, job);
           if (!pre || pre.error) continue;
@@ -945,7 +1076,9 @@ export async function handleApi(req, res, url, ctx) {
     if (seg[1] === 'matches' && seg[2] && m === 'PATCH') {
       const item = matches.get(seg[2]);
       if (!item || !canAccess(user, profiles.get(item.profileId))) return json(res, 404, { error: 'No such match.' }), true;
-      const { status, note, coverLetter, opened, confirm, unconfirm, from } = await readJson(req, 20_000);
+      const body = await readJson(req, 20_000);
+      const { note, coverLetter, opened, confirm, unconfirm, from } = body;
+      const status = body.status === undefined ? undefined : statusOf(body.status); // 'saved' (an old page) = New
       const patch = {};
       // "check first" reasons the person confirmed for this job (or takes back): the check's level follows
       if (Array.isArray(confirm) || Array.isArray(unconfirm)) Object.assign(patch, confirmPatch(item, confirm, unconfirm));
@@ -964,7 +1097,10 @@ export async function handleApi(req, res, url, ctx) {
         if (status === 'applied' && !item.appliedAt) patch.appliedAt = new Date().toISOString();
       }
       if (note !== undefined) patch.note = String(note).slice(0, 2000);
-      return json(res, 200, { match: matches.update(item.id, patch) }), true;
+      const saved = matches.update(item.id, patch);
+      // applied: the same job queued again (another link, another profile) leaves New, never sent twice
+      const twins = patch.status && APPLIED_STATUSES.has(patch.status) && !APPLIED_STATUSES.has(item.status) ? skipAppliedTwins(item.userId) : [];
+      return json(res, 200, { match: saved, ...(twins.length && { twins: twins.map((x) => x.id) }) }), true;
     }
 
     // ------------------------------------------------------------ admin
@@ -1095,14 +1231,15 @@ function deleteProfile(p) {
  */
 function recheckProfile(user, p) {
   const { matches } = getDb();
-  const limit = addedSkillLimit(tailorSettings(user));
+  const settings = tailorSettings(user);
+  const limit = addedSkillLimit(settings);
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const out = [];
   let changed = 0;
   const levels = { ready: 0, review: 0, blocked: 0 };
-  for (const x of matches.filter((y) => y.profileId === p.id && ['new', 'saved'].includes(y.status) && y.check)) {
+  for (const x of matches.filter((y) => y.profileId === p.id && y.status === 'new' && y.check)) {
     const job = refitJob(p, x);
-    const resume = withSkillLimit({ ...x, job }, p, limit);
+    const resume = withSkillLimit({ ...x, job }, p, limit, { addMost: settings.addMost });
     const next = { ...x, job, ...(resume && { resume }) };
     const check = applyCheck(p, next);
     const patch = {};

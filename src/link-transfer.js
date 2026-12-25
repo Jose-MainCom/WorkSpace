@@ -20,7 +20,7 @@ export function exportRows(matches, profilesById = new Map()) {
     return {
       title: j.title || '', company: j.company || '', url: j.url || '', companyUrl: j.companyUrl || '', location: j.location || '',
       workType: j.workType || '', salaryMin: j.salaryMin ?? '', salaryMax: j.salaryMax ?? '', currency: j.currency || '',
-      salaryText: j.salaryText || '', postedAt: j.postedAt || '', platform: j.platform || '', source: j.via || j.source || '',
+      salaryText: j.salaryText || '', postedAt: j.postedAt || '', platform: j.platform || '', source: j.via || j.source || '', logo: j.logo || '',
       status: m.status || '', foundAt: m.createdAt || '', profile: profilesById.get(m.profileId)?.label || '',
     };
   });
@@ -79,7 +79,7 @@ export function importedJob(r) {
     workType: ['remote', 'hybrid', 'onsite'].includes(wt) ? wt : detectWorkType({ title, location }),
     salaryMin: num(r.salaryMin), salaryMax: num(r.salaryMax), currency: str(r.currency, 5), salaryText: str(r.salaryText, 80),
     postedAt: posted && !Number.isNaN(Date.parse(posted)) ? new Date(posted).toISOString() : null,
-    platform: platformOf(url), tags: [], description: '',
+    platform: platformOf(url), tags: [], description: '', ...(link(r.logo) && { logo: link(r.logo) }),
   };
 }
 

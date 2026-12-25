@@ -725,7 +725,6 @@ We are unable to provide visa sponsorship. ${'Our team builds React and Node.js 
 
   // skip jobs with an alert, many in one request (one, the ticked ones, or every job with the same alert); undo puts
   // back the status they had
-  await alice.patch(`/api/matches/${gh.id}`, { status: 'saved' });
   r = await alice.post(`/api/profiles/${pid}/skip`, { ids: [k8.id, gh.id, k8.id, 'nope'] });
   assert.equal(r.status, 200, r.body);
   assert.deepEqual(r.json.ids, [k8.id, gh.id], 'deduped; unknown ids left out');
@@ -737,7 +736,7 @@ We are unable to provide visa sponsorship. ${'Our team builds React and Node.js 
   r = await alice.post(`/api/profiles/${pid}/skip`, { ids: [k8.id, gh.id], undo: true });
   assert.deepEqual(r.json.ids, [k8.id, gh.id]);
   const back = Object.fromEntries((await alice.get(`/api/profiles/${pid}/matches?limit=1000`)).json.matches.map((x) => [x.id, x.status]));
-  assert.deepEqual([back[k8.id], back[gh.id]], ['new', 'saved'], 'each back to the status it had');
+  assert.deepEqual([back[k8.id], back[gh.id]], ['new', 'new'], 'each back to the status it had');
   await alice.patch(`/api/matches/${gh.id}`, { status: 'new' });
 
   // 🤖 a job-board link (Himalayas): the same job found on the company's own Greenhouse board -> a form to submit
@@ -897,14 +896,14 @@ test('⚡ Autofill extension: finds the queued job for an application page (API 
   assert.deepEqual([r.json.match.id, r.json.guess], [lv.id, true]);
 
   // the same posting queued for two candidates: a 🤖 run asks for its own copy by id; otherwise the one still to apply to
-  const r1 = await alice.post('/api/profiles', { ...PROFILE, label: 'Autofill 2', skills: 'react, node' });
+  const r1 = await alice.post('/api/profiles', { ...PROFILE, label: 'Autofill 2', fullName: 'Bob Example', email: 'bob.candidate@example.com', skills: 'react, node' });
   const twin = (await alice.post(`/api/profiles/${r1.json.profile.id}/jobs`, { title: 'Platform Engineer', url: 'https://boards.greenhouse.io/acme/jobs/4411223', company: 'Acme', workType: 'remote', description: INDEED })).json.match;
   const ghUrl = encodeURIComponent('https://boards.greenhouse.io/acme/jobs/4411223');
   assert.equal((await alice.get(`/api/me/autofill?url=${ghUrl}&match=${twin.id}`, bearer)).json.match.id, twin.id);
   assert.equal((await alice.get(`/api/me/autofill?url=${ghUrl}&match=${gh.id}`, bearer)).json.match.id, gh.id);
   await alice.patch(`/api/matches/${gh.id}`, { status: 'applied' });
   assert.equal((await alice.get(`/api/me/autofill?url=${ghUrl}`, bearer)).json.match.id, twin.id, 'not the copy already applied');
-  await alice.patch(`/api/matches/${gh.id}`, { status: 'saved' });
+  await alice.patch(`/api/matches/${gh.id}`, { status: 'new' });
 
   // marking applied with the token works; other users' jobs are never found
   assert.equal((await alice.patch(`/api/matches/${gh.id}`, { status: 'applied' }, bearer)).json.match.status, 'applied');
@@ -1060,11 +1059,35 @@ test('Missing skills: 1-3 added to the tailored resume (the person\'s setting), 
   assert.ok(missing.length >= 4 && missing.length <= 5, `missing: ${missing}`);
   assert.deepEqual([five.resume.addLimit, five.resume.added.length], [5, missing.length], 'all added: within the limit');
   assert.notEqual(applyCheck(profile, { ...five, description: many }).blockers.some((b) => b.kind === 'skillgap'), true, 'no skill gap');
-  // the same job with the default 3: a skill gap, nothing added
-  await alice.put('/api/me/tailor', { maxAddedSkills: 3 });
+  // the same job with "up to 3" (not "almost all"): a skill gap, nothing added
+  await alice.put('/api/me/tailor', { maxAddedSkills: 3, addMost: false });
   const three = (await alice.post(`/api/profiles/${r0.json.profile.id}/jobs`, { title: 'Senior .NET Developer', company: 'Cobalt Sea', url: 'https://www.indeed.com/viewjob?jk=res11', description: many, tailor: true })).json.match;
   assert.ok(!three.resume.added, 'nothing added');
   assert.ok(applyCheck(profile, { ...three, description: many }).blockers.some((b) => b.kind === 'skillgap'));
+  // "almost all" (the default, 2026-12-24): all but the 2 least asked-for go in, at least 3; no skill gap
+  r = await alice.put('/api/me/tailor', { maxAddedSkills: 3, addMost: true });
+  assert.equal(r.json.settings.addMost, true);
+  const most = (await alice.post(`/api/profiles/${r0.json.profile.id}/jobs`, { title: 'Senior .NET Developer', company: 'Cobalt Bay', url: 'https://www.indeed.com/viewjob?jk=res12', description: many, tailor: true })).json.match;
+  assert.equal(most.resume.addMost, true);
+  assert.ok(most.resume.added.length >= Math.max(3, missing.length - 2), `added ${most.resume.added} of ${missing}`);
+  assert.ok(!applyCheck(profile, { ...most, description: many }).blockers.some((b) => b.kind === 'skillgap'), 'no skill gap');
+  const { skillsToAdd } = await import('../src/tailor.js');
+  const ten = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'];
+  // plain names all count as important: all go in ("almost all" leaves out only minor ones)
+  assert.deepEqual([skillsToAdd(ten, 3, true).length, skillsToAdd(ten.slice(0, 4), 3, true).length, skillsToAdd(ten.slice(0, 2), 3, true).length, skillsToAdd(ten, 0, true).length, skillsToAdd(ten, 3, false).length],
+    [10, 4, 2, 0, 0]);
+  // weighed (rankedMissing): at most the 2 least important MINOR ones stay out, never an important one
+  const w = (label, n) => ({ label, w: n });
+  assert.deepEqual(skillsToAdd([w('Go', 6), w('Kafka', 1), w('AWS', 4), w('Redis', 0.25), w('Rust', 1), w('SQL', 2)], 3, true), ['Go', 'AWS', 'SQL', 'Kafka']);
+  assert.deepEqual(skillsToAdd([w('Go', 6), w('AWS', 4), w('SQL', 2), w('Docker', 3)], 3, true), ['Go', 'AWS', 'Docker', 'SQL'], 'all important: all added');
+  assert.deepEqual(skillsToAdd([w('Go', 6), w('AWS', 4), w('SQL', 2), w('Redis', 1)], 3, true), ['Go', 'AWS', 'SQL'], 'one minor: left out');
+  const { skillTerms, skillImportance } = await import('../src/skills.js');
+  assert.deepEqual(skillTerms('OAuth, OpenID Connect, or JWT'), ['OAuth', 'JWT']);
+  for (const junk of ['10+ years of experience', 'Owning product security, including authentication, access control', 'Monitoring tools', 'Incident management', 'Hiring and leading technical teams']) assert.deepEqual(skillTerms(junk), [], junk);
+  assert.deepEqual(skillTerms('Microsoft Fabric'), ['Microsoft Fabric']);
+  const imp = skillImportance({ title: 'Senior .NET Engineer' }, 'Requirements\n- 5+ years of C#\n- Kubernetes\nNice to have\n- Terraform\nWe sometimes use Redis.');
+  assert.ok(imp.get('.net') >= 6 && imp.get('c#') >= 2 && imp.get('kubernetes') >= 2, JSON.stringify([...imp]));
+  assert.ok(imp.get('terraform') < 1.5, 'nice to have = minor');
   r = await alice.put('/api/me/tailor', { maxAddedSkills: 0 });
   assert.deepEqual([r.json.settings.maxAddedSkills, r.json.settings.addMissingSkills], [0, false]);
   await alice.put('/api/me/tailor', { maxAddedSkills: 3 });
@@ -1074,7 +1097,7 @@ test('⚡ Auto apply re-check: prepared jobs follow a new number of added skills
   const { getDb } = await import('../src/store.js');
   const pr = (await alice.post('/api/profiles', { ...PROFILE, label: 'Re-check', skills: 'react, node', knownSkills: 'C#, .NET, ASP.NET Core, Azure', resumeText: RESUME })).json.profile;
   await alice.put('/api/me/keys', { anthropic: { key: '' } });
-  await alice.put('/api/me/tailor', { mode: 'rules', resume: true, maxAddedSkills: 3 });
+  await alice.put('/api/me/tailor', { mode: 'rules', resume: true, maxAddedSkills: 3, addMost: false });
   const many = `${INDEED}\nAlso required: Kubernetes, Terraform, Kafka and GraphQL.`;
   const add = async (company, jk, description) => {
     const m = (await alice.post(`/api/profiles/${pr.id}/jobs`, { title: 'Senior .NET Developer', company, url: `https://www.indeed.com/viewjob?jk=${jk}`, description, tailor: true })).json.match;

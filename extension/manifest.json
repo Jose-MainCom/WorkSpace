@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Job Collector Autofill",
-  "version": "1.4.2",
-  "description": "Fills job application forms from your Job Collector profile, attaches the tailored resume and, when you start it from Job Collector, submits company forms (Greenhouse, Lever, Ashby, Workable) for you.",
+  "version": "1.7.0",
+  "description": "Fills job application forms from your Job Collector profile, attaches the tailored resume and, when you start it from Job Collector, finds the Apply button and submits company application forms for you.",
   "minimum_chrome_version": "116",
   "icons": {
     "16": "icons/on-16.png",

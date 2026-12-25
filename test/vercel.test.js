@@ -385,10 +385,10 @@ test('another instance\'s change: only the changed jobs are fetched, not the who
   assert.deepEqual([hscans, zranges], [0, 0]);
 
   // another instance saves one job and deletes another: this one fetches just those two
-  elsewhere([{ ...unpackValue(kv.get('jc:matches').get(one.id)), status: 'saved' }], [two.id]);
+  elsewhere([{ ...unpackValue(kv.get('jc:matches').get(one.id)), status: 'skipped' }], [two.id]);
   counters();
   let now = await list();
-  assert.equal(now.find((x) => x.id === one.id).status, 'saved');
+  assert.equal(now.find((x) => x.id === one.id).status, 'skipped');
   assert.ok(!now.some((x) => x.id === two.id), 'the deletion arrived');
   assert.deepEqual([hscans, zranges], [0, 1], 'no full reload');
   assert.ok(answered < full / 20, `${answered} bytes read, the queue is ${full}`);
@@ -419,7 +419,7 @@ test('another instance\'s change: only the changed jobs are fetched, not the who
   assert.ok(hscans > 0 && zranges === 0, 'full reload');
 
   // its own write keeps an instance current: no reading afterwards
-  assert.equal((await admin.patch(`/api/matches/${one.id}`, { status: 'saved' })).status, 200);
+  assert.equal((await admin.patch(`/api/matches/${one.id}`, { status: 'skipped' })).status, 200);
   assert.ok(kv.get('jc:matches:log').get(one.id) === Number(kv.get('jc:matches:rev')), 'logged');
   counters();
   await list();

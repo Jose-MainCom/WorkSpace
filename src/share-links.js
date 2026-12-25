@@ -18,8 +18,8 @@ export const MAX_SHARE_LINKS = 500;
 export const MAX_ACTIVE_SHARES = 20;
 export const MAX_SYNCS = 20;
 // the owner's jobs a link shows: everything found except what they skipped or were rejected for
-const SHOWN = new Set(['new', 'saved', 'applied', 'interview', 'offer']);
-const FIELDS = ['title', 'company', 'url', 'companyUrl', 'location', 'workType', 'salaryMin', 'salaryMax', 'currency', 'salaryText', 'postedAt', 'platform'];
+const SHOWN = new Set(['new', 'applied', 'interview', 'offer']);
+const FIELDS = ['title', 'company', 'url', 'companyUrl', 'location', 'workType', 'salaryMin', 'salaryMax', 'currency', 'salaryText', 'postedAt', 'platform', 'logo'];
 
 const listing = (j = {}) => {
   const out = {};

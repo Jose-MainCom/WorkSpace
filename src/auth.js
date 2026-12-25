@@ -150,11 +150,25 @@ export function createApiToken(user) {
 }
 
 export function userFromToken(token) {
-  if (!/^jc_[A-Za-z0-9_-]{20,}$/.test(token || '')) return null;
+  const fox = /^jcfox_[A-Za-z0-9_-]{20,}$/.test(token || '');
+  if (!fox && !/^jc_[A-Za-z0-9_-]{20,}$/.test(token || '')) return null;
   const h = tokenHash(token);
-  return getDb().users.find((u) => u.apiTokenHash && u.apiTokenHash.length === h.length
-    && timingSafeEqual(Buffer.from(u.apiTokenHash), Buffer.from(h))) || null;
+  const field = fox ? 'foxTokenHash' : 'apiTokenHash';
+  return getDb().users.find((u) => u[field] && u[field].length === h.length
+    && timingSafeEqual(Buffer.from(u[field]), Buffer.from(h))) || null;
 }
+
+/**
+ * The desktop fox's own token (bots.js, desktop/fox): it only opens the bot routes (server.js `foxAllowed`), so the
+ * extension's API token stays as it is and a leaked fox token can't read profiles or jobs. Shown once.
+ */
+export function createFoxToken(user) {
+  const token = `jcfox_${randomBytes(24).toString('base64url')}`;
+  getDb().users.update(user.id, { foxTokenHash: tokenHash(token), foxTokenCreatedAt: new Date().toISOString() });
+  return token;
+}
+/** Is this request's Bearer token a fox token? */
+export const isFoxToken = (authHeader) => /^Bearer jcfox_/.test(String(authHeader || ''));
 
 // ---------------------------------------------------------------- login throttling
 const fails = new Map(); // key -> [timestamps]
@@ -178,7 +192,7 @@ export function publicUser(u) {
   if (!u) return null;
   const { id, email, name, company, role, status, note, createdAt, approvedAt, maxProfiles, apiTokenCreatedAt, lastLoginAt } = u;
   return {
-    id, email, name, company, role, status, note, createdAt, approvedAt, maxProfiles, hasApiToken: Boolean(u.apiTokenHash), apiTokenCreatedAt, lastLoginAt,
+    id, email, name, company, role, status, note, createdAt, approvedAt, maxProfiles, hasApiToken: Boolean(u.apiTokenHash), apiTokenCreatedAt, hasFoxToken: Boolean(u.foxTokenHash), foxTokenCreatedAt: u.foxTokenCreatedAt || null, lastLoginAt,
     hasPassword: Boolean(u.passwordHash), google: u.googleSub ? { email: u.googleEmail || '' } : null,
     gmail: u.gmail ? { email: u.gmail.email, status: u.gmail.status } : null,
     blockedSites: u.blockedSites || [],
@@ -263,7 +277,7 @@ export function ensureAdmin() {
     checkPasswordRules(password);
     return users.update(u.id, {
       role: 'admin', status: 'approved', approvedAt: new Date().toISOString(),
-      passwordHash: hashPassword(password), sessionVersion: (u.sessionVersion || 0) + 1, apiTokenHash: null,
+      passwordHash: hashPassword(password), sessionVersion: (u.sessionVersion || 0) + 1, apiTokenHash: null, foxTokenHash: null,
     });
   }
   checkPasswordRules(password);

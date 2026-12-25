@@ -117,6 +117,7 @@
     if (!host || !host.isConnected) { // the page may have rendered itself again and dropped it
       host = document.createElement('div');
       host.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483647;';
+      host.setAttribute('data-jc-panel', ''); // fill.js never looks for fields in here
       host.attachShadow({ mode: 'open' });
       document.documentElement.appendChild(host);
     }
@@ -252,9 +253,14 @@
       const cap = setTimeout(done, maxMs);
     });
   }
-  const waitForForm = async (ms) => {
+  // how sure a page has to be that the form is here: 'any' (a field), 'strict' (an application form, not a newsletter
+  // box: JCFill.formReady) or 'step' (a later step of a form the run is in: any field, or a Next / Submit button)
+  const formHere = (mode) => (mode === 'strict' ? JCFill.formReady(document)
+    : mode === 'step' ? Boolean(document.querySelector(FORM_READY)) || JCFill.formReady(document) || Boolean(submitButton() || nextButton())
+      : Boolean(document.querySelector(FORM_READY)) || JCFill.formReady(document));
+  const waitForForm = async (ms, mode = 'any') => {
     for (let t = 0; t < ms; t += 500) {
-      if (document.querySelector(FORM_READY)) return true;
+      if (formHere(mode)) return true;
       await new Promise((r) => setTimeout(r, 500));
     }
     return false;
@@ -277,19 +283,35 @@
       return;
     }
     state.cfg = cfg.data;
-    const auto = !manual && window.top === window ? cfg.data.auto : null; // this tab is a 🤖 run's current job
+    const top = window.top === window;
+    // this tab is a 🤖 run's current job (a frame takes part only when the form is in it: a company page that embeds
+    // its Greenhouse / Lever… form)
+    const auto = manual ? null : cfg.data.auto;
     if (auto && sessionStorage.getItem(AUTO_FLAG)) return; // the page after Submit: afterSubmit() is watching it
     if (!manual && !cfg.data.autoFill && !auto) { signal('ready', 'application site: click the light bulb to fill it'); return; }
-    if (!(await waitForForm(manual ? 3000 : 15000)) && !(auto && await openForm())) {
+    if (auto) {
+      // a later step of a form the run is in (the site loaded a new page for it): any field or button counts
+      const inForm = sessionStorage.getItem(STEP_FLAG) === auto.matchId;
+      if (!(await waitForForm(top ? 8000 : 15000, inForm ? 'step' : 'strict'))) {
+        if (!top) return; // a frame without the form: nothing for it to do
+        // a person would look for the Apply button: the job's page first, the form one or more clicks away
+        const r = await toTheForm(auto);
+        if (r !== 'form') return; // left for the person, gone to the next page (its own content script goes on) or a frame
+      }
+      if (JCFill.accountWall(document)) {
+        stopFor(auto, 'This site wants you to sign in or create an account before applying. Job Collector never signs in or creates accounts for you: finish this one here.');
+        return;
+      }
+    } else if (!(await waitForForm(manual ? 3000 : 15000))) {
       if (manual) panel('<p>No application form on this page yet. Click the site\'s Apply button, then "Fill this page" again.</p>', 'noform', 'no application form here yet');
       else signal('noform', 'application site: no form on this page yet');
-      if (auto) stopFor(auto, 'No application form on this page (the job may be closed).');
       return;
     }
     signal('working');
     await settled(); // let the page finish rendering itself first: what's filled before is lost
     try {
-      const look = await send({ type: 'lookup', url: location.href, match: auto?.matchId, title: document.title });
+      // a job sent here from the dashboard ("▶ Open & fill" on a run's "needs you" job): filled as that job
+      const look = await send({ type: 'lookup', url: location.href, match: auto?.matchId || state.helpFor, title: document.title });
       if (!look.ok) {
         if (manual || look.status !== 404) panel(`<p class="${look.status === 404 ? 'warn' : 'bad'}">${esc(look.error)}</p>`, look.status === 404 ? 'noform' : 'error', look.error);
         else signal('ready', look.error);
@@ -315,13 +337,23 @@
       state.asked = new Set();
       // something filled now that must still be on the page afterwards (else the page rendered itself again)
       const marker = document.querySelector('input[type="file"], input[type="email"], form');
-      state.report = JCFill.fillPage(document, look.data, files);
+      // step by step, as a person would: one field at a time, the page gets a moment to react to each (fields that
+      // show up after an answer, "If yes…" boxes, a state list after the country)
+      const pace = auto ? 90 : 140;
+      const onStep = (el) => { if (!auto && el?.scrollIntoView) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); };
+      state.report = await JCFill.fillPageSlow(document, look.data, files, { pace, onStep });
       showReport();
       watchButtons();
-      await JCFill.fillCombos(document, look.data, state.report); // dropdowns: one menu at a time
+      await settled(4000, 700);
+      addReport(await JCFill.fillPageSlow(document, look.data, { ...files, attached: state.report.files.length > 0 }, { pace, onStep }));
+      showReport();
+      await JCFill.fillCombos(document, look.data, state.report, { pace: 150 }); // dropdowns: one menu at a time
+      state.report.todo = JCFill.requiredLeft(document);
       showReport();
       await smartFill();
+      await smartFill(); // questions that appeared after the first answers
       await checkUploads();
+      if (!auto) focusFirstGap();
       // the page replaced its form meanwhile (late rendering): fill it again, at most twice
       await sleep(1500);
       if (marker && !marker.isConnected && (state.redone = (state.redone || 0) + 1) <= 2) {
@@ -388,9 +420,16 @@
     return r.width > 20 && r.height > 20 && st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity) > 0.1;
   };
   const anyShown = (sel) => [...document.querySelectorAll(sel)].some(shown);
-  const report = (auto, status, reason = '') => send({ type: 'auto-result', id: auto.matchId, status, reason });
+  const report = (auto, status, reason = '') => send({ type: 'auto-result', id: auto.matchId, status, reason, url: location.href });
   const say = (html) => (state.data ? showReport(html) : panel(html));
+  /** A job not to send at all (the same job applied to before): the run notes it and goes on; the tab closes. */
+  function skipFor(auto, reason) {
+    sessionStorage.removeItem(STEP_FLAG);
+    say(`<div class="m"><b>🤖 Skipped:</b> ${esc(reason)}</div>`);
+    return report(auto, 'skipped', reason);
+  }
   function stopFor(auto, reason) {
+    sessionStorage.removeItem(STEP_FLAG);
     say(`<div class="bad"><b>🤖 Left for you:</b> ${esc(reason)}</div><div class="m">Finish this application here and click Submit. Job Collector goes on with the next job.</div>`);
     return report(auto, 'needs', reason);
   }
@@ -424,21 +463,111 @@
     : `The CAPTCHA wasn't solved within ${WAIT_MINUTES} minutes.`));
   function applied(auto) {
     sessionStorage.removeItem(AUTO_FLAG);
+    sessionStorage.removeItem(STEP_FLAG);
     panel('<p class="ok">🤖 ✓ Application sent. Marked applied in Job Collector; going on with the next job.</p>', 'applied');
     return report(auto, 'applied');
   }
 
-  // some job pages show the form only after their own "Apply" button
-  async function openForm() {
-    const b = [...document.querySelectorAll('a, button')].find((x) => shown(x) && /^\s*apply( for this (job|position|role)| now)?\s*$/i.test(x.textContent || ''));
-    if (!b) return false;
-    b.click();
-    return waitForForm(10000);
+  // ------------------------------------------------------------ 🤖 getting to the form, as a person would
+  // The job's link is often its description page (the company's careers site, Himalayas…): the form is behind an
+  // "Apply" button, sometimes a page or two further ("Apply" -> "Apply manually"). The run looks at the buttons and
+  // links like a person: the one that says Apply (not "Apply with LinkedIn", "Save", "Share", "Sign in"…), main
+  // content before the header and footer, a link to an application system first. Links are followed in this tab;
+  // a page that opens a new tab hands the run over to it (background.js). Never onto a job board, never a sign-in.
+  const STEP_FLAG = 'jc-auto-step'; // this job's form continues on the next page (Next / Continue)
+  const APPLY_TEXT = /^(apply|apply now|apply (for|to) (this|the) (job|position|role|opening|vacancy|posting)( now)?|apply (online|here|today)|start (your |my |an |the )?application|begin (your |the )?application|start applying|i'?m interested|i am interested|apply on (the )?(company'?s? )?(site|website|career site)|continue to (the )?application|go to (the )?application|apply manually|apply without (an )?account|submit (your |a |my )?(resume|cv)|quick apply|easy apply)$/i;
+  const NOT_APPLY = /linked ?in|indeed|glassdoor|zip ?recruiter|\bseek\b|xing|facebook|google|twitter|later|\bsave|share|e-?mail|friend|refer|alert|similar|filter|sign ?in|log ?in|register|create (an )?account|withdraw|how to apply|applied\b|status|track|autofill|use my last|cancel|close/i;
+  const ATS_LINK = /(^|\.)(greenhouse\.io|lever\.co|ashbyhq\.com|workable\.com|smartrecruiters\.com|recruitee\.com|bamboohr\.com|breezy\.hr|applytojob\.com|teamtailor\.com|pinpointhq\.com|myworkdayjobs\.com|rippling\.com|jobvite\.com|icims\.com|taleo\.net|successfactors\.(com|eu)|oraclecloud\.com|gem\.com|dover\.com|paylocity\.com|ultipro\.com|freshteam\.com|zohorecruit\.com|personio\.(com|de)|comeet\.com)$/i;
+  const hostOf = (u) => { try { return new URL(u, location.href).hostname; } catch { return ''; } };
+  const labelOf = (el) => (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('title') || '')
+    .replace(/[^\p{L}\p{N}'&\s]+/gu, ' ').replace(/\s+/g, ' ').trim();
+  // a button or link a person can see and click (shown() is for CAPTCHA boxes: at least 20 px)
+  const clickable = (el) => {
+    const r = el.getBoundingClientRect();
+    const st = getComputedStyle(el);
+    return r.width > 2 && r.height > 2 && st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity) > 0.1;
+  };
+  const samePage = (href) => { try { const u = new URL(href, location.href); return u.origin === location.origin && u.pathname === location.pathname && u.search === location.search; } catch { return true; } };
+  /** The page's Apply buttons and links, best first: [{ el, label, href, score }]. */
+  function applyButtons(tried = new Set()) {
+    const out = [];
+    for (const el of JCFill.deepAll(document, 'a[href], button, [role="button"], [role="link"], input[type="button"], input[type="submit"]')) {
+      if (tried.has(el) || host?.contains(el) || el.disabled || el.getAttribute('aria-disabled') === 'true' || !clickable(el)) continue;
+      // a Submit inside a form that already has fields is that form's own button, never a way in
+      if (el.type === 'submit' && el.form && [...el.form.elements].some((x) => /^(INPUT|TEXTAREA|SELECT)$/.test(x.tagName) && x.type !== 'hidden')) continue;
+      const label = labelOf(el);
+      if (!label || label.length > 60 || NOT_APPLY.test(label)) continue;
+      const href = el.tagName === 'A' ? el.href : '';
+      // "Apply for this job" = 10; "Apply for this job at Acme" (it starts with one) = 9; "Apply to the Berlin office" = 6
+      const words = label.split(' ');
+      let score = APPLY_TEXT.test(label) ? 10 : words.slice(0, 6).some((_, i) => i && APPLY_TEXT.test(words.slice(0, i).join(' '))) && words.length <= 10 ? 9
+        : /^apply\b/i.test(label) && words.length <= 6 ? 6 : 0;
+      if (!score && href && /\/(apply|application|job_app)\b|applytojob/i.test(href) && label.split(' ').length <= 4) score = 4;
+      if (!score) continue;
+      if (href && ATS_LINK.test(hostOf(href))) score += 3;
+      if (el.closest('nav, header, footer, [role="navigation"], [role="banner"], [role="contentinfo"]')) score -= 3;
+      if (el.closest('main, article, [role="main"]')) score += 1;
+      if (/primary|cta|apply/i.test(String(el.className || ''))) score += 1;
+      out.push({ el, label, href, score });
+    }
+    return out.sort((a, b) => b.score - a.score);
+  }
+  /** A visible frame that holds the form (a company page embedding its Greenhouse / Lever… form). */
+  const frameForm = () => [...document.querySelectorAll('iframe')].some((f) => {
+    const r = f.getBoundingClientRect();
+    return r.width > 250 && r.height > 200 && (ATS_LINK.test(hostOf(f.src)) || /apply|application|job_app|embed/i.test(f.src || ''));
+  });
+  /**
+   * From the job's page to its form: 'form' (it's on this page now), 'left' (another page is loading: its content
+   * script carries on), 'frame' (the form is in a frame: that frame's script fills it) or 'stop' (left for the person).
+   */
+  async function toTheForm(auto) {
+    if (frameForm()) { await sleep(4000); if (frameForm()) { signal('working', 'the form is in a frame on this page'); return 'frame'; } }
+    const tried = new Set();
+    for (let i = 0; i < 4; i++) {
+      if (JCFill.accountWall(document)) {
+        await stopFor(auto, 'This site wants you to sign in or create an account before applying. Job Collector never signs in or creates accounts for you: finish this one here.');
+        return 'stop';
+      }
+      const [c] = applyButtons(tried);
+      if (!c) break;
+      tried.add(c.el);
+      const to = c.href && /^https?:/i.test(c.href) && !samePage(c.href) ? c.href : '';
+      if (to && JCFill.AUTO_BLOCKED.test(hostOf(to))) {
+        await stopFor(auto, `The Apply button leads to ${hostOf(to)}: apply there yourself (Job Collector doesn't apply on job boards).`);
+        return 'stop';
+      }
+      const hop = await send({ type: 'auto-hop', id: auto.matchId, from: location.href, to, label: c.label });
+      if (!hop.ok || !hop.data?.go) {
+        await stopFor(auto, hop.data?.why || hop.error || 'The run couldn\'t go on to the next page.');
+        return 'stop';
+      }
+      panel(`<p>🤖 Clicking <b>${esc(c.label)}</b> to get to the application form…</p>`, 'working', 'finding the application form');
+      if (to) { location.assign(to); return 'left'; } // this tab, also for links that open a new one
+      const url = location.href;
+      c.el.click();
+      if (await waitForForm(10000, 'strict')) return 'form';
+      // a new tab took over (the run goes on there) or the page is moving on
+      const still = await send({ type: 'config' });
+      if (!still.data?.auto || location.href !== url) return 'left';
+      if (frameForm()) return 'frame';
+    }
+    await stopFor(auto, tried.size ? `Clicked "${[...tried].map(labelOf)[0]}" but no application form showed up: finish this one here.`
+      : 'No application form or Apply button on this page (the job may be closed).');
+    return 'stop';
+  }
+  // multi-step forms: "Next", "Continue", "Save and continue", "Review"… (never Submit)
+  const NEXT = /^(next|next step|next page|continue|save (and|&) continue|save (and|&) next|continue to (the )?(next step|review)|review( (my |your )?application)?|proceed|go to (the )?next step)$/i;
+  function nextButton() {
+    const ok = (b) => clickable(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && !host?.contains(b);
+    return JCFill.deepAll(document, 'button, input[type="submit"], input[type="button"], [role="button"]').filter(ok).find((b) => NEXT.test(labelOf(b))) || null;
   }
   function submitButton() {
-    const ok = (b) => shown(b) && !b.disabled && !host?.contains(b);
+    const ok = (b) => clickable(b) && !b.disabled && !host?.contains(b);
     const label = (b) => `${b.textContent || ''} ${b.value || ''} ${b.getAttribute('aria-label') || ''}`.trim();
-    const all = [...document.querySelectorAll('button, input[type="submit"]')].filter(ok);
+    // "Next" is a step, not Submit; an "Apply" button outside a form with fields opens the form (a <button> is type submit)
+    const entry = (b) => APPLY_TEXT.test(labelOf(b)) && !(b.form && [...b.form.elements].some((x) => /^(INPUT|TEXTAREA|SELECT)$/.test(x.tagName) && x.type !== 'hidden' && x.getClientRects().length));
+    const all = JCFill.deepAll(document, 'button, input[type="submit"]').filter(ok).filter((b) => !NEXT.test(labelOf(b)) && !entry(b));
     return all.find((b) => b.type === 'submit' && /submit|send|apply/i.test(label(b)))
       || all.find((b) => /^(submit( (your )?application)?|send application|apply|submit & apply)$/i.test(label(b)))
       || all.find((b) => b.type === 'submit' && b.closest('form')?.querySelector('input[type="file"], input[type="email"]'));
@@ -459,29 +588,61 @@
     });
   }
 
+  /** The first required question still open: brought into view (and focused) for the person. */
+  function focusFirstGap() {
+    if (!state.report?.todo?.length) return;
+    // fill.js outlines them orange
+    const box = [...document.querySelectorAll('[style*="outline"]')].find((x) => /245,\s*158,\s*11|#f59e0b/i.test(x.style.outline || ''));
+    if (!box) return;
+    const el = box.matches('input, textarea, select, [contenteditable], [role="combobox"], button') ? box
+      : box.querySelector('input:not([type="hidden"]), textarea, select, [contenteditable="true"], [role="combobox"], button') || box;
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    try { el.focus({ preventScroll: true }); } catch { /* not focusable */ }
+  }
   /** Fills again (questions that show up later, and the saved answers for them); the report adds up. */
   async function refill(files) {
-    const more = JCFill.fillPage(document, state.data, { ...files, attached: state.report.files.length > 0 });
-    await JCFill.fillCombos(document, state.data, more);
+    const more = await JCFill.fillPageSlow(document, state.data, { ...files, attached: state.report.files.length > 0 }, { pace: 90 });
+    await JCFill.fillCombos(document, state.data, more, { pace: 150 });
     state.report = { ...more, filled: [...state.report.filled, ...more.filled], learned: [...state.report.learned, ...more.learned], files: [...state.report.files, ...more.files] };
     showReport();
     await smartFill();
     await checkUploads();
   }
-  /** Why the form can't be sent yet ('' = it can). */
-  function notReady() {
+  /** Why the form (this step of it, with `step`) can't be sent yet ('' = it can). */
+  function notReady(step = false) {
     if (state.report.todo.length) return `${state.report.todo.length} required question${state.report.todo.length === 1 ? '' : 's'} it couldn't answer (orange outline). Your answers are remembered for next time.`;
     if (JCFill.asksResume(document) && !JCFill.attached(document, state.files?.resume?.name)) return 'The resume couldn\'t be attached to this form.';
-    if (!submitButton()) return 'No Submit button found.';
+    if (!submitButton() && !(step && nextButton())) return 'No Submit button found.';
     return '';
   }
+  const MAX_STEPS = 8;
 
   async function autoSubmit(auto, files) {
     if (state.data.match.id !== auto.matchId || state.data.guess) return stopFor(auto, 'This page doesn\'t match the queued job.');
     // never a second application: marked applied (by hand, another run or another tab) since the run started
-    if (!['new', 'saved'].includes(state.data.match.status)) return stopFor(auto, `Already marked ${state.data.match.status} in Job Collector: not sent again.`);
+    const dup = state.data.match.dupOf;
+    if (dup) return skipFor(auto, `The same job as one you already applied to (${dup.title}${dup.company ? ` at ${dup.company}` : ''}): skipped, not sent again.`);
+    if (state.data.match.status !== 'new') return stopFor(auto, `Already marked ${state.data.match.status} in Job Collector: not sent again.`);
     await sleep(2000); // questions that show up after the resume is attached
-    await refill(files);
+    // a form in steps: each one filled and checked, then "Next" (a step that loads a new page goes on there)
+    for (let step = 1; ; step++) {
+      await refill(files);
+      if (JCFill.accountWall(document)) return stopFor(auto, 'This site wants you to sign in or create an account before applying. Job Collector never signs in or creates accounts for you: finish this one here.');
+      const why = notReady(true);
+      if (why) return stopFor(auto, why);
+      if (submitButton()) break;
+      const nb = nextButton();
+      if (!nb || step >= MAX_STEPS) return stopFor(auto, step >= MAX_STEPS ? `Still no Submit button after ${MAX_STEPS} steps: finish this one here.` : 'No Submit button found.');
+      sessionStorage.setItem(STEP_FLAG, auto.matchId);
+      say(`<div class="ok"><b>🤖 Step ${step} filled.</b> Going on to the next one…</div>`);
+      state.autoClick = true; // our own click: not the person's (watchButtons)
+      nb.click();
+      state.autoClick = false;
+      await sleep(1500);
+      await settled(8000, 800);
+      if (invalid().length) return stopFor(auto, 'The site flagged some answers on this step: fix them in this tab and go on.');
+      markSeen();
+    }
     const why = notReady();
     if (why) return stopFor(auto, why);
     let secs = auto.countdown;
@@ -695,7 +856,10 @@
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
-    if (msg?.type === 'jc-fill') { run(true); reply({ ok: true }); }
+    if (msg?.type === 'jc-fill') {
+      if (msg.matchId) state.helpFor = String(msg.matchId); // the dashboard sent this job's "needs you" here
+      run(true); reply({ ok: true });
+    }
     // a button in the sidebar (sent to the frame that holds the form)
     if (msg?.type === 'jc-act' && lastHtml) { act(msg.act, {}); reply({ ok: true }); }
     // floating: the toolbar icon was clicked (only the frame that has the report answers)

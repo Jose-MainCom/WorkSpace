@@ -17,6 +17,7 @@
   .view { font-weight: 400; display: flex; gap: 8px; align-items: flex-start; margin: 0; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; cursor: pointer; }
   .view:has(input:checked) { border-color: #4f46e5; background: #eef2ff; }
   .view input { margin-top: 4px; } .view .hint { display: block; }
+  .sites { margin: 14px 0; padding: 10px 12px; border: 1px solid #c7d2fe; border-radius: 8px; background: #f5f7ff; } .sites p { margin: 0 0 6px; }
 </style>
 </head>
 <body>
@@ -53,9 +54,16 @@
     <h2 style="font-size:16px;margin-top:22px">🤖 Applying automatically</h2>
     <p class="hint">Started from Job Collector (Review &amp; apply → Auto apply → 🤖 Start applying). One job at a time, the
       company's application form opens in a background tab, is filled, gets the tailored resume and is submitted after a
-      countdown you can stop. Only Greenhouse, Lever, Ashby and Workable forms. A form with a CAPTCHA, a question it can't
-      answer or an error is left open for you. Never on LinkedIn, Indeed, ZipRecruiter, Glassdoor or Dice. Applications go
-      out under your name: check the profile and the tailored resumes first.</p>
+      countdown you can stop. A form with a CAPTCHA, a question it can't answer, a sign-in or an error is left open for
+      you. Never on LinkedIn, Indeed, ZipRecruiter, Glassdoor, Dice, Lensa or Jobright. Applications go out under your
+      name: check the profile and the tailored resumes first.</p>
+    <div class="sites">
+      <p><b>Career sites</b> <span id="sitesState" class="hint"></span></p>
+      <p class="hint">Without this, only Greenhouse, Lever, Ashby and Workable forms are sent for you. Allowed, the extension
+        also opens the job's own page (the company's careers site, Himalayas…), clicks its <b>Apply</b> button like you
+        would (a few pages at most), goes through the form's steps and submits it. It never signs in or creates accounts.</p>
+      <button type="button" class="sec" id="sites">Allow career sites</button>
+    </div>
     <label for="dailyLimit">At most this many applications a day</label>
     <input type="number" id="dailyLimit" min="1" max="200" step="1">
     <label for="countdown">Seconds to stop it before each Submit</label>

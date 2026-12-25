@@ -29,7 +29,7 @@
 import { atsFor, atsFit, atsKeywords, roleWords, resumeTitles } from './ats-score.js';
 import { titleWords } from './titles.js';
 import { detectWorkType, parseSalary, payRange, platformOf, decodeEntities, normalizeUrl } from './normalize.js';
-import { jobSkills, jobFit, candidateFrom, skillInfo, requiredYears, sections, readResume, canonicalSkill } from './skills.js';
+import { jobSkills, jobFit, candidateFrom, skillInfo, requiredYears, sections, readResume, canonicalSkill, skillImportance, skillTerms, MINOR_SKILL } from './skills.js';
 import { resumePlainText, contactOf } from './resume-doc.js';
 import { renderCoverLetter } from './profiles.js';
 import { UserError } from './options.js';
@@ -66,7 +66,7 @@ const LENGTHS = { short: '130-180 words', medium: '180-280 words', long: '280-38
 const TONES = { professional: 'professional and warm', friendly: 'friendly and conversational', confident: 'confident and direct', formal: 'formal and polished' };
 export const DEFAULT_TAILOR = {
   mode: 'auto', provider: '', model: '', effort: 'auto', length: 'medium', tone: 'professional', instructions: '', serverKey: true, autoTailor: true,
-  resume: true, resumeInstructions: '', addMissingSkills: true, maxAddedSkills: 3, resumeMode: 'builtin',
+  resume: true, resumeInstructions: '', addMissingSkills: true, maxAddedSkills: 3, resumeMode: 'builtin', addMost: true,
 };
 // How the AI tailors the resume (Settings → Tailor → Tailored resume):
 //   builtin        the built-in senior-engineer style guide, the person's instructions on top, missing skills as set
@@ -87,6 +87,61 @@ export const SKILL_GAP = 4;
 export const MAX_ADDED_SKILLS = 10;
 /** The missing-skill count that makes a skill gap, for a resume tailored with this add limit. */
 export const skillGapAt = (addLimit = 0) => Math.max(SKILL_GAP, (Number(addLimit) || 0) + 1);
+// "Almost all" (2026-12-24 user request: "Tailor still misses skills the job description needs. If it needs too many,
+// leave only 2 and fill almost all"): `addMost` (default on) adds every missing skill when there are few (up to the
+// limit), and when there are more, all but at most KEEP_OUT MINOR ones (2026-12-25: "you should not fill the 1-2 skills
+// that aren't important for that role": skillImportance < MINOR_SKILL = named once in passing / only as nice-to-have);
+// a job whose missing skills all matter gets them all (≤ MAX_FILL); no skill gap then.
+export const KEEP_OUT = 2;
+export const MAX_FILL = 15;
+/**
+ * The missing skills that go on the tailored resume under this limit / mode, most important first. `missing`:
+ * rankedMissing's [{ label, w }] (or plain names, each counted as important).
+ */
+export function skillsToAdd(missing, limit, addMost = false) {
+  const items = missing.map((x, i) => (typeof x === 'string' ? { label: x, w: 2, i } : { label: x.label, w: x.w ?? 2, i }));
+  const m = items.length;
+  if (!limit || !m) return [];
+  const names = (list) => list.map((x) => x.label);
+  if (addMost) {
+    const sorted = [...items].sort((a, b) => b.w - a.w || a.i - b.i);
+    const minor = sorted.filter((x) => x.w < MINOR_SKILL);
+    const out = new Set(minor.slice(-KEEP_OUT)); // the least important minor ones (at most two)
+    return names(sorted.filter((x) => !out.has(x)).slice(0, MAX_FILL));
+  }
+  if (m <= limit) return names(items);
+  return m < skillGapAt(limit) ? names(items.slice(0, limit)) : [];
+}
+/**
+ * Missing skills, most important first: [{ label, w }]. The posting's catalog skills the profile and resume don't show
+ * (nice-to-haves and the other choices of an "X or Y" the person has left out, as the ATS match does), weighed by
+ * skillImportance; then the AI's / the fit's missing lists, reduced to skill names (never sentences: skillTerms), a
+ * catalog skill weighed the same way, another name 2 when the posting names it, else 1 (minor).
+ */
+export function rankedMissing(match, profile, description = '') {
+  const have = profileSkills(profile);
+  const job = match.job || {};
+  const desc = description || match.description || job.description || '';
+  const kws = atsKeywords(job, desc, { have }).filter((k) => k.kind === 'skill');
+  const imp = skillImportance(job, desc);
+  const text = `${job.title || ''}\n${(job.tags || []).join(' ')}\n${String(desc).replace(/<[^>]*>/g, ' ')}`.toLowerCase();
+  const seen = new Set();
+  const out = [];
+  const push = (label, w) => {
+    const key = canonicalSkill(label);
+    if (!label || have.has(key) || seen.has(key)) return;
+    seen.add(key);
+    out.push({ label, w, i: out.length });
+  };
+  for (const k of kws) push(k.label, imp.get(k.key) ?? (k.weight || 1));
+  for (const raw of missingSkillsOf(match, profile)) {
+    for (const t of skillTerms(raw)) {
+      const key = canonicalSkill(t);
+      push(t, imp.get(key) ?? (text.includes(t.toLowerCase()) ? 2 : 1));
+    }
+  }
+  return out.sort((a, b) => b.w - a.w || a.i - b.i).slice(0, 20).map(({ label, w }) => ({ label, w }));
+}
 /** The skills a tailored job asks for that the profile doesn't show (AI's list + the fit's), case-insensitive, unique. */
 export function missingSkillsOf(match, profile = null) {
   const seen = new Set();
@@ -129,6 +184,7 @@ export function tailorSettings(user) {
   const s = { ...DEFAULT_TAILOR, ...(user?.tailor || {}) };
   // saved before the number existed: the old on/off box decides (off = 0)
   if (user?.tailor && user.tailor.maxAddedSkills === undefined) s.maxAddedSkills = user.tailor.addMissingSkills === false ? 0 : DEFAULT_TAILOR.maxAddedSkills;
+  s.addMost = s.addMost !== false;
   return { ...s, mode: MODE_ALIAS[s.mode] || s.mode };
 }
 
@@ -163,7 +219,7 @@ export function validateTailorSettings(input = {}, old = {}) {
     instructions: String(v.instructions ?? '').replace(/\r/g, '').trim().slice(0, 1000),
     resumeInstructions, resumeMode,
     serverKey: yes(v.serverKey), autoTailor: yes(v.autoTailor), resume: yes(v.resume),
-    maxAddedSkills: maxAdded, addMissingSkills: maxAdded > 0,
+    maxAddedSkills: maxAdded, addMissingSkills: maxAdded > 0, addMost: v.addMost !== false && v.addMost !== 'false',
   };
 }
 
@@ -1020,7 +1076,7 @@ const ADDED_LINE = /^Added .+ to the skills: /;
  * skills added before are taken out, then up to `limit` missing skills go in, as tailorMatch does. Null when the
  * resume stays the same (or there is none). No AI call: the rest of the resume is kept as it is.
  */
-export function withSkillLimit(match, profile, limit) {
+export function withSkillLimit(match, profile, limit, { addMost = false } = {}) {
   const r = match?.resume;
   if (!r?.doc) return null;
   const lim = Math.max(0, Math.min(Number(limit) || 0, MAX_ADDED_SKILLS));
@@ -1029,11 +1085,11 @@ export function withSkillLimit(match, profile, limit) {
   doc.skills = (doc.skills || []).map((g) => ({ ...g, items: (g.items || []).filter((s) => !was.includes(String(s).toLowerCase())) }))
     .filter((g) => g.items.length);
   const { added, ...rest } = r;
-  let next = { ...rest, doc, text: resumePlainText(doc), changes: (r.changes || []).filter((c) => !ADDED_LINE.test(c)), addLimit: lim };
-  const missing = missingSkillsOf(match, profile);
-  if (lim && missing.length && missing.length < skillGapAt(lim)) next = addSkills(next, missing.slice(0, lim), match.job?.title || '');
+  let next = { ...rest, doc, text: resumePlainText(doc), changes: (r.changes || []).filter((c) => !ADDED_LINE.test(c)), addLimit: lim, addMost: Boolean(addMost && lim) };
+  const add = skillsToAdd(rankedMissing(match, profile), lim, addMost);
+  if (add.length) next = addSkills(next, add, match.job?.title || '');
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-  if (same((next.added || []).map((s) => s.toLowerCase()), was) && (r.addLimit ?? null) === lim) return null;
+  if (same((next.added || []).map((s) => s.toLowerCase()), was) && (r.addLimit ?? null) === lim && Boolean(r.addMost) === next.addMost) return null;
   return next;
 }
 
@@ -1406,12 +1462,11 @@ Never invent experience, employers, degrees, numbers or skills that the profile 
   // tailored resume. More than that (and 4+) = a skill gap: nothing added, the check alerts (apply-check.js).
   // a higher ATS match without claiming anything new (not with "only my prompt": the prompt decides)
   if (resume && plan.settings.resumeMode !== 'prompt') resume = atsBoost(resume, profile, { ...old, ...jobPatch, description });
-  const missing = missingSkillsOf({ tailored, job: jobPatch }, profile);
   const limit = addedSkillLimit(plan.settings);
-  if (resume) resume = { ...resume, addLimit: limit };
-  if (resume && limit && missing.length && missing.length < skillGapAt(limit)) {
-    resume = addSkills(resume, missing.slice(0, limit), old.title);
-  }
+  const addMost = Boolean(plan.settings.addMost && limit);
+  if (resume) resume = { ...resume, addLimit: limit, addMost };
+  const toAdd = skillsToAdd(rankedMissing({ tailored, job: { ...old, ...jobPatch }, description }, profile, description), limit, addMost);
+  if (resume && toAdd.length) resume = addSkills(resume, toAdd, old.title);
   if (resume?.engine === 'rules' && plan.settings.resumeInstructions) notes.push(`Your resume ${promptMode(plan.settings) ? 'prompt needs' : 'instructions need'} an AI service (Settings → Tailor): the built-in rules only reorder the skills.`);
   if (!pasted && !loaded?.description) notes.push(`Only the listing's short snippet was available. ${loaded?.why || 'Paste the full description for a better letter and resume.'}`);
   const done = { ...tailored, at: new Date().toISOString() };
@@ -1449,7 +1504,7 @@ export async function tailorPendingMatches({ deadline = Infinity, max = 5 } = {}
     if (done >= max || deadline - Date.now() < 60_000) break;
     const user = users.get(m.userId);
     const profile = profiles.get(m.profileId);
-    if (!user || user.status !== 'approved' || !profile || !['new', 'saved'].includes(m.status)) {
+    if (!user || user.status !== 'approved' || !profile || m.status !== 'new') {
       matches.update(m.id, { tailorPending: null });
       continue;
     }

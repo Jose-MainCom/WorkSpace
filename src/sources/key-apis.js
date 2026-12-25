@@ -10,7 +10,7 @@
 //              is scraped by Apify, paid from the Apify account's credit; see below).
 
 import { getJson, sleep } from './http.js';
-import { detectWorkType, parseSalary, toNum, decodeEntities, relativeDate, boardJobKey } from '../normalize.js';
+import { detectWorkType, parseSalary, toNum, decodeEntities, relativeDate, boardJobKey, logoOf } from '../normalize.js';
 import { apiKey, isOwnKey, usage } from './keys.js';
 import { searchTerms } from '../titles.js';
 
@@ -362,6 +362,7 @@ export function mergeCopies(jobs) {
       ...(keep.salaryMin == null && keep.salaryMax == null && (other.salaryMin != null || other.salaryMax != null) && { salaryMin: other.salaryMin, salaryMax: other.salaryMax, salaryText: other.salaryText }),
       ...(!keep.postedAt && other.postedAt && { postedAt: other.postedAt }),
       ...(!keep.company && other.company && { company: other.company }),
+      ...(!keep.logo && other.logo && { logo: other.logo }),
       ...(!keep.location && other.location && { location: other.location }),
       viaAlso: [...new Set([...(keep.viaAlso || []), other.via, ...(other.viaAlso || [])])].filter((v) => v && v !== keep.via),
     };
@@ -442,7 +443,9 @@ export const apify = {
     if (!items.length && errors.length) throw new Error(errors.join('; '));
     // the same job from several actors -> one (mapped here, so the copies can be compared; map() passes them through)
     const mapped = [];
-    for (const j of items) { try { mapped.push(apifyMap(j)); } catch { /* an item without title or link */ } }
+    for (const j of items) {
+      try { const job = apifyMap(j); const logo = !job.logo && logoOf(j); mapped.push(logo ? { ...job, logo } : job); } catch { /* an item without title or link */ }
+    }
     const { jobs, merged } = mergeCopies(mapped);
     const sites = [...new Set(actors.map((a) => APIFY_JOB_ACTORS[KEY_OF[a]].site))].map((s) => APIFY_SITE_NAME[s] || s).join(' + ');
     const note = [`${sites} via Apify (${parts.join(', ')})`, merged ? `${merged} duplicate${merged === 1 ? '' : 's'} merged → ${jobs.length} jobs` : '',

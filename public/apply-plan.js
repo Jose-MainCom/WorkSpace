@@ -10,7 +10,7 @@
 // (→ status "skipped"; the server keeps the status before, so it can be undone).
 (() => {
   const SOFT = new Set(['skills', 'shortdesc']); // notes, not reasons (apply-check.js SOFT_WARNINGS)
-  const OPEN = new Set(['new', 'saved']);
+  const OPEN = new Set(['new']);
 
   /** The reasons of a job still to confirm (one per kind). */
   function toConfirm(m) {

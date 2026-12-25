@@ -56,10 +56,11 @@ async function setup(label, text = CSV) {
   return { p, by: (company) => list.find((x) => x.job.company === company) };
 }
 
-test('mark many jobs applied at once (new, saved, skipped), then undo puts each one back', async () => {
+test('mark many jobs applied at once (new, skipped), then undo puts each one back', async () => {
   const { p, by } = await setup('Mark');
   const [acme, birch, cedar, dune] = ['Acme', 'Birch', 'Cedar', 'Dune'].map(by);
-  await alice.patch(`/api/matches/${birch.id}`, { status: 'saved' });
+  // no "Saved" stage any more (2026-12-24): an old page's 'saved' means New
+  assert.equal((await alice.patch(`/api/matches/${birch.id}`, { status: 'saved' })).json.match.status, 'new');
   await alice.post(`/api/profiles/${p.id}/skip`, { ids: [cedar.id] });
   await alice.patch(`/api/matches/${dune.id}`, { status: 'interview' });
   const url = `/api/profiles/${p.id}/applied`;
@@ -78,8 +79,18 @@ test('mark many jobs applied at once (new, saved, skipped), then undo puts each 
 
   r = await alice.post(url, { ids: [acme.id, birch.id, cedar.id], undo: true });
   assert.deepEqual(r.json.ids.length, 3);
-  assert.deepEqual([acme, birch, cedar].map((x) => m.get(x.id).status), ['new', 'saved', 'skipped']);
+  assert.deepEqual([acme, birch, cedar].map((x) => m.get(x.id).status), ['new', 'new', 'skipped']);
   assert.equal(m.get(acme.id).appliedAt ?? null, null, 'the date set by the mark goes with the undo');
+
+  // jobs stored in the old "Saved" stage go back to New (and so does an undo that would have put one there)
+  const { savedToNew } = await import('../src/cleanup.js');
+  m.update(acme.id, { status: 'saved' });
+  m.update(birch.id, { status: 'skipped', skippedFrom: 'saved' });
+  assert.equal(savedToNew(), 2);
+  assert.deepEqual([m.get(acme.id).status, m.get(birch.id).skippedFrom], ['new', 'new']);
+  assert.equal(savedToNew(), 0, 'once');
+  const view = (await alice.get(`/api/profiles/${p.id}`)).json.profile;
+  assert.equal(view.counts.saved ?? 0, 0);
 });
 
 test('the extension\'s PATCH with `from` only moves a job still to apply to', async () => {

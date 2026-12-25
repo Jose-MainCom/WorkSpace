@@ -24,6 +24,8 @@
       ${item('profiles', '/app.html#profiles', 'Profiles &amp; resume', num(1))}
       ${item('queue', '/app.html#queue', 'Review &amp; apply', num(2))}
       ${item('pipeline', '/app.html#pipeline', 'Track applications', num(3))}
+      <div class="side-group">Helpers</div>
+      ${item('bots', '/app.html#bots', 'Bots', ico('🦊'))}
       <div class="side-group">Settings</div>
       ${item('tailor', '/app.html#tailor', 'Tailor (AI)', ico('✨'))}
       ${item('shared', '/app.html#shared', 'JobLink Shared', ico('🔗'))}

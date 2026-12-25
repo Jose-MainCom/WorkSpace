@@ -129,8 +129,10 @@ test('tailoring saves the ATS match; a new resume re-scores it; the fill-in rout
   const a = r.json.match.ats;
   assert.ok(a && a.before != null && a.after != null, JSON.stringify(a));
   assert.ok(a.after >= a.before, `${a.before} → ${a.after}`);
-  assert.ok(a.missing.includes('AWS'));
-  assert.ok(a.skills.miss.includes('AWS') && a.skills.have.includes('React') && !a.skills.have.some((x) => /Engineer/.test(x)), JSON.stringify(a.skills));
+  // "almost all" (the default): the posting's missing skills go into the tailored resume, the least asked-for left out
+  assert.ok(a.gained.includes('AWS') && !a.missing.includes('AWS'), JSON.stringify(a));
+  assert.ok(a.missing.includes('Kubernetes'), JSON.stringify(a.missing));
+  assert.ok(a.skills.miss.includes('Kubernetes') && a.skills.have.includes('React') && a.skills.have.includes('AWS') && !a.skills.have.some((x) => /Engineer/.test(x)), JSON.stringify(a.skills));
   assert.equal(r.json.match.job.fit, a.after, 'fit = the tailored resume\'s ATS match');
   assert.ok(a.checks.some((x) => x.kind === 'readable'), JSON.stringify(a.checks));
   const up = await alice.post('/api/resume/parse', { text: `${RESUME}\n${'Shipped React and Node.js features. '.repeat(12)}` });

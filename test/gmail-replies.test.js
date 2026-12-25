@@ -51,7 +51,7 @@ test('readReply keeps the short preview, not the body; HTML becomes text for mat
 test('which job: the company named in the sender or subject, its own domain, or the body; the title settles ties', () => {
   const queue = [
     job('j1', 'Acme Inc.', 'Senior Backend Engineer'),
-    job('j2', 'Acme Inc.', 'Frontend Engineer', 'saved'),
+    job('j2', 'Acme Inc.', 'Frontend Engineer', 'new'),
     job('j3', 'Globex Corporation', 'Platform Engineer'),
     job('j4', 'Lumen Retail', 'React Developer', 'new'),
     job('j5', 'AI', 'Engineer'), // too short a name to find in text
@@ -75,7 +75,7 @@ test('which job: the company named in the sender or subject, its own domain, or 
 
 test('status moves forward only; an offer is never undone; a rejection closes any open application', () => {
   assert.equal(nextStatus('new', 'received'), 'applied');
-  assert.equal(nextStatus('saved', 'viewed'), 'applied');
+  assert.equal(nextStatus('new', 'viewed'), 'applied');
   assert.equal(nextStatus('applied', 'received'), '');
   assert.equal(nextStatus('interview', 'received'), '', 'never backwards');
   assert.equal(nextStatus('applied', 'assessment'), 'interview');
@@ -87,10 +87,10 @@ test('status moves forward only; an offer is never undone; a rejection closes an
 });
 
 test('replyPatch: kept on the job, status moved only when Gmail verified the sender; unlink puts it back', () => {
-  const m = job('j1', 'Acme', 'Backend Engineer', 'saved');
+  const m = job('j1', 'Acme', 'Backend Engineer', 'new');
   const r1 = reply(msg('r1', { from: 'Acme <jobs@acme.com>', subject: 'Thanks for applying', at: '2026-12-10T10:00:00Z' }));
   let p = replyPatch(m, r1);
-  assert.deepEqual([p.status, p.appliedAt, p.replies.length, p.lastReply.kind, p.statusBy.from], ['applied', '2026-12-10T10:00:00.000Z', 1, 'received', 'saved']);
+  assert.deepEqual([p.status, p.appliedAt, p.replies.length, p.lastReply.kind, p.statusBy.from], ['applied', '2026-12-10T10:00:00.000Z', 1, 'received', 'new']);
   assert.equal(p.replies[0].text, undefined, 'the body is never stored');
   const m2 = { ...m, ...p };
   assert.equal(replyPatch(m2, r1), null, 'the same email twice: nothing');

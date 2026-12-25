@@ -13,22 +13,48 @@
   };
   const when = (iso) => (iso ? new Date(iso).toLocaleString() : 'never');
   // a company's badge: its initials on a color picked from its name (the same company always gets the same one)
-  function avatar(name) {
+  // Company icons (2026-12-25): the listing's own logo, else the icon of the company's own site (server: /api/logo,
+  // src/logos.js), over the initials (shown when there is none: the image removes itself on error).
+  const BOARD_HOST = /(^|\.)(linkedin|lnkd|indeed|glassdoor|ziprecruiter|greenhouse|lever|ashbyhq|workable|smartrecruiters|recruitee|myworkdayjobs|myworkdaysite|workday|icims|jobvite|bamboohr|breezy|breezyhr|himalayas|remoteok|remotive|jobicy|arbeitnow|themuse|dice|lensa|jobright|adzuna|jooble|google|wellfound|angel|builtin|otta|welcometothejungle|simplyhired|monster|careerbuilder|taleo|successfactors|oraclecloud|paylocity|ultipro|dayforcehcm|rippling|gem|dover|teamtailor|personio|comeet|freshteam|zohorecruit|applytojob|jazzhr|eightfold|phenompeople|avature|weworkremotely|workingnomads|remote|flexjobs|nodesk|jobgether|careerjet|talent|ladders|hired|turing|toptal|upwork|crossover|apify|serpapi|bit)\.[a-z.]+$/i;
+  const nameKey = (s) => String(s || '').toLowerCase().replace(/\b(inc|llc|ltd|corp|corporation|co|gmbh|the|group|holdings|technologies|labs)\b\.?/g, '').replace(/[^a-z0-9]/g, '');
+  /** The company's own domain from the job's links (never a job board / ATS), when it looks like the company's name. */
+  function companyDomain(j = {}) {
+    const name = nameKey(j.company);
+    if (name.length < 2) return '';
+    for (const u of [j.companyUrl, j.url, ...(j.links || []).map((l) => l?.url || l)]) {
+      let h = '';
+      try { h = new URL(u).hostname.toLowerCase().replace(/^www\./, ''); } catch { continue; }
+      if (BOARD_HOST.test(h)) continue;
+      const parts = h.split('.');
+      const n = parts.length > 2 && /^(co|com|org|net|ac|gov)$/.test(parts[parts.length - 2]) && parts[parts.length - 1].length === 2 ? 3 : 2;
+      const domain = parts.slice(-n).join('.');
+      const label = parts[parts.length - n].replace(/[^a-z0-9]/g, '');
+      // its site, not an agency's or an aggregator's: the domain and the name share their start
+      if (label.length >= 2 && (label.includes(name.slice(0, Math.min(4, name.length))) || name.includes(label))) return domain;
+    }
+    return '';
+  }
+  function avatar(name, job = null, size = '') {
     const n = String(name || '').replace(/\b(inc|llc|ltd|corp|corporation|co|gmbh|the)\b\.?/gi, '').trim();
     const words = n.split(/[\s&.,/-]+/).filter(Boolean);
     const ini = (words.length > 1 ? words[0][0] + words[1][0] : (words[0] || '?').slice(0, 2)).toUpperCase();
     let h = 0;
     for (const c of n.toLowerCase()) h = (h * 31 + c.charCodeAt(0)) % 360;
-    return `<span class="avatar" style="--h:${h}" aria-hidden="true">${esc(ini)}</span>`;
+    const logo = job && /^https:\/\//.test(job.logo || '') ? job.logo : '';
+    const domain = job && !logo ? companyDomain(job) : '';
+    const src = logo || (domain ? `/api/logo?d=${encodeURIComponent(domain)}` : '');
+    return `<span class="avatar${size ? ` ${size}` : ''}" style="--h:${h}" aria-hidden="true">${esc(ini)}${src ? `<img class="avatar-img" src="${esc(src)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}</span>`;
   }
+  // a logo that doesn't load leaves the initials
+  document.addEventListener('error', (e) => { if (e.target?.classList?.contains('avatar-img')) e.target.remove(); }, true);
   const platformName = (p) => PLATFORM[p] || { themuse: 'The Muse', remoteok: 'Remote OK', usajobs: 'USAJOBS', jsearch: 'Google for Jobs', serpapi: 'Google for Jobs' }[p] || String(p || '').replace(/^\w/, (c) => c.toUpperCase());
   const skeletonCards = (n) => Array.from({ length: n }, () => `<div class="job skeleton" aria-hidden="true"><div class="job-main"><span class="avatar skel"></span>
     <div style="flex:1"><div class="skel line" style="width:55%"></div><div class="skel line" style="width:35%"></div></div></div>
     <div class="right"><div class="skel" style="width:48px;height:48px;border-radius:50%"></div></div></div>`).join('');
   const PLATFORM = { indeed: 'Indeed', ziprecruiter: 'ZipRecruiter', jobright: 'Jobright', linkedin: 'LinkedIn', lensa: 'Lensa', glassdoor: 'Glassdoor', dice: 'Dice', builtin: 'Built In', wellfound: 'Wellfound', greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby', workable: 'Workable', smartrecruiters: 'SmartRecruiters', recruitee: 'Recruitee' };
-  const STATUS_LABEL = { new: 'New', saved: 'Saved', applied: 'Applied', interview: 'Interview', offer: 'Offer', rejected: 'Rejected', skipped: 'Skipped' };
+  const STATUS_LABEL = { new: 'New', applied: 'Applied', interview: 'Interview', offer: 'Offer', rejected: 'Rejected', skipped: 'Skipped' };
 
-  const STAGES = ['new', 'saved', 'applied', 'interview', 'offer'];
+  const STAGES = ['new', 'applied', 'interview', 'offer'];
   const initials = (name) => String(name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?';
   const since = (iso) => {
     if (!iso) return 'never';
@@ -214,6 +240,319 @@
     showActivity();
   });
 
+  // ---------------------------------------------------------------- 🦊 Bots (bots.js): Kit the job-seeking fox
+  // #bots: adopt Kit, its schedule / profiles / direct-link settings, Sniff now, the last run and its diary, the
+  // desktop fox's key (bot routes only). Re-polls every 4 s while Kit is out sniffing.
+  // Kit on this page is the desktop fox: the same drawing (public/foxart.js, a copy of desktop/fox/foxart.py) and the
+  // same act for the same moment (JCFox.actFor on the server's clock), so both work, play and cheer together.
+  // data-fox="kit" follows the bot; "hero" (before Kit is adopted) just plays.
+  const foxArt = (size, who = 'kit') => `<canvas class="fox-canvas" data-fox="${who}" width="${size}" height="${size}" style="width:${size}px;height:${size}px" role="img" aria-label="Kit the fox"></canvas>`;
+  const ACT_TEXT = { search: 'sniffing through job boards', dig: 'digging out apply links', happy: 'found jobs!', sad: 'that sniff went wrong',
+    sleep: 'napping', sit: 'waiting for the next sniff', ball: 'playing with yarn', butterfly: 'watching a butterfly', chase: 'chasing its tail',
+    stretch: 'having a stretch', read: 'reading a little book', wash: 'washing its face',
+    research: 'using its spare time on jobs already in your list' };
+  let foxSkew = 0;     // server clock - this clock (ms)
+  let foxTimer = 0;
+  let foxActNow = '';
+  function foxLoop() {
+    foxTimer = 0;
+    const canvases = [...document.querySelectorAll('canvas[data-fox]')];
+    if (!window.JCFox || !canvases.length || location.hash.split('/')[0] !== '#bots') return;
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const now = (Date.now() + foxSkew) / 1000;
+    const kit = botsData.bots.find((b) => b.role === 'seeker') || null;
+    for (const c of canvases) {
+      const [act, at] = window.JCFox.actFor(c.dataset.fox === 'hero' ? { state: 'idle' } : kit, now);
+      window.JCFox.paint(c, reduce ? 1 : now % 3600, act, reduce ? 1 : at);
+      if (c.dataset.fox === 'kit' && act !== foxActNow) { foxActNow = act; if ($('botAct')) $('botAct').textContent = `${kit?.name || 'Kit'} is ${ACT_TEXT[act] || act}`; }
+    }
+    if (reduce) foxTimer = setTimeout(() => requestAnimationFrame(foxLoop), 1000);
+    else foxTimer = requestAnimationFrame(foxLoop);
+  }
+  function startFox() { foxActNow = ''; if (!foxTimer) foxTimer = requestAnimationFrame(foxLoop); }
+  // Live on this page too: the same stream the desktop fox reads (local server; on Vercel it fails and the page polls)
+  let botsES = null;
+  function botsStream() {
+    if (botsES || !window.EventSource) return;
+    const es = new EventSource('/api/bots/stream');
+    botsES = es;
+    es.addEventListener('status', (e) => {
+      if (location.hash.split('/')[0] !== '#bots') { stopBotsStream(); return; }
+      let st;
+      try { st = JSON.parse(e.data); } catch { return; }
+      if (st.now) foxSkew = Date.parse(st.now) - Date.now();
+      const live = (st.bots || []).find((b) => b.role === 'seeker');
+      const kit = botsData.bots.find((b) => b.role === 'seeker');
+      if (!live || !kit) return;
+      const was = kit.state;
+      const hadChore = Boolean(kit.chore);
+      Object.assign(kit, { state: live.state, progress: live.progress, lastRun: live.lastRun, lastRunAt: live.lastRunAt, nextRunAt: live.nextRunAt, chore: live.chore });
+      if (was !== live.state || (hadChore && !live.chore)) { if (!$('botForm')?.contains(document.activeElement)) showBots().catch(() => {}); return; }
+      if (live.chore && live.state !== 'running' && $('botLive')) { $('botLive').hidden = false; $('botLive').innerHTML = choreLiveHtml(live.chore); return; }
+      if (live.state === 'running' && $('botLive')) {
+        $('botLive').hidden = false; $('botLive').innerHTML = botLiveHtml(kit);
+        $('botState').textContent = kit.progress?.phase === 'dig' ? 'Digging out apply links…' : 'Sniffing out jobs…';
+      }
+    });
+    es.onerror = () => {
+      if (es.readyState !== EventSource.CLOSED) return; // it reconnects by itself
+      if (botsES === es) botsES = null;
+      const kit = botsData.bots.find((b) => b.role === 'seeker');
+      if (kit?.state === 'running' && !botsTimer) botsTimer = setTimeout(botsLive, 1500);
+    };
+  }
+  function stopBotsStream() { if (botsES) { botsES.close(); botsES = null; } }
+  const ROLE_ART = { owl: '🦉', rabbit: '🐰', fox: '🦊' };
+  let botsTimer = null;
+  const botsData = { bots: [], roles: [], profiles: [], fox: {} };
+  function untilText(iso) {
+    if (!iso) return '';
+    const ms = Date.parse(iso) - Date.now();
+    if (ms <= 60_000) return 'any minute now';
+    const d = new Date(iso);
+    const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const day = new Date().toDateString() === d.toDateString() ? 'today' : d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+    return `${day} at ${time}`;
+  }
+  async function showBots() {
+    header('Bots', 'Little helpers that work while you do other things. They search and look things up; they never apply for you.', [['Helpers']]);
+    clearTimeout(botsTimer);
+    botsTimer = null;
+    Object.assign(botsData, await api('/api/bots'));
+    if (botsData.now) foxSkew = Date.parse(botsData.now) - Date.now();
+    renderBots();
+  }
+  function renderBots() {
+    const box = $('botsBody');
+    const kit = botsData.bots.find((b) => b.role === 'seeker');
+    const later = botsData.roles.filter((r) => !r.ready);
+    const laterHtml = `<div class="panel spaced"><h3>More helpers on the way</h3><div class="bot-later">${later.map((r) => `
+      <div class="bot-mini"><span class="bot-mini-art" aria-hidden="true">${ROLE_ART[r.animal] || '🤖'}</span><div><b>${esc(r.defaultName)}</b> · ${esc(r.name)}<p class="meta">${esc(r.blurb.replace(/ \(Coming next\)$/, ''))}</p></div><span class="tag">coming next</span></div>`).join('')}</div></div>`;
+    if (!kit) {
+      box.innerHTML = `<div class="panel bot-hero">
+        <div class="bot-art">${foxArt(170, 'hero')}</div>
+        <div><h2>Meet Kit, your job-seeking fox</h2>
+          <p>Kit searches for new jobs on the schedule you pick, then digs out each job's <b>direct apply link</b>: the
+          company's own application page behind the Apply button, not the job board's listing.</p>
+          <ul class="bot-list"><li>Runs your profiles' searches every few hours, or on chosen days and times</li>
+          <li>Finds company links for LinkedIn, Indeed and Glassdoor jobs, and follows Apply buttons on career sites</li>
+          <li>Sits on your desktop and tells you when it found something</li></ul>
+          <button type="button" class="primary" id="botAdopt">🦊 Adopt Kit</button>
+          ${botsData.profiles.length ? '' : '<p class="hint">Make a profile first (Profiles &amp; resume): Kit searches with its skills and job titles.</p>'}</div></div>${laterHtml}`;
+      $('botAdopt').onclick = async () => {
+        try { await api('/api/bots', { method: 'POST', body: { role: 'seeker', everyHours: 6, tz: browserTz } }); flash('Kit moved in. First sniff in about a minute.'); await showBots(); } catch (e) { flash(e.message, true); }
+      };
+      startFox();
+      return;
+    }
+    const status = kit.state === 'running' ? 'Sniffing out jobs…' : kit.state === 'off' ? 'Napping (turned off)' : `Next sniff ${untilText(kit.nextRunAt)}`;
+    const r = kit.lastRun;
+    const dir = r?.direct;
+    const covered = botsData.profiles.filter((p) => p.auto && (!kit.profileIds.length || kit.profileIds.includes(p.id)));
+    const VIA = { board: 'company board', page: 'Apply button on the career site', linkedin: 'LinkedIn listing', indeed: 'Indeed listing', ai: 'Codex web search', listing: 'the listing', form: 'application form', company: 'company site', ats: 'hiring system' };
+    box.innerHTML = `<div class="bot-grid">
+      <div class="panel bot-card">
+        <div class="bot-art">${foxArt(170)}</div>
+        <h2>${esc(kit.name)}</h2><p class="bot-role">Job seeker</p><p class="bot-act" id="botAct" aria-live="polite"></p>
+        <p class="bot-state ${kit.state}" aria-live="polite" id="botState">${esc(status)}</p>
+        <div class="bot-live" id="botLive" ${kit.state === 'running' || kit.chore ? '' : 'hidden'}>${kit.state !== 'running' && kit.chore ? choreLiveHtml(kit.chore) : botLiveHtml(kit)}</div>
+        <div class="bot-actions"><button type="button" class="primary" id="botRun" ${kit.state === 'running' ? 'disabled' : ''}>${kit.state === 'running' ? 'Sniffing…' : '🔎 Sniff now'}</button>
+          <a class="btn" href="#queue">See the jobs</a></div>
+        ${r ? `<div class="bot-last"><div class="kpis"><div class="kpi"><div class="k-label">Found</div><div class="k-value">${r.found ?? 0}</div></div>
+          <div class="kpi accent"><div class="k-label">New</div><div class="k-value">${r.added ?? 0}</div></div>
+          <div class="kpi"><div class="k-label">Direct links</div><div class="k-value">${dir ? dir.found : '–'}</div>${dir?.pending ? `<div class="k-foot">${dir.pending} still digging</div>` : ''}</div></div>
+          <p class="meta">Last sniff ${esc(new Date(r.at).toLocaleString())} · ${Math.round((r.ms || 0) / 1000)} s${dir && Object.keys(dir.byVia || {}).length ? ` · links from ${Object.entries(dir.byVia).map(([k, n]) => `${esc(VIA[k] || k)} ${n}`).join(', ')}` : ''}</p>
+          ${(r.profiles || []).filter((p) => p.error || p.skipped).map((p) => `<p class="meta warn">${esc(p.label)}: ${esc(p.error || p.skipped)}</p>`).join('')}</div>` : ''}
+        ${spareHtml(kit)}
+      </div>
+      <form class="panel bot-settings" id="botForm">
+        <h3>Kit's settings</h3>
+        <div class="row"><div class="field"><label for="bName">Name</label><input id="bName" maxlength="24" value="${esc(kit.name)}"></div>
+          <div class="field small"><label class="check"><input type="checkbox" id="bOn" ${kit.enabled ? 'checked' : ''}> On</label></div></div>
+        <div class="row"><div class="field small"><label for="bMode">Look for jobs</label><select id="bMode"><option value="every">Every few hours</option><option value="weekly">On days and times</option></select></div>
+          <div class="field" id="bEveryBox"><label for="bEveryN">Every</label>
+            <div class="bot-every"><input id="bEveryN" type="number" min="1" step="1" value="${kit.everyMinutes % 60 === 0 && kit.everyMinutes >= 60 ? kit.everyMinutes / 60 : kit.everyMinutes}">
+              <select id="bEveryU" aria-label="Unit"><option value="1">minutes</option><option value="60">hours</option></select></div>
+            <div class="sched-quick">${[[15, '15 min'], [30, '30 min'], [60, '1 h'], [180, '3 h'], [360, '6 h'], [720, '12 h'], [1440, '24 h']].map(([m, l]) => `<button type="button" class="aa-link" data-min="${m}">${l}</button>`).join(' · ')}</div></div></div>
+        <div id="bWeekly" hidden>
+          <div class="field"><span class="label">Days</span><div class="toggles" id="bDays">${[1, 2, 3, 4, 5, 6, 0].map((d) => `<button type="button" class="toggle${kit.days.includes(d) ? ' on' : ''}" data-v="${d}">${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d]}</button>`).join('')}</div></div>
+          <div class="row"><div class="field"><span class="label">Times <span class="opt">up to 4 a day</span></span><div class="sched-times" id="bTimes">${kit.times.map((t) => `<span class="t"><input type="time" value="${esc(t)}" aria-label="Time"><button type="button" class="x" aria-label="Remove this time">×</button></span>`).join('')}</div>
+            <button type="button" class="aa-link" id="bTimeAdd">+ Add a time</button></div>
+            <div class="field"><label for="bTz">Time zone</label><select id="bTz">${[...new Set([kit.tz, browserTz, ...ZONES])].map((z) => `<option value="${esc(z)}">${esc(z.replace(/_/g, ' '))}${z === browserTz ? ' (this computer)' : ''}</option>`).join('')}</select></div></div>
+        </div>
+        <div class="field"><span class="label">For these profiles</span>
+          <label class="check"><input type="checkbox" id="bAll" ${kit.profileIds.length ? '' : 'checked'}> All my profiles (new ones too)</label>
+          <div class="bot-profiles" id="bProfiles" ${kit.profileIds.length ? '' : 'hidden'}>${botsData.profiles.map((p) => `<label class="check"><input type="checkbox" value="${esc(p.id)}" ${kit.profileIds.includes(p.id) ? 'checked' : ''}> ${esc(p.label)}</label>`).join('') || '<span class="meta">No profiles yet.</span>'}</div>
+          ${covered.length && kit.enabled ? `<p class="hint">${esc(kit.name)} looks after ${covered.map((p) => esc(p.label)).join(', ')} now: ${covered.length === 1 ? 'its' : 'their'} own autopilot schedule waits while ${esc(kit.name)} is on.</p>` : ''}</div>
+        <div class="field"><label for="bDepth">How far to search</label><select id="bDepth">
+          <option value="">Each profile's own autopilot setting</option><option value="standard">Standard: job boards and career sites (no search credits)</option>
+          <option value="wide">Wider: + Google (LinkedIn, Indeed, ZipRecruiter…), about 10 credits a run</option><option value="deep">Deep: + every skill on each job site, up to 40 credits a run</option></select>
+          <p class="hint">Paid sources (Apify, SerpApi…) are asked only when the free ones and JobLink Shared didn't bring enough new jobs (Save credits in JobLink Shared).</p></div>
+        <div class="row"><div class="field"><label class="check"><input type="checkbox" id="bDirect" ${kit.direct ? 'checked' : ''}> Dig out the direct apply link of each new job</label>
+          <p class="hint">The company's own application page: its hiring system's form, the company link behind LinkedIn/Indeed/Glassdoor listings (Apify, Codex), or the page an Apply button leads to on the company's career site. Job boards are never read.</p></div>
+          <div class="field small"><label for="bMax">Up to (per sniff)</label><input id="bMax" type="number" min="0" max="200" value="${kit.maxLinks}"></div></div>
+        <div class="row"><div class="field"><label for="bSpare">In spare time between sniffs</label><select id="bSpare">
+          <option value="all">Look up missing company links and descriptions of jobs already in my list</option>
+          <option value="free">The same, with free lookups only (company boards; no Apify, AI or Google credits)</option>
+          <option value="off">Nothing: just wait</option></select>
+          <p class="hint">Jobs that only have a LinkedIn, Indeed or Glassdoor link (not Easy Apply) get the company's own apply page: the listing's outside link, the company board, or a web search with the job description (checked before it's kept). Each job is tried at most once a week.</p></div>
+          <div class="field small"><label for="bSparePer">Jobs a pass</label><input id="bSparePer" type="number" min="1" max="${botsData.spareMax || 30}" value="${kit.sparePer || 8}"></div></div>
+        <p class="meta" id="bNext"></p>
+        <div class="bot-actions"><button class="primary" type="submit">Save</button><button type="button" class="btn danger" id="bDelete">Say goodbye to ${esc(kit.name)}</button></div>
+      </form>
+      <div class="panel bot-diary"><h3>${esc(kit.name)}'s diary</h3>
+        <ol class="diary">${[...kit.log].reverse().map((e) => `<li class="${esc(e.kind)}"><span class="when">${esc(new Date(e.at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }))}</span> ${esc(e.text)}</li>`).join('') || '<li class="meta">Nothing yet.</li>'}</ol></div>
+      <div class="panel bot-desktop"><h3>🖥 Put ${esc(kit.name)} on your desktop</h3>
+        <p>${esc(kit.name)} can sit on your desktop as a little fox that always stays in view: it wags its tail, naps between sniffs,
+        and pops up a bubble when it finds jobs. Click it to see the news, double-click to sniff now.</p>
+        <p class="bot-fox-state" id="bFoxState">Looking for ${esc(kit.name)} on this computer…</p>
+        <div class="bot-actions"><button type="button" class="primary" id="bFoxConnect" hidden>🦊 Connect ${esc(kit.name)}</button>
+          <button type="button" class="btn small" id="bFoxRecheck">↻ Check again</button></div>
+        <ol class="steps"><li>Start it: <code>npm run fox</code> in the project folder (<code>npm run fox:install</code> also starts it with your computer).</li>
+          <li>Click <b>Connect ${esc(kit.name)}</b>: this page makes a fox key and hands it to ${esc(kit.name)}. The key only lets the fox read ${esc(kit.name)}'s news and start a sniff: no profiles, jobs or settings.</li></ol>
+        <details class="bot-key"><summary>Paste a key instead</summary>
+        <div class="bot-actions"><button type="button" class="btn" id="bFoxKey">${botsData.fox.hasToken ? 'Make a new fox key' : 'Make a fox key'}</button>
+          ${botsData.fox.hasToken ? `<span class="meta">A key was made ${esc(new Date(botsData.fox.createdAt).toLocaleDateString())}; a new one replaces it.</span><button type="button" class="aa-link" id="bFoxOff">Turn the key off</button>` : ''}</div>
+        <div id="bFoxShow" hidden><input id="bFoxToken" readonly class="mono"><button type="button" class="btn small" id="bFoxCopy">Copy</button><p class="hint">Shown once. Paste it into the fox now (right-click ${esc(kit.name)} → Connect…).</p></div>
+        </details>
+      </div>
+    </div>${laterHtml}`;
+    $('bMode').value = kit.mode; $('bEveryU').value = kit.everyMinutes % 60 === 0 && kit.everyMinutes >= 60 ? '60' : '1'; $('bDepth').value = kit.depth || ''; $('bSpare').value = kit.spare || 'all';
+    const everyMin = () => Math.round(Number($('bEveryN').value || 0) * Number($('bEveryU').value));
+    $('bEveryBox').querySelectorAll('[data-min]').forEach((b) => { b.onclick = () => { const m = Number(b.dataset.min); const h = m % 60 === 0; $('bEveryU').value = h ? '60' : '1'; $('bEveryN').value = h ? m / 60 : m; sync(); }; });
+    if (kit.tz) $('bTz').value = kit.tz;
+    const sync = () => {
+      const weekly = $('bMode').value === 'weekly';
+      $('bWeekly').hidden = !weekly; $('bEveryBox').hidden = weekly; $('bProfiles').hidden = $('bAll').checked;
+      const m = everyMin();
+      const every = m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}` : `${m} min`;
+      $('bNext').textContent = !$('bOn').checked ? `${kit.name} is off: no sniffing until you turn it on.` : weekly ? 'Sniffs on the days and times above.'
+        : m < botsData.minMinutes ? `The shortest is every ${botsData.minMinutes} minutes.`
+          : `Sniffs every ${every} while the server runs${m < 60 ? ' (each sniff is a real search: paid sources only when the free ones bring too little)' : ''}.`;
+    };
+    sync();
+    for (const id of ['bMode', 'bEveryN', 'bEveryU', 'bAll', 'bOn']) $(id).addEventListener('input', sync);
+    for (const id of ['bMode', 'bEveryU', 'bAll', 'bOn']) $(id).addEventListener('change', sync);
+    $('bDays').onclick = (e) => { const b = e.target.closest('.toggle'); if (b) b.classList.toggle('on'); };
+    $('bTimeAdd').onclick = () => { if ($('bTimes').children.length < 4) $('bTimes').insertAdjacentHTML('beforeend', '<span class="t"><input type="time" value="12:00" aria-label="Time"><button type="button" class="x" aria-label="Remove this time">×</button></span>'); };
+    $('bTimes').onclick = (e) => { if (e.target.closest('.x') && $('bTimes').children.length > 1) e.target.closest('.t').remove(); };
+    $('botForm').onsubmit = async (e) => {
+      e.preventDefault();
+      const body = {
+        name: $('bName').value, enabled: $('bOn').checked, mode: $('bMode').value, everyMinutes: everyMin(),
+        days: [...document.querySelectorAll('#bDays .toggle.on')].map((b) => Number(b.dataset.v)),
+        times: [...document.querySelectorAll('#bTimes input')].map((i) => i.value).filter(Boolean), tz: $('bTz').value,
+        profileIds: $('bAll').checked ? [] : [...document.querySelectorAll('#bProfiles input:checked')].map((i) => i.value),
+        depth: $('bDepth').value, direct: $('bDirect').checked, maxLinks: Number($('bMax').value),
+        spare: $('bSpare').value, sparePer: Number($('bSparePer').value),
+      };
+      try { await api(`/api/bots/${kit.id}`, { method: 'PUT', body }); flash('Saved.'); await showBots(); } catch (err) { flash(err.message, true); }
+    };
+    $('botRun').onclick = async () => {
+      try {
+        const r = await api(`/api/bots/${kit.id}/run`, { method: 'POST', body: {} });
+        flash(r.busy ? `${kit.name} is already out sniffing.` : `${kit.name} is off sniffing. This page updates when it's back.`);
+        await showBots();
+      } catch (e) { flash(e.message, true); }
+    };
+    if ($('botChores')) $('botChores').onclick = async () => {
+      try {
+        const r = await api(`/api/bots/${kit.id}/chores`, { method: 'POST', body: {} });
+        flash(r.busy ? `${kit.name} is busy right now; try again in a moment.` : `${kit.name} is looking through your list.`);
+        if (r.chores) await showBots();
+      } catch (e) { flash(e.message, true); }
+    };
+    $('bDelete').onclick = async () => {
+      if (!confirm(`Say goodbye to ${kit.name}? Its settings and diary go; the jobs it found stay.`)) return;
+      try { await api(`/api/bots/${kit.id}`, { method: 'DELETE' }); await showBots(); } catch (e) { flash(e.message, true); }
+    };
+    $('bFoxKey').onclick = async () => {
+      if (botsData.fox.hasToken && !confirm('Make a new fox key? The fox using the old one has to be given the new one.')) return;
+      try {
+        const r = await api('/api/bots/fox-token', { method: 'POST', body: {} });
+        $('bFoxShow').hidden = false; $('bFoxToken').value = r.token; $('bFoxToken').select();
+        botsData.fox = { hasToken: true, createdAt: new Date().toISOString() };
+      } catch (e) { flash(e.message, true); }
+    };
+    $('bFoxCopy').onclick = async () => { try { await navigator.clipboard.writeText($('bFoxToken').value); flash('Copied. Paste it into the fox.'); } catch { $('bFoxToken').select(); } };
+    if ($('bFoxOff')) $('bFoxOff').onclick = async () => { await api('/api/bots/fox-token', { method: 'DELETE' }); await showBots(); };
+    $('bFoxRecheck').onclick = () => showBots().catch((e) => flash(e.message, true));
+    $('bFoxConnect').onclick = async () => {
+      const btn = $('bFoxConnect');
+      btn.disabled = true;
+      try {
+        const { token } = await api('/api/bots/fox-token', { method: 'POST', body: {} });
+        const r = await fetch(`${FOX_LOCAL}/pair`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, server: location.origin }), signal: AbortSignal.timeout(15000) });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.error || `${kit.name} said no (HTTP ${r.status}).`);
+        flash(`Connected! ${kit.name} now shows what it's doing on your desktop. 🦊`);
+        setTimeout(() => showBots().catch(() => {}), 2500);
+      } catch (e) {
+        flash(e.name === 'TypeError' ? `Couldn't reach ${kit.name} on this computer: is it running (npm run fox)?` : e.message, true);
+      } finally { btn.disabled = false; }
+    };
+    // while Kit is out: its progress, live (every 1.5 s, just the card); back home -> the whole page again
+    botsStream();
+    if (kit.state === 'running' && !botsES) botsTimer = setTimeout(botsLive, 1500);
+    startFox();
+    foxCheck(kit);
+  }
+  function botLiveHtml(kit) {
+    const p = kit.progress || {};
+    const secs = p.startedAt ? Math.max(0, Math.round((Date.now() - p.startedAt) / 1000)) : 0;
+    const took = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+    const dig = p.phase === 'dig';
+    const pct = dig ? (p.total ? p.done / p.total : 0) : (p.n ? Math.max(0, (p.i || 1) - 1) / p.n : 0);
+    const text = dig ? `⛏ Digging out apply links: ${p.done || 0} of ${p.total || 0} · ${p.found || 0} found`
+      : `🔎 ${esc(p.text || 'Getting ready')}${p.n > 1 ? ` (${p.i} of ${p.n})` : ''}${p.added ? ` · ${p.added} new so far` : ''}`;
+    return `<div class="bot-live-text">${text}<span class="meta"> · ${took}</span></div><div class="bot-bar"><span style="width:${Math.round(pct * 100)}%"></span></div>`;
+  }
+  function choreLiveHtml(c) {
+    const secs = c.startedAt ? Math.max(0, Math.round((Date.now() + foxSkew - c.startedAt) / 1000)) : 0;
+    const took = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+    const text = c.kind === 'desc' ? `📄 Finding missing job descriptions: ${c.done || 0} of ${c.total || 0} · ${c.found || 0} found`
+      : `🔗 Finding company apply links: ${c.done || 0} of ${c.total || 0} · ${c.found || 0} found`;
+    return `<div class="bot-live-text">${text}<span class="meta"> · ${took}</span></div><div class="bot-bar"><span style="width:${Math.round((c.total ? (c.done || 0) / c.total : 0) * 100)}%"></span></div>`;
+  }
+  // spare time: what Kit did with the jobs already in the list, what's left, and "do it now"
+  function spareHtml(kit) {
+    const c = kit.choreLast;
+    const left = kit.left || { descs: 0, links: 0 };
+    const leftText = left.descs || left.links ? `Still to look up: ${[left.links && `${left.links} company link${left.links === 1 ? '' : 's'}`, left.descs && `${left.descs} description${left.descs === 1 ? '' : 's'}`].filter(Boolean).join(', ')}.`
+      : 'Every job in the list has been looked at this week.';
+    const last = c ? `Last look ${esc(new Date(c.at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }))}: ${c.links.found} of ${c.links.checked} company links, ${c.descs.found} of ${c.descs.checked} descriptions found.` : 'Not yet.';
+    return `<div class="bot-spare"><h4>🔗 Spare time</h4>
+      <p class="meta">${kit.spare === 'off' ? `Off: ${esc(kit.name)} just waits between sniffs.` : `Between sniffs ${esc(kit.name)} finds the company's own apply link and the missing description of jobs already in your list.`}</p>
+      <p class="meta">${last} ${esc(leftText)}</p>
+      ${kit.spare === 'off' ? '' : `<button type="button" class="btn small" id="botChores" ${kit.state === 'running' || kit.chore ? 'disabled' : ''}>Look through my list now</button>`}</div>`;
+  }
+  async function botsLive() {
+    if (location.hash.split('/')[0] !== '#bots') return;
+    try {
+      const d = await api('/api/bots');
+      const kit = d.bots.find((b) => b.role === 'seeker');
+      if (!kit || kit.state !== 'running') { if (!$('botForm')?.contains(document.activeElement)) { await showBots(); return; } }
+      else if ($('botLive')) { $('botLive').hidden = false; $('botLive').innerHTML = botLiveHtml(kit); $('botState').textContent = kit.progress?.phase === 'dig' ? 'Digging out apply links…' : 'Sniffing out jobs…'; }
+    } catch { /* try again */ }
+    botsTimer = setTimeout(botsLive, 1500);
+  }
+  // Is Kit on this computer's desktop? (kit.py answers on 127.0.0.1:47877) + is it connected (the server saw its key)
+  const FOX_LOCAL = 'http://127.0.0.1:47877';
+  async function foxCheck(kit) {
+    const box = $('bFoxState');
+    if (!box) return;
+    let local = null;
+    try { local = await (await fetch(`${FOX_LOCAL}/kit`, { signal: AbortSignal.timeout(1200) })).json(); } catch { local = null; }
+    if (!$('bFoxState')) return;
+    const connected = botsData.fox.connected;
+    box.className = `bot-fox-state ${connected ? 'ok' : local ? 'warn' : ''}`;
+    box.innerHTML = connected ? `🦊 ${esc(kit.name)} is on your desktop and connected: it shows what it's doing live.`
+      : local ? `🦊 ${esc(kit.name)} is running on this computer but isn't connected yet.`
+        : `${esc(kit.name)} isn't running on this computer. In the project folder run <code>npm run fox</code>, then come back here.`;
+    $('bFoxConnect').hidden = !local;
+    $('bFoxConnect').textContent = connected ? 'Connect again' : `🦊 Connect ${kit.name}`;
+  }
+
   // ---------------------------------------------------------------- routing
   // #overview, #profiles, #edit/<id>, #queue[/<id>], #pipeline, #tailor, #account, #admin
   let lastView = '';
@@ -221,6 +560,7 @@
     const [view, id] = (location.hash.slice(1) || 'overview').split('/');
     document.querySelectorAll('.view').forEach((v) => { v.hidden = true; });
     if (view !== lastView) flash('');
+    if (view !== 'bots') stopBotsStream();
     lastView = view;
     document.body.classList.add('loading');
     try {
@@ -232,6 +572,7 @@
       else if (view === 'share') { $('view-share').hidden = false; await showShareView(id); }
       else if (view === 'shared') { $('view-shared').hidden = false; header('JobLink Shared', 'Job links other members\' paid searches found (free to use), and export / import of your own links', [['Settings']]); await showShared(); }
       else if (view === 'account') { $('view-account').hidden = false; header('Gmail & account', 'Job-search API keys, blocked job sites, Gmail job alerts, sign-in, API token and password', [['Settings']]); await showAccount(); if (id === 'gmail') revealTab($('gmailPanel')); }
+      else if (view === 'bots') { $('view-bots').hidden = false; await showBots(); }
       else if (view === 'admin' && me.role === 'admin') { $('view-admin').hidden = false; await showAdmin(); }
       else { $('view-overview').hidden = false; await showOverview(); }
     } catch (e) { flash(e.message, true); } finally { document.body.classList.remove('loading'); window.JCUI?.clampHints(); }
@@ -277,7 +618,6 @@
     $('kpis').innerHTML = [
       tile('Profiles', profiles.length, `${auto} on autopilot`, '#profiles'),
       tile('To review', sum('new'), 'new matches in the queues', '#queue', 'accent'),
-      tile('Saved', sum('saved'), 'opened, not applied yet', '#queue'),
       tile('Applied', sum('applied'), rate, '#pipeline'),
       tile('Interviews', sum('interview'), plural(sum('offer'), 'offer'), '#pipeline'),
     ].join('');
@@ -523,7 +863,7 @@
   async function showEditor(id) {
     await loadRegions();
     $('formError').textContent = '';
-    let p = { country: 'us', days: 7, workTypes: ['remote', 'hybrid', 'onsite'], auto: { enabled: false, everyHours: 6, maxPerRun: 25 }, links: {}, answers: {}, skills: [], exclude: [], platforms: [] };
+    let p = { country: 'us', days: 7, workTypes: ['remote', 'hybrid', 'onsite'], auto: { enabled: false, everyHours: 6, maxPerRun: 0 }, links: {}, answers: {}, skills: [], exclude: [], platforms: [] };
     if (id && id !== 'new') p = (await api(`/api/profiles/${encodeURIComponent(id)}`)).profile;
     editing = id && id !== 'new' ? p.id : null;
     $('editTitle').textContent = editing ? `Edit: ${p.label}` : 'New profile';
@@ -558,7 +898,8 @@
     set('pCover', p.coverLetter || '');
     $('autoOn').checked = Boolean(p.auto?.enabled);
     $('autoDepth').value = autoDepth(p.auto);
-    set('autoEvery', String(p.auto?.everyHours || 6)); set('autoMax', p.auto?.maxPerRun || 25);
+    set('autoEvery', String(p.auto?.everyHours || 6)); set('autoMax', String(p.auto?.maxPerRun || 0));
+    if (![...$('autoMax').options].some((o) => o.value === String(p.auto?.maxPerRun || 0))) $('autoMax').add(new Option(String(p.auto.maxPerRun), String(p.auto.maxPerRun), true, true));
     schedLoad(p.auto);
     set('autoTailor', p.auto?.tailor || 'off'); set('autoTailorMax', p.auto?.tailorMax || 5);
     document.querySelectorAll('#pWork .toggle').forEach((b) => b.classList.toggle('on', (p.workTypes || []).includes(b.dataset.v)));
@@ -667,7 +1008,20 @@
   let queueProfile = null;
   let queueStatus = 'new';
   let profileCache = [];
+  // Replies by email: when the job list opens and Gmail wasn't read for half an hour, it is read now (in the
+  // background), so Interview / Rejected / the interview links show without waiting for the next scheduled import
+  async function gmailKick() {
+    const last = Number(sessionStorage.getItem('jc.gmailKick') || 0);
+    if (Date.now() - last < 30 * 60_000) return;
+    sessionStorage.setItem('jc.gmailKick', String(Date.now()));
+    const g = await api('/api/gmail').catch(() => null);
+    if (!g?.connected || g.status !== 'ok' || g.trackReplies === false) return;
+    if (g.lastSyncAt && Date.now() - Date.parse(g.lastSyncAt) < 30 * 60_000) return;
+    const r = await api('/api/gmail/sync', { method: 'POST', body: {} }).catch(() => null);
+    if (r?.sync?.replies?.matched && location.hash.startsWith('#queue') && !busy()) reload();
+  }
   async function showQueue(id) {
+    gmailKick().catch(() => {});
     if (!id) {
       // #queue with no profile: the last one opened, else the first.
       profileCache = (await api('/api/profiles')).profiles;
@@ -737,11 +1091,33 @@
     return `<span class="pill clink" title="${esc(from)}"><b class="${mark === 'i' ? 'indeed' : mark === 'g' ? 'glassdoor' : ''}">${mark}</b> ${siteName} → company link</span>`;
   }
   function linkButton(m) {
-    if (!['new', 'saved'].includes(m.status) || !linkSiteOf(m.job) || m.companyLink?.state === 'found' || m.companyLink?.state === 'pending') return '';
+    if (m.status !== 'new' || !linkSiteOf(m.job) || m.companyLink?.state === 'found' || m.companyLink?.state === 'pending') return '';
     if (m.job.companyUrl && !m.companyLink) return '';
     return `<button type="button" class="btn" data-act="find-link" title="Look for this job on the company's own site: ${linkSiteOf(m.job) === 'linkedin' ? 'its LinkedIn job page (Apify), ' : ''}its job board, then the Codex AI's web search with the listing's description and link">🔎 ${m.companyLink ? 'Try again' : 'Find company link'}</button>`;
   }
-  const NEXT_STEP = { new: 'Open it, then apply on the job site', saved: 'Apply on the job site', applied: 'Waiting for an answer', interview: 'Interviewing', offer: 'Offer received' };
+  // the latest email about this job (Gmail reply tracking, gmail-replies.js): what it said, and its interview /
+  // scheduling / assessment link (2026-12-24 user request: "see the jobs applied with status from invite / interview /
+  // reject mails in the Review & apply job list")
+  const REPLY_LINE = { offer: ['🎉', 'Offer', 'ok'], rejected: ['✕', 'Rejected', 'bad'], interview: ['📅', 'Interview invite', 'ok'], assessment: ['📝', 'Assessment', 'warn'], received: ['📨', 'Application received', ''], viewed: ['👀', 'Application viewed', ''], other: ['✉', 'Email', ''] };
+  const LINK_TEXT = { meeting: 'Join the call ↗', schedule: 'Pick a time ↗', assessment: 'Start the assessment ↗' };
+  function replyLink(r) {
+    const l = r?.link || (r?.links || [])[0];
+    if (!l || !/^https:\/\//.test(l.url || '')) return '';
+    return `<a class="btn small ${l.kind === 'assessment' ? '' : 'primary-soft'}" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer" title="${esc(l.host || '')}${r.verified === false ? ' — the sender was not verified by Gmail: check it is real before you open it' : ''}">${LINK_TEXT[l.kind] || 'Open link ↗'}</a>`;
+  }
+  function replyLine(m) {
+    if (!m.lastReply) return '';
+    const first = m.replies?.[0] || {};
+    const r = { ...first, ...m.lastReply, subject: m.lastReply.subject || first.subject || '', verified: m.lastReply.verified ?? first.verified };
+    if (!r.link && r.kind !== 'rejected') r.link = (m.replies || []).find((x) => x.links?.length)?.links[0];
+    const [icon, label, cls] = REPLY_LINE[r.kind] || REPLY_LINE.other;
+    const when = r.when && r.kind !== 'rejected' ? ` · <b>${esc(new Date(r.when).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))}</b>` : '';
+    return `<div class="reply-line ${cls}" title="${esc(r.subject)}"><span class="pill reply-${esc(r.kind)}">${icon} ${label}</span>`
+      + `<span class="meta">by email ${esc(ago(r.at))}${when}${r.verified === false ? ' · <span title="Gmail could not verify the sender, so the status was not changed">unverified sender</span>' : ''}</span>`
+      + `${r.kind === 'rejected' ? '' : replyLink(r)}</div>`;
+  }
+  const DUP_WHY = { link: 'Same posting: a shared link, or the same title at the same company', title: 'Same company and nearly the same title (and description, when both have one)', text: 'Same company and the same job description' };
+  const NEXT_STEP = { new: 'Open it, then apply on the job site', applied: 'Waiting for an answer', interview: 'Interviewing', offer: 'Offer received' };
 
   // ---------------------------------------------------------------- queue search and filters
   // Filtered on the server (queue-filter.js), so the CSV export downloads exactly what is listed. The filters
@@ -797,7 +1173,17 @@
     $('qfFindLinks').hidden = !L.unchecked;
     $('qfFindLinks').textContent = `🔎 Find company links (${L.unchecked || 0})`;
     clearTimeout(linkPoll);
-    if (L.pending) linkPoll = setTimeout(() => { if (location.hash.startsWith('#queue') && !busy()) reload(); }, 20000);
+    // while links are being looked up: ask the server to go on (on Vercel the lookups run only inside requests), then
+    // show what was found; quicker at first
+    if (L.pending) {
+      const pid = queueProfile?.id;
+      linkPoll = setTimeout(async () => {
+        if (!location.hash.startsWith('#queue') || busy() || !pid) return;
+        await api(`/api/profiles/${encodeURIComponent(pid)}/company-links`, { method: 'POST', body: { resolve: true } }).catch(() => {});
+        if (location.hash.startsWith('#queue') && !busy()) reload();
+      }, linkPollMs);
+      linkPollMs = Math.min(linkPollMs + 4000, 20000);
+    } else linkPollMs = 6000;
     $('qfWork').innerHTML = WORK_TYPES.map((w) => `<button type="button" class="toggle ${qf.work.includes(w) ? 'on' : ''}" data-w="${w}" aria-pressed="${qf.work.includes(w)}">`
       + `${w[0].toUpperCase()}${w.slice(1)}<span class="n">${f.workType[w] || 0}</span></button>`).join('');
     $('qfFit').hidden = !f.withFit && !qf.minFit;
@@ -812,6 +1198,7 @@
 
   let qfTimer;
   let linkPoll;
+  let linkPollMs = 6000;
   let loadSeq = 0;
   const reload = (delay = 0) => {
     clearTimeout(qfTimer);
@@ -849,10 +1236,10 @@
   };
 
   // ---------------------------------------------------------------- 🗑 Clear jobs (POST /api/profiles/:id/clear)
-  // Removes the jobs listed in a stage still to apply to (New, Saved, Skipped, or those three in "Everything"): the
+  // Removes the jobs listed in a stage still to apply to (New, Skipped, or both in "Everything"): the
   // filtered ones or the whole stage. Applied jobs and Track are never touched. "Keep them out" (default) stops later
   // searches from adding them again.
-  const CLEARABLE = ['new', 'saved', 'skipped', ''];
+  const CLEARABLE = ['new', 'skipped', ''];
   const cj = { counts: null };
   const clearBody = (scope) => {
     const body = { status: queueStatus };
@@ -868,12 +1255,11 @@
   const cjScope = () => (filtersOn() ? document.querySelector('input[name="cjScope"]:checked').value : 'all');
   function cjRender() {
     const n = cj.counts[cjScope()].count;
-    const where = queueStatus ? STATUS_LABEL[queueStatus] : 'New, Saved and Skipped';
+    const where = queueStatus ? STATUS_LABEL[queueStatus] : 'New and Skipped';
     $('cjLead').innerHTML = `Removes job links from <b>${esc(queueProfile.label)}</b>'s queue (${esc(where)}). `
       + 'Jobs you applied to and everything in Track stay as they are. This can\'t be undone.';
     $('cjFiltered').textContent = `Only the ${plural(cj.counts.filtered.count, 'job')} that match your search and filters`;
     $('cjAll').textContent = `All ${plural(cj.counts.all.count, 'job')} in ${where}`;
-    $('cjSaved').hidden = !cj.counts[cjScope()].byStatus.saved;
     $('cjGo').textContent = `Clear ${plural(n, 'job')}`;
     $('cjGo').disabled = !n;
   }
@@ -941,7 +1327,7 @@
     const to = Math.min(page * perPage, matched);
     el.innerHTML = `<span class="pg-info">${from}–${to} of ${plural(matched, 'job')}</span>
       <div class="pg-nav">${pages > 1 ? `<button type="button" class="pg-step" data-page="${page - 1}" ${page <= 1 ? 'disabled' : ''}>‹ Previous</button>${btns.join('')}<button type="button" class="pg-step" data-page="${page + 1}" ${page >= pages ? 'disabled' : ''}>Next ›</button>` : ''}</div>
-      <label class="pg-per">Show <select id="pgPer" aria-label="Jobs per page">${[10, 20, 50, 100].map((n) => `<option value="${n}" ${n === perPage ? 'selected' : ''}>${n}</option>`).join('')}</select> a page</label>`;
+      <label class="pg-per">Show <select id="pgPer" aria-label="Jobs per page">${[10, 20, 50, 100, 2000].map((n) => `<option value="${n}" ${n === perPage ? 'selected' : ''}>${n === 2000 ? 'All' : n}</option>`).join('')}</select> a page</label>`;
   }
   $('queuePager').addEventListener('click', (e) => {
     const b = e.target.closest('[data-page]');
@@ -1040,10 +1426,9 @@
         ? `<strong>No jobs match these filters</strong>${plural(total, 'job')} in this stage. Try fewer words or another filter.<br><button type="button" class="btn" data-act="clear-filters">Clear filters</button>`
         : {
           new: '<strong>Nothing new to review</strong>Click "Search now" for a deep search, or turn on autopilot in the profile.',
-          saved: '<strong>No saved jobs</strong>Jobs you open from "New" move here until you mark them applied.',
           applied: '<strong>No applications yet</strong>Jobs you apply to land here: the extension marks them when a form is sent, or use ⚡ Auto apply / the Track board.',
         }[queueStatus] || '<strong>Nothing here</strong>';
-      $('queueList').innerHTML = `<div class="empty" data-icon="${total && filtersOn() ? '🔍' : { new: '✨', saved: '📌', applied: '📨' }[queueStatus] || '🗂'}">${msg}</div>`;
+      $('queueList').innerHTML = `<div class="empty" data-icon="${total && filtersOn() ? '🔍' : { new: '✨', applied: '📨' }[queueStatus] || '🗂'}">${msg}</div>`;
       return;
     }
     $('queueList').innerHTML = matches.map((m) => {
@@ -1051,7 +1436,7 @@
       const sal = j.salaryMin || j.salaryMax ? `${k(j.salaryMin)}${j.salaryMax && j.salaryMax !== j.salaryMin ? `–${k(j.salaryMax)}` : ''}` : '';
       return `<article class="job" data-id="${esc(m.id)}">
         <div class="job-main">
-          ${avatar(j.company)}
+          ${avatar(j.company, j)}
           <div>
             <h3><a href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer" data-act="open">${hl(j.title)}</a></h3>
             <div class="meta">${hl(j.company || '')}${j.location ? ` · ${hl(j.location)}` : ''} · <span class="pill platform">${esc(platformName(j.platform || j.source))}</span>${j.postedAt ? ` · <span class="posted" title="Posted ${esc(day(j.postedAt))}">posted ${esc(ago(j.postedAt))}</span>` : ''} · found ${esc(day(m.createdAt))}</div>
@@ -1062,6 +1447,8 @@
           <div class="rt">
             <div class="salary-tag ${sal ? '' : 'none'}">${sal || 'Salary not listed'}</div>
             <div class="meta"><span class="pill status-${esc(m.status)}">${esc(STATUS_LABEL[m.status] || m.status)}</span>${m.appliedAt ? ` · applied ${esc(day(m.appliedAt))}` : ''}</div>
+            ${replyLine(m)}
+            ${m.status === 'skipped' && m.dupOf ? `<div class="meta dup-of" title="${esc(DUP_WHY[m.dupOf.why] || '')}">↷ Same job as one you applied to: ${esc(m.dupOf.title)}${m.dupOf.at ? ` (${esc(day(m.dupOf.at))})` : ''}</div>` : ''}
           </div>
         </div>
         <div class="tags">
@@ -1079,7 +1466,7 @@
         </div>
         <div class="tags actions-row">
           <a class="btn" href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer" data-act="open">Open job ↗</a>
-          ${j.companyUrl ? `<a class="btn ${m.companyLink?.state === 'found' ? 'primary-soft' : ''}" href="${esc(safeUrl(j.companyUrl))}" target="_blank" rel="noopener noreferrer" data-act="open" title="The same job on the company's own careers site (the autofill extension fills its form)">${m.companyLink?.state === 'found' ? 'Apply on company site ↗' : 'Company site ↗'}</a>` : ''}
+          ${j.companyUrl ? `<a class="btn ${m.companyLink?.state === 'found' || m.direct?.state === 'found' ? 'primary-soft' : ''}" href="${esc(safeUrl(j.companyUrl))}" target="_blank" rel="noopener noreferrer" data-act="open" title="${m.direct?.state === 'found' ? `The direct apply link Kit 🦊 found (${esc(m.direct.via === 'page' ? `the "${m.direct.label || 'Apply'}" button on the company's page` : 'the company\'s board')})` : 'The same job on the company\'s own careers site (the autofill extension fills its form)'}">${m.companyLink?.state === 'found' || m.direct?.state === 'found' ? 'Apply on company site ↗' : 'Company site ↗'}</a>` : ''}
           ${linkButton(m)}
           <button type="button" class="btn tailor-btn" data-act="tailor" title="Read the job description and tailor the cover letter, answers and resume to it">✨ Tailor</button>
           ${m.resume ? `<a class="btn" href="${resumeUrl(m, 'pdf')}" download title="The resume tailored for this job, ready to upload">⤓ Resume</a>` : ''}
@@ -1087,7 +1474,7 @@
           ${m.status === 'new' ? '<button type="button" class="btn ghost" data-act="skip">Skip</button>' : ''}
           <span class="meta">${esc(m.status === 'new' && m.companyLink?.state === 'found' ? 'Apply on the company\'s own site' : NEXT_STEP[m.status] || '')}</span>
         </div>
-        ${m.check && ['new', 'saved'].includes(m.status) ? checkDetails(m.check) : ''}
+        ${m.check && m.status === 'new' ? checkDetails(m.check) : ''}
         <div class="tailor-box" hidden></div>
       </article>`;
     }).join('');
@@ -1136,7 +1523,7 @@
     aa.pool = matches.map((m) => m.id);
     fillAts(matches);
   }
-  const aaCandidates = () => aa.pool.map((id) => matchesById[id]).filter((m) => m && ['new', 'saved'].includes(m.status));
+  const aaCandidates = () => aa.pool.map((id) => matchesById[id]).filter((m) => m && m.status === 'new');
   const LEVEL_ORDER = { ready: 0, review: 1, blocked: 2 };
   const byBest = (a, b) => (LEVEL_ORDER[a.check?.level] ?? 1) - (LEVEL_ORDER[b.check?.level] ?? 1) || (b.job.fit ?? -1) - (a.job.fit ?? -1);
   const preparedJobs = () => aaCandidates().filter((m) => m.check).sort(byBest);
@@ -1425,7 +1812,7 @@
       ${fitRing(j.fit, m)}
       <div class="aa-job-main">
         <a class="aa-job-title" href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer" data-aa="open">${esc(j.title)}</a>
-        <div class="meta">${esc(j.company || '')}${j.location ? ` · ${esc(j.location)}` : ''} · ${esc(site)}</div>
+        <div class="meta co-line">${avatar(j.company, j, 'xs')}${esc(j.company || '')}${j.location ? ` · ${esc(j.location)}` : ''} · ${esc(site)}</div>
         ${have.length + miss.length ? `<div class="aa-skills">${have.map((s) => `<span class="sk have" title="On your resume">✓ ${esc(s)}</span>`).join('')}${miss.map((s) => (added.has(s)
           ? `<span class="sk add" title="Not on your resume: added to the tailored resume. Study it before an interview.">+ ${esc(s)}</span>`
           : `<span class="sk miss" title="The job asks for it; your resume doesn't show it">✗ ${esc(s)}</span>`)).join('')}</div>` : ''}
@@ -1821,8 +2208,8 @@
     for (const id of ids) {
       if (ext.seenApplied.has(id)) continue;
       ext.seenApplied.add(id);
-      if (!saved && ['new', 'saved', 'skipped'].includes(matchesById[id]?.status)) {
-        api(`/api/matches/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status: 'applied', from: ['new', 'saved', 'skipped'] } }).catch(() => {});
+      if (!saved && ['new', 'skipped'].includes(matchesById[id]?.status)) {
+        api(`/api/matches/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status: 'applied', from: ['new', 'skipped'] } }).catch(() => {});
       }
       if (matchesById[id]) matchesById[id] = { ...matchesById[id], status: 'applied' };
       dropRow(id);
@@ -1858,7 +2245,7 @@
   }
   function soonRefresh() { clearTimeout(refreshTimer); refreshTimer = setTimeout(refreshView, 1500); }
   document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - lastRefresh > 10_000) refreshView(); });
-  // back on this tab (after applying in another one): jobs that left New / Saved meanwhile leave the lists too
+  // back on this tab (after applying in another one): jobs that left New meanwhile leave the lists too
   let lastSync = 0;
   document.addEventListener('visibilitychange', async () => {
     if (document.hidden || !queueProfile || $('autoApply').hidden || aa.running || Date.now() - lastSync < 10_000) return;
@@ -1879,7 +2266,12 @@
     setTimeout(() => { if (ext.pending.delete(id)) reject(noExt('The extension didn\'t answer: reload this page.')); }, ms);
   });
   const AUTO_FORM = /^https:\/\/((boards|job-boards)\.greenhouse\.io|jobs\.lever\.co|jobs\.ashbyhq\.com|apply\.workable\.com)\//;
-  const autoUrl = (m) => [m.job.companyUrl, m.job.url].find((u) => u && AUTO_FORM.test(u)) || '';
+  const directUrl = (m) => [m.job.companyUrl, m.job.url].find((u) => u && AUTO_FORM.test(u)) || '';
+  // the extension's "career sites" permission (its Options): any job page that isn't a job board, the company's own
+  // link first; the extension clicks its way to the form there (extension/fill.js AUTO_BLOCKED, autoStartUrl)
+  const JOB_BOARD = /(^|\.)(linkedin|indeed|ziprecruiter|glassdoor|dice|lensa|jobright)\.[a-z.]+$/i;
+  const pageUrl = (m) => [m.job.companyUrl, m.job.url].find((u) => { try { const x = new URL(u); return x.protocol === 'https:' && !JOB_BOARD.test(x.hostname); } catch { return false; } }) || '';
+  const autoUrl = (m) => directUrl(m) || (ext.info?.anySite ? pageUrl(m) : '');
   const SOFT = new Set(['skills', 'shortdesc']); // warnings that don't hold a job back
   function autoJobs() {
     const prepared = preparedJobs();
@@ -1887,7 +2279,10 @@
     const ok = (m) => m.check.level !== 'blocked' && (withWarn || m.check.warnings.every((w) => SOFT.has(w.kind) || w.confirmed));
     const blocked = prepared.filter((m) => m.check.level === 'blocked');
     const eligible = prepared.filter((m) => autoUrl(m) && ok(m));
-    return { prepared, eligible, blocked, yours: prepared.filter((m) => m.check.level !== 'blocked' && !eligible.includes(m)) };
+    const yours = prepared.filter((m) => m.check.level !== 'blocked' && !eligible.includes(m));
+    // more that could go: on a company page, once career sites are allowed in the extension
+    const wouldGo = ext.info && !ext.info.error && !ext.info.anySite ? yours.filter((m) => ok(m) && pageUrl(m)).length : 0;
+    return { prepared, eligible, blocked, yours, wouldGo };
   }
   function renderApply() {
     const j = autoJobs();
@@ -1898,6 +2293,7 @@
         <div class="aa-legend"><span><i class="auto"></i>🤖 ${j.eligible.length} can be sent for you</span><span><i class="you"></i>✋ ${j.yours.length} you apply to yourself${formTodo(j).length ? ` <button type="button" class="aa-link" data-findforms title="Looks for the same jobs on the companies' own Greenhouse, Lever, Ashby and Workable boards (free)">🔎 find their company forms</button>`
           : paidTodo(j).length ? ` <button type="button" class="aa-link" data-findforms="paid" title="Asks Google for Jobs for each job's apply links and keeps the company's own Greenhouse, Lever, Ashby or Workable form (same company and title only). One SerpApi request a job: your key, else the server's">🔎 ask Google for Jobs too (${paidTodo(j).length} credits)</button>` : ''}</span>
           <span><i class="stop"></i>⛔ ${j.blocked.length} need you first${j.blocked.length ? ' <button type="button" class="aa-link" data-go="2">see why</button>' : ''}</span></div>
+        ${j.wouldGo ? `<p class="aa-lastrun">🔓 ${plural(j.wouldGo, 'more job')} could be sent for you: in the extension's <b>Options</b>, click <b>Allow career sites</b> (it then clicks the Apply button on the company's page like you would). Then reload this page.</p>` : ''}
         <p class="aa-lastrun"><button type="button" class="aa-link" data-marked>✓ Already applied to some of these? Mark them applied</button>${lastRunLink()}</p>`
       : '<p class="aa-lead">No prepared jobs yet. <button type="button" class="btn" data-go="1">← 1 · Prepare</button></p>';
     $('aaAutoN').textContent = String(j.eligible.length);
@@ -1910,10 +2306,10 @@
     if (!ext.run?.active) checkExt();
   }
   // ✋ jobs with no form the extension can fill, not looked up yet (or a week ago): the same job on the company's board
-  const formTodo = (j) => j.yours.filter((m) => !autoUrl(m) && !(m.formLookup?.v >= 2 && Date.now() - Date.parse(m.formLookup.at) < 7 * 86400_000));
+  const formTodo = (j) => j.yours.filter((m) => !directUrl(m) && !(m.formLookup?.v >= 2 && Date.now() - Date.parse(m.formLookup.at) < 7 * 86400_000));
   const recentDays = (at, days = 7) => Boolean(at) && Date.now() - Date.parse(at) < days * 86400_000;
   // …and those Google for Jobs wasn't asked about yet (for the form or the description): one credit each
-  const paidTodo = (j) => j.yours.filter((m) => !autoUrl(m) && !recentDays(m.formLookup?.paidAt) && !/Google for Jobs/.test(m.descFrom || '')
+  const paidTodo = (j) => j.yours.filter((m) => !directUrl(m) && !recentDays(m.formLookup?.paidAt) && !/Google for Jobs/.test(m.descFrom || '')
     && !(m.descLookup && !m.descLookup.found && recentDays(m.descLookup.at)));
   // the last run's results (kept by the extension until the next run) after the page was reloaded
   const lastRunLink = () => {
@@ -2020,11 +2416,12 @@
       ? (run.current ? `Now: ${run.current.title}${run.current.company ? ` at ${run.current.company}` : ''} (keep Chrome open)` : 'Next job in a few seconds…')
       : `${run.done < run.total ? (run.limitHit ? 'Stopped at your daily limit.' : 'Stopped.') : 'Done.'}${left ? ' The jobs that need you are open in Chrome tabs.' : ''}`;
     $('aaAutoTiles').innerHTML = `<div class="aa-tile ok"><b>${n('applied')}</b><span>✓ Applied</span></div>`
-      + `<div class="aa-tile warn"><b>${n('needs')}</b><span>✋ Needs you</span></div><div class="aa-tile bad"><b>${n('error')}</b><span>⚠ Error</span></div>`
+      + `<div class="aa-tile warn${n('needs') ? ' clickable" role="button" tabindex="0" data-ropen-first title="Open the first job that needs you and fill it there' : ''}"><b>${n('needs')}</b><span>✋ Needs you</span></div><div class="aa-tile bad"><b>${n('error')}</b><span>⚠ Error</span></div>`
+      + (n('skipped') ? `<div class="aa-tile" title="The same job as one you applied to before: not sent again"><b>${n('skipped')}</b><span>↷ Applied before</span></div>` : '')
       + `<div class="aa-tile"><b>${Math.max(0, run.total - run.done)}</b><span>⏳ To go</span></div>`;
-    const label = { applied: ['ok', '✓ Applied'], needs: ['warn', '✋ Needs you'], error: ['bad', '⚠ Error'] };
+    const label = { applied: ['ok', '✓ Applied'], needs: ['warn', '✋ Needs you'], error: ['bad', '⚠ Error'], skipped: ['muted', '↷ Applied before'] };
     // "needs you" / "error" rows: sent them yourself? Tick them (or ✓ on the row) and mark them applied
-    const open = new Set(run.results.filter((r) => r.status !== 'applied').map((r) => r.id));
+    const open = new Set(run.results.filter((r) => !['applied', 'skipped'].includes(r.status)).map((r) => r.id));
     for (const id of ext.picked) if (!open.has(id)) ext.picked.delete(id);
     $('aaAutoList').innerHTML = run.results.slice().reverse().map((r) => {
       const [cls, text] = label[r.status] || ['', r.status];
@@ -2035,12 +2432,13 @@
         ${pick ? `<label class="aa-pick" title="Select"><input type="checkbox" data-rpick ${picked ? 'checked' : ''} aria-label="Select ${esc(r.title)}"></label>` : ''}
         ${fitRing(m?.job?.fit ?? null, m)}<div class="aa-job-main"><b>${esc(r.title)}</b><div class="meta">${esc(r.company || '')}</div>
         ${r.reason ? `<p class="reason">${esc(r.reason)}</p>` : ''}</div><div class="aa-job-side"><span class="pill chk ${cls}">${text}</span>
+        ${pick ? '<button type="button" class="btn small primary" data-ropen title="Bring its application form to the front and fill it there for you, step by step; you finish and send it">▶ Open &amp; fill</button>' : ''}
         ${pick ? '<button type="button" class="btn small aa-mark" data-rapplied title="You sent it yourself (or the site confirmed it by email): mark it applied">✓ I applied</button>' : ''}</div></li>`;
     }).join('');
     syncRunPicks(open.size);
     renderPending();
     aaGuide();
-    // applied jobs leave New / Saved
+    // applied jobs leave New
     appliedElsewhere(run.results.filter((r) => r.status === 'applied').map((r) => r.id));
     if (!run.active) { if (queueProfile) showQueue(queueProfile.id).catch(() => {}); return; }
     // the extension's service worker can sleep between jobs and drop the connection: ask again every few seconds
@@ -2048,7 +2446,7 @@
     ext.poll = setTimeout(() => extCall('ping').then((i) => { ext.info = i; onAutoRun(i.run); }).catch(() => {}), 5000);
   }
   // ---- marking jobs applied by hand (the run left them for the person, or the extension's "applied" got lost)
-  function syncRunPicks(open = ext.run ? ext.run.results.filter((r) => r.status !== 'applied').length : 0) {
+  function syncRunPicks(open = ext.run ? ext.run.results.filter((r) => !['applied', 'skipped'].includes(r.status)).length : 0) {
     $('aaRunSel').hidden = !open;
     const n = ext.picked.size;
     $('aaRunN').textContent = `${n} selected of ${open}`;
@@ -2068,7 +2466,27 @@
   $('aaAutoList').addEventListener('click', (e) => {
     const b = e.target.closest('[data-rapplied]');
     if (b) markApplied([b.closest('[data-id]').dataset.id]).catch((err) => flash(err.message, true));
+    const o = e.target.closest('[data-ropen]');
+    if (o) openForPerson(o.closest('[data-id]').dataset.id, o);
   });
+  /** A job the run left for the person: its form comes to the front in Chrome and the extension fills it there. */
+  function openForPerson(id, btn) {
+    const m = matchesById[id];
+    const url = [m?.job?.companyUrl, m?.job?.url].find((u) => /^https:\/\//.test(u || '')) || '';
+    if (btn) btn.disabled = true;
+    extCall('open', { id, url }, 45000)
+      .then(() => flash('Opened in Chrome: the extension fills it step by step. Check the answers, finish anything orange and send it.'))
+      .catch((err) => flash(/unknown command/i.test(err.message) ? 'Update the Job Collector extension (1.6.0 or newer) to open and fill a job from here.' : err.message, true))
+      .finally(() => { if (btn) btn.disabled = false; });
+  }
+  const openFirstNeeds = (e) => {
+    if (!e.target.closest('[data-ropen-first]') || (e.type === 'keydown' && !['Enter', ' '].includes(e.key))) return;
+    e.preventDefault();
+    const r = (ext.run?.results || []).find((x) => x.status === 'needs');
+    if (r) openForPerson(r.id);
+  };
+  $('aaAutoTiles').addEventListener('click', openFirstNeeds);
+  $('aaAutoTiles').addEventListener('keydown', openFirstNeeds);
   $('aaRunAll').onclick = () => {
     for (const r of ext.run?.results || []) if (r.status !== 'applied') ext.picked.add(r.id);
     if (ext.run) onAutoRun(ext.run);
@@ -2102,7 +2520,7 @@
     const done = [...bulk];
     for (const id of ids.filter((x) => !bulk.includes(x))) { // another profile's job (an older run), or already applied
       try {
-        const r = await api(`/api/matches/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status: 'applied', from: ['new', 'saved', 'skipped'] } });
+        const r = await api(`/api/matches/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status: 'applied', from: ['new', 'skipped'] } });
         if (r.match?.status === 'applied') { matchesById[id] = r.match; done.push(id); }
       } catch { /* removed meanwhile */ }
     }
@@ -2175,7 +2593,7 @@
     const { eligible } = autoJobs();
     if (!eligible.length) return;
     const who = queueProfile?.fullName || 'the candidate';
-    if (!confirm(`Apply to ${plural(eligible.length, 'job')} automatically, as ${who}?\n\nThe extension opens each company form in a background tab, fills it, attaches the tailored resume and clicks Submit after a countdown (you can stop each one in its tab). On a CAPTCHA it pauses and brings that tab to the front: solve it and the extension submits by itself. Forms with a question it can't answer are left open for you.`)) return;
+    if (!confirm(`Apply to ${plural(eligible.length, 'job')} automatically, as ${who}?\n\nThe extension opens each job in a background tab (on a job page it clicks the Apply button to get to the form, like you would), fills it step by step, attaches the tailored resume and clicks Submit after a countdown (you can stop each one in its tab). Sign-ins and new accounts are left to you. On a CAPTCHA it pauses and brings that tab to the front: solve it and the extension submits by itself. Forms with a question it can't answer are left open for you.`)) return;
     $('aaAutoGo').disabled = true;
     try {
       ext.view = 'run';
@@ -2213,7 +2631,7 @@
       const moved = r.matches.filter((x) => before[x.id] && before[x.id] !== x.check.level).length;
       if (r.changed) flash(`Re-checked ${plural(r.matches.length, 'prepared job')}: ${plural(r.changed, 'job')} changed${moved ? `, ${moved} moved` : ''}. Now ${r.levels.ready} can be sent, ${r.levels.review} check first, ${r.levels.blocked} need you.`, false, 8000);
       const again = preparedJobs().filter((m) => m.check.level === 'blocked')
-        .concat(aa.results.filter((r) => r.error).map((r) => matchesById[r.id]).filter((m) => m && ['new', 'saved'].includes(m.status)));
+        .concat(aa.results.filter((r) => r.error).map((r) => matchesById[r.id]).filter((m) => m && m.status === 'new'));
       if (again.length) {
         flash(`Checking again ${plural(again.length, 'job')} that needed you…`);
         await runAutoApply([...new Set(again)]);
@@ -2353,7 +2771,7 @@
       if (act === 'back') { await amSaveLetter(); am.i = Math.max(0, am.i - 1); renderApplyMode(); return; }
       if (!m) return;
       if (act === 'open') {
-        const r = await api(`/api/matches/${encodeURIComponent(m.id)}`, { method: 'PATCH', body: { opened: true, ...(m.status === 'new' && { status: 'saved' }) } }).catch(() => null);
+        const r = await api(`/api/matches/${encodeURIComponent(m.id)}`, { method: 'PATCH', body: { opened: true } }).catch(() => null);
         if (r) { am.list[am.i] = r.match; matchesById[m.id] = r.match; }
       } else if (act === 'copy-letter') {
         await copy($('amPanel').querySelector('.am-letter').value);
@@ -2553,8 +2971,8 @@
     const act = el.dataset.act;
     try {
       if (act === 'open') {
-        // opened: the autofill extension fills this job's application form (and "new" moves to "saved")
-        api(`/api/matches/${encodeURIComponent(m.id)}`, { method: 'PATCH', body: { opened: true, ...(m.status === 'new' && { status: 'saved' }) } }).catch(() => {});
+        // opened: the autofill extension fills this job's application form (the job stays in New)
+        api(`/api/matches/${encodeURIComponent(m.id)}`, { method: 'PATCH', body: { opened: true } }).catch(() => {});
       } else if (act === 'tailor') {
         const box = card.querySelector('.tailor-box');
         if (!box.hidden) { box.hidden = true; return; }
@@ -2705,7 +3123,6 @@
 
   // ---------------------------------------------------------------- pipeline board (track applications)
   const COLUMNS = [
-    { key: 'saved', label: 'Saved', color: '#38bdf8' },
     { key: 'applied', label: 'Applied', color: '#a78bfa' },
     { key: 'interview', label: 'Interview', color: '#facc15' },
     { key: 'offer', label: 'Offer', color: '#22c55e' },
@@ -2713,7 +3130,7 @@
   ];
   let boardItems = {};
   async function showBoard() {
-    header('Track applications', 'Step 3: every application from Saved to Offer, across your profiles', [['Workflow'], ['3 · Track applications']]);
+    header('Track applications', 'Step 3: every application from Applied to Offer, across your profiles', [['Workflow'], ['3 · Track applications']]);
     const { profiles } = await api('/api/profiles');
     const sel = $('boardProfile');
     const keep = sel.value;
@@ -2732,15 +3149,15 @@
         <div class="col-head"><span><i style="background:${col.color}"></i>${col.label}</span><span class="c-count">${items.length}</span></div>
         ${items.map((m) => `<div class="card" draggable="true" data-id="${esc(m.id)}">
             <a class="c-title" href="${esc(safeUrl(m.job.url))}" target="_blank" rel="noopener noreferrer">${esc(m.job.title)}</a>
-            <div class="c-meta">${esc(m.job.company || '')}${m.job.location ? ` · ${esc(m.job.location)}` : ''}</div>
+            <div class="c-meta co-line">${avatar(m.job.company, m.job, 'xs')}${esc(m.job.company || '')}${m.job.location ? ` · ${esc(m.job.location)}` : ''}</div>
             <div class="c-meta">${esc(PLATFORM[m.job.platform] || m.job.platform || m.job.source || '')}${shown.length > 1 ? ` · ${esc(m.profileLabel)}` : ''}${m.appliedAt ? ` · applied ${esc(day(m.appliedAt))}` : ''}</div>
             ${m.job.postedAt ? `<div class="c-meta" title="Posted ${esc(day(m.job.postedAt))}">posted ${esc(ago(m.job.postedAt))}</div>` : ''}
-            ${m.lastReply ? `<div class="c-reply" title="${esc(m.replies?.[0]?.subject || '')}">${kindChip(m.lastReply.kind, m.replies?.[0]?.verified !== false)} ${esc(day(m.lastReply.at))}</div>` : ''}
+            ${m.lastReply ? `<div class="c-reply" title="${esc(m.replies?.[0]?.subject || '')}">${kindChip(m.lastReply.kind, m.replies?.[0]?.verified !== false)} ${esc(day(m.lastReply.at))}${m.lastReply.when && m.lastReply.kind !== 'rejected' ? ` · ${esc(new Date(m.lastReply.when).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))}` : ''} ${m.lastReply.kind === 'rejected' ? '' : replyLink({ ...m.replies?.[0], ...m.lastReply, link: m.lastReply.link || (m.replies || []).find((x) => x.links?.length)?.links[0] })}</div>` : ''}
             <div class="c-foot">
               ${m.job.fit != null ? `<span class="fit ${m.job.fit >= 70 ? 'hi' : m.job.fit >= 40 ? 'mid' : 'lo'}">${m.job.fit}%</span>` : '<span></span>'}
               <select data-board-status aria-label="Status">${Object.entries(STATUS_LABEL).map(([v, l]) => `<option value="${v}" ${v === m.status ? 'selected' : ''}>${l}</option>`).join('')}</select>
             </div>
-          </div>`).join('') || `<div class="c-empty">${col.key === 'saved' ? 'Jobs you open from the queue' : 'Drop a card here'}</div>`}
+          </div>`).join('') || `<div class="c-empty">Drop a card here</div>`}
       </div>`;
     }).join('');
   }
@@ -3479,7 +3896,9 @@
     $('tsResumeInstructions').value = st.resumeInstructions || '';
     tsCount();
     $('tsServerKey').checked = st.serverKey;
-    $('tsAddSkills').value = String(st.maxAddedSkills ?? (st.addMissingSkills === false ? 0 : 3));
+    const addN = st.maxAddedSkills ?? (st.addMissingSkills === false ? 0 : 3);
+    $('tsAddSkills').value = addN && st.addMost !== false ? 'most' : String(addN);
+    if (!$('tsAddSkills').value) $('tsAddSkills').value = '3';
     for (const r of document.getElementsByName('tsResumeMode')) r.checked = r.value === (st.resumeMode || 'builtin');
     resumeModeSync();
     addSkillsHint();
@@ -3497,7 +3916,8 @@
       mode, provider, model: pick === CUSTOM ? $('tsCustom').value.trim() : pick, effort: $('tsEffort').value,
       length: $('tsLength').value, tone: $('tsTone').value, instructions: $('tsInstructions').value,
       resumeInstructions: $('tsResumeInstructions').value,
-      serverKey: $('tsServerKey').checked, maxAddedSkills: Number($('tsAddSkills').value), resume: $('tsResume').checked,
+      serverKey: $('tsServerKey').checked, resume: $('tsResume').checked,
+      maxAddedSkills: $('tsAddSkills').value === 'most' ? 3 : Number($('tsAddSkills').value), addMost: $('tsAddSkills').value === 'most',
       resumeMode: resumeMode(),
     };
   }
@@ -3534,6 +3954,10 @@
   function addSkillsHint() {
     if (resumeMode() === 'prompt') {
       $('tsAddSkillsHint').textContent = 'Off with "My prompt only": missing skills are only listed to study. A job missing 4 or more gets a "Skill gap" alert.';
+      return;
+    }
+    if ($('tsAddSkills').value === 'most') {
+      $('tsAddSkillsHint').textContent = 'Every skill the job asks for that your resume doesn\'t show goes on the tailored resume\'s skills when there are 3 or fewer; when there are more, all but the 2 the posting asks for least (most-asked first, up to 15). They are listed so you can study them before an interview. No "Skill gap" alert. Applies to prepared jobs right away when you save (✨ Tailor again for a new letter).';
       return;
     }
     const n = Number($('tsAddSkills').value) || 0;
@@ -3607,8 +4031,10 @@
 
   // ---------------------------------------------------------------- Gmail job alerts
   function renderGmail(g, profiles) {
-    $('gmailOff').hidden = g.configured || g.connected;
-    $('gmailNew').hidden = !g.configured || g.connected;
+    const again = g.connected && g.status !== 'ok' && g.mode === 'imap'; // the app password stopped working: a new one
+    $('gmailNew').hidden = g.connected && !again;
+    $('gmailConnect').hidden = !g.configured;
+    if (again && !$('gmailImapEmail').value) $('gmailImapEmail').value = g.email || '';
     $('gmailOn').hidden = !g.connected;
     if (!g.connected) return;
     const mine = profiles.filter((p) => p.userId === me?.id);
@@ -3616,7 +4042,7 @@
     const ok = g.status === 'ok';
     $('gmailState').innerHTML = ok ? `<span class="status-ok">connected</span> · checked every ${g.everyHours} h`
       : `<span class="status-bad">needs reconnecting</span> ${esc(g.error || '')}`;
-    $('gmailReconnect').hidden = ok;
+    $('gmailReconnect').hidden = ok || g.mode === 'imap';
     $('gmailSync').disabled = !ok;
     $('gmailProfile').innerHTML = '<option value="">Don\'t import alert jobs</option>'
       + mine.map((p) => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join('');
@@ -3654,8 +4080,21 @@
     } catch (err) { flash(err.message, true); }
     showAccount();
   };
+  $('gmailImapForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    $('gmailImapGo').disabled = true;
+    flash('Signing in to Gmail…', false, 0);
+    try {
+      await api('/api/gmail/imap', { method: 'POST', body: { email: $('gmailImapEmail').value, appPassword: $('gmailImapPass').value } });
+      $('gmailImapPass').value = '';
+      flash('Gmail connected. Reading your job emails…', false, 0);
+      const { sync } = await api('/api/gmail/sync', { method: 'POST', body: {} }).catch((err) => ({ sync: { error: err.message } }));
+      flash(sync?.error ? `Connected; the first import failed: ${sync.error}` : `Gmail connected: ${syncText(sync)}.`, Boolean(sync?.error), 15000);
+    } catch (err) { flash(err.message, true); } finally { $('gmailImapGo').disabled = false; }
+    showAccount();
+  });
   $('gmailDisconnect').onclick = async () => {
-    if (!confirm('Disconnect Gmail? The service stops reading your job alerts and Google access is revoked. Jobs already imported stay in the queue.')) return;
+    if (!confirm('Disconnect Gmail? The service stops reading your job alerts and forgets the access (with an app password, delete it at myaccount.google.com/apppasswords too). Jobs already imported stay in the queue.')) return;
     try { await api('/api/gmail', { method: 'DELETE' }); flash('Gmail disconnected.'); } catch (err) { flash(err.message, true); }
     showAccount();
   };

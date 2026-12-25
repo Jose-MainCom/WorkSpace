@@ -52,7 +52,7 @@ export function findMatchForUrl(user, pageUrl, wantId = '') {
   const asked = wantId && list.find((m) => m.id === wantId);
   if (asked && same(asked)) return { match: asked, guess: false };
   // several candidates' copies: one still to apply to, the most recently opened first
-  const rank = (m) => (['new', 'saved'].includes(m.status) ? 2 : 0) + (m.openedAt ? 1 : 0);
+  const rank = (m) => (m.status === 'new' ? 2 : 0) + (m.openedAt ? 1 : 0);
   const hit = list.filter(same).sort((a, b) => rank(b) - rank(a) || String(b.openedAt || '').localeCompare(String(a.openedAt || '')))[0];
   if (hit) return { match: hit, guess: false };
   const recent = list.filter((m) => m.openedAt && Date.now() - Date.parse(m.openedAt) < RECENT_MS)
@@ -181,6 +181,7 @@ export function autofillData(profile, match, guess = false) {
       check: match.check || null, hasResume: Boolean(match.resume?.doc), tailored: Boolean(match.tailored),
       resumeFile: resumeFileName(profile, match, 'pdf'), coverLetterFile: coverLetterFileName(profile, match, 'pdf'),
       hasLetter: Boolean(String(match.packet?.coverLetter || '').trim()),
+      ...(match.dupOf && { dupOf: { title: match.dupOf.title, company: match.dupOf.company, status: match.dupOf.status } }),
     },
     fields: {
       fullName: profile.fullName || '',
@@ -201,6 +202,8 @@ export function autofillData(profile, match, guess = false) {
       workAuthorization: yesNo(a.workAuthorization),
       sponsorship: yesNo(a.needsSponsorship),
       relocate: yesNo(a.willingToRelocate),
+      // office days (hybrid / onsite roles): from the work types the profile takes; '' when unknown
+      onsite: Array.isArray(profile.workTypes) && profile.workTypes.length ? (profile.workTypes.some((w) => w === 'hybrid' || w === 'onsite') ? 'Yes' : 'No') : '',
       formerEmployee: match.job.company && !workedAt(profile, match.job.company) ? 'no' : '',
       usPerson: us,
       exportAffected: us === 'yes' ? 'no' : '', // the deemed export rule is about foreign nationals

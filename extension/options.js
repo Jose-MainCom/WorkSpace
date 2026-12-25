@@ -36,6 +36,20 @@ async function save() {
   return true;
 }
 
+// 🤖 on any company's careers page: the "all sites" permission, asked here (it needs a click on an extension page)
+const ALL_SITES = { origins: ['https://*/*'] };
+async function showSites() {
+  const on = await chrome.permissions.contains(ALL_SITES);
+  $('sitesState').textContent = on ? '✓ allowed: jobs on company pages are applied to as well' : 'not allowed: only Greenhouse, Lever, Ashby and Workable forms';
+  $('sites').textContent = on ? 'Stop on career sites' : 'Allow career sites';
+}
+showSites();
+$('sites').addEventListener('click', async () => {
+  if (await chrome.permissions.contains(ALL_SITES)) await chrome.permissions.remove(ALL_SITES);
+  else await chrome.permissions.request(ALL_SITES);
+  showSites();
+});
+
 $('f').addEventListener('submit', async (e) => {
   e.preventDefault();
   if (await save()) msg('Saved.', true);

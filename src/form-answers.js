@@ -19,7 +19,7 @@ import { UserError } from './options.js';
 import { cleanSkillNotes } from './profiles.js';
 
 export const MAX_QUESTIONS = 40;
-const KINDS = new Set(['text', 'textarea', 'select', 'radio', 'checkbox']);
+const KINDS = new Set(['text', 'textarea', 'select', 'radio', 'checkbox', 'date']);
 // never answered (the extension leaves these to the person too)
 const PERSONAL = /gender|\brace\b|ethnic|hispanic|latino|veteran|disabilit|pronoun|sexual orientation|transgender|date of birth|birth ?date|\bage\b|social security|\bssn\b|criminal|convicted|password|passcode|captcha|verification code|passport|licen[cs]e (number|no\b|#)|\bbank\b|routing|account number|card number|credit card|\biban\b|tax (id|number)|national (id|insurance)|signature|sign here|initials|\bconsent\b|i (agree|acknowledge|certify|attest|confirm|understand)|terms (and|&) conditions|privacy (policy|notice)/i;
 
@@ -161,7 +161,8 @@ export function cleanQuestions(list) {
     options: (Array.isArray(q?.options) ? q.options : []).map((o) => str(o, 200)).filter(Boolean).slice(0, 60),
     required: Boolean(q?.required),
     max: Math.min(Math.max(Number(q?.max) || 0, 0), 10000),
-  })).filter((q) => q.id && q.label.length >= 2 && !PERSONAL.test(q.label) && (!['select', 'radio', 'checkbox'].includes(q.kind) || q.options.length));
+  })).filter((q) => q.id && q.label.length >= 2 && !PERSONAL.test(q.label) && (!['select', 'radio', 'checkbox'].includes(q.kind) || q.options.length))
+    .map((q) => (q.kind === 'date' ? { ...q, options: [], format: q.options[0] === 'month' ? 'YYYY-MM' : 'YYYY-MM-DD' } : q));
 }
 
 const ASKS_EXPERIENCE = /experience|describe|tell us|explain|walk us|background|worked with|work with|used|familiar|proficien|expertise|knowledge|comfortable/i;
@@ -247,6 +248,8 @@ const ANSWER_SCHEMA = {
 const ANSWER_RULES = `You fill in a job application form for a candidate, answering each question the way the candidate would (first person), from the facts given only.
 Evidence, strongest first: the candidate's own earlier answers to form questions (reuse them when a question means the same thing, however it is worded), their standard answers, their experience-by-skill notes, the resume and cover letter tailored for this job, their resume and profile, and the job.
 - One answer per question, with its id. select / radio: "value" is exactly one of the options, copied as written. checkbox: "values" lists the options that are true for the candidate ("value" empty). text / textarea: "value" is the answer ("values" empty).
+- date: "value" in the question's "format" (YYYY-MM-DD, or YYYY-MM); a start / availability date = today plus the candidate's notice period (today's date is in <today>); a date the facts don't give: "".
+- A text question that is a search box for a place, school or company: the plain name as such lists write it ("Austin, Texas", "University of Texas at Austin").
 - "Do you have experience with X?" / "Have you used X?": Yes only when the resume, skills or notes show X; No when they clearly don't.
 - "Describe your experience with X" / "Tell us about a project…": 2-5 sentences, specific, from the resume and notes (where, what they built, the result when stated). textarea answers stay under the question's max length.
 - "Your most complex / proudest / most challenging project (with X)": pick the most relevant real project from the tailored resume (else the resume): the problem, the candidate's part, the technical difficulty (scale, data, architecture, trade-offs) and the outcome as written. When the resume shows nothing with X, follow the question's hint if it offers an alternative (e.g. "present a product engineering / AI project"), else describe the closest real project and say plainly how it relates to X. Never claim experience with X the resume doesn't show.
@@ -291,6 +294,11 @@ function fitAnswer(q, a) {
     const values = [...new Set((a.values || []).map((v) => pickOption(q.options, v)).filter(Boolean))];
     return values.length ? { id: q.id, value: '', values, source: 'ai' } : null;
   }
+  if (q.kind === 'date') { // as the date box takes it
+    const m = String(a.value || '').match(/\b(\d{4})-(\d{2})(?:-(\d{2}))?\b/);
+    const value = m ? (q.format === 'YYYY-MM' ? `${m[1]}-${m[2]}` : m[3] ? m[0] : '') : '';
+    return value ? { id: q.id, value, values: [], source: 'ai' } : null;
+  }
   const value = q.options.length ? pickOption(q.options, a.value) : text(a.value, q.max || (q.kind === 'textarea' ? 4000 : 300));
   return value ? { id: q.id, value, values: [], source: 'ai' } : null;
 }
@@ -299,6 +307,18 @@ function fitAnswer(q, a) {
  * Answers for a form's open questions: [{ id, value, values, source: saved | resume | ai | cached, from? }] plus
  * { engine, why }. Questions it can't answer are left out. `match.formAnswers` keeps them for the next fill.
  */
+/**
+ * The AI for form answers: the member's Tailor AI, else the project's Codex AI (Custom AI: CUSTOM_AI_*), so questions
+ * the rules can't answer still get one (2026-12-25 user request "if you can't perform it, integrate with codex api").
+ * Not when the member turned off the service's AI key; FORM_AI_CODEX=off turns the fallback off.
+ */
+export function answerPlan(user) {
+  const plan = tailorPlan(user);
+  if (plan.engine === 'ai' || /^(off|0|false|no)$/i.test(String(process.env.FORM_AI_CODEX || ''))) return plan;
+  const codex = tailorPlan({ ...user, tailor: { ...(user?.tailor || {}), provider: 'custom', model: '', mode: 'auto' } });
+  return codex.engine === 'ai' ? { ...codex, fallback: true } : plan;
+}
+
 export async function answerQuestions(user, profile, match, rawQuestions) {
   const questions = cleanQuestions(rawQuestions);
   const company = match.job?.company || '';
@@ -315,14 +335,14 @@ export async function answerQuestions(user, profile, match, rawQuestions) {
   for (const [id, a] of rulesAnswers(profile, questions.filter((q) => !answers.has(q.id)), company)) answers.set(id, a);
   const open = questions.filter((q) => !answers.has(q.id) && !unanswerable.has(q.id));
   const asked = new Set();
-  const plan = tailorPlan(user);
+  const plan = answerPlan(user);
   let why = '';
   let model = '';
   if (open.length && plan.engine === 'ai') {
     try {
       const r = await aiJson(plan, user.id, {
         system: ANSWER_RULES, schema: ANSWER_SCHEMA, effort: effortFor(plan, 'parse'), timeoutMs: 45_000,
-        prompt: `${factsBlock(profile, match)}\n\n<questions>\n${JSON.stringify(open.map(({ id, label, hint, kind, options, required, max }) => ({ id, label, ...(hint && { hint }), kind, ...(options.length && { options }), required, ...(max && { max }) })))}\n</questions>`,
+        prompt: `<today>${new Date().toISOString().slice(0, 10)}</today>\n${factsBlock(profile, match)}\n\n<questions>\n${JSON.stringify(open.map(({ id, label, hint, kind, options, required, max, format }) => ({ id, label, ...(hint && { hint }), kind, ...(options.length && { options }), ...(format && { format }), required, ...(max && { max }) })))}\n</questions>`,
       });
       model = r.model;
       const byId = new Map((Array.isArray(r.out.answers) ? r.out.answers : []).map((a) => [String(a?.id), a]));
